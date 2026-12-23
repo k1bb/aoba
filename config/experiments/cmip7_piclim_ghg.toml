@@ -1,0 +1,22 @@
+# Experiment (Class B): CMIP7 RFMIP piClim-ghg (Fixed 1850 SST/SIC, 2014 Well-Mixed GHGs)
+[forcing]
+planet_preset = "earth"
+start_date = "1850-01-01"
+solar_constant = 1360.75
+obliquity_deg = 23.459
+eccentricity = 0.016764
+perihelion_deg = 280.33
+ocean_mode = "prescribed_sst"
+amip_sst_path = "auto_piclim_1850"
+co2_mode = "scenario"
+co2_scenario = "constant_2014"
+ghg_mode = "scenario"
+ghg_scenario = "constant_2014"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+lulcc_scenario = "constant_1850"
+enable_anthro_aerosols = true
+anthro_aerosol_scenario = "constant_1850"
+enable_anthro_ndep = true
+cmip_experiment_id = "piClim-ghg"

@@ -3,6 +3,7 @@
 planet_preset = "earth"
 start_date = "1979-01-01"
 ocean_mode = "prescribed_sst"
+amip_sst_path = "auto_amip"
 cmip_scenario = "historical"
 volcanic_mode = "cmip7_historical"
 solar_mode = "cmip7_historical"

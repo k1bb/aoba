@@ -307,6 +307,7 @@ class CO2ForcingSeries:
     years: np.ndarray | None
     values: np.ndarray | None
     constant_ppmv: float
+    fixed_year: float | None = None
 
     @property
     def is_time_varying(self) -> bool:
@@ -314,10 +315,11 @@ class CO2ForcingSeries:
 
     def evaluate(self, decimal_year: float | None = None) -> float:
         """Return atmospheric CO2 concentration [ppmv] at ``decimal_year`` (clamped at endpoints)."""
-        if not self.is_time_varying or decimal_year is None:
+        if not self.is_time_varying or (decimal_year is None and self.fixed_year is None):
             return float(self.constant_ppmv)
         assert self.years is not None and self.values is not None
-        return float(np.interp(float(decimal_year), self.years, self.values))
+        yr_eval = float(self.fixed_year) if self.fixed_year is not None else float(decimal_year)
+        return float(np.interp(yr_eval, self.years, self.values))
 
 
 def _load_long_table(csv_path: Path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -421,16 +423,28 @@ def resolve_co2_series(
 
     scenarios, _ = load_all_available_scenarios(prefer_cache=True)
     key = str(co2_scenario or "").strip()
+    fixed_yr: float | None = None
+    if key not in scenarios:
+        from aoba.cmip7_scenarios import normalize_forcing_scenario
+
+        try:
+            norm = normalize_forcing_scenario(key)
+            if norm.fixed_year is not None:
+                fixed_yr = norm.fixed_year
+                key = "obs_historical_noaa" if "obs_historical_noaa" in scenarios else "cmip6_historical"
+        except ValueError:
+            pass
     if key not in scenarios:
         avail = ", ".join(sorted(scenarios.keys()))
         raise KeyError(f"Unknown co2_scenario '{key}'. Available: {avail}")
     ys, vs = scenarios[key]
     return CO2ForcingSeries(
         mode="scenario",
-        name=key,
+        name=str(co2_scenario or "").strip() if fixed_yr is not None else key,
         years=ys,
         values=vs,
-        constant_ppmv=float(co2_ppmv),
+        constant_ppmv=float(np.interp(fixed_yr, ys, vs)) if fixed_yr is not None else float(co2_ppmv),
+        fixed_year=fixed_yr,
     )
 
 

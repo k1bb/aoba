@@ -69,6 +69,7 @@ class OutputConfig:
     cmip7_output_enabled: bool = True           # Optional CMIP7 Data Request v1.2 ESM-BCV monthly Zarr stream
     cmip7_include_plev19: bool = True           # Include 3D atmospheric variables interpolated to CMIP7 plev19
     cmip7_include_ocean_3d: bool = True         # Include 3D ocean variables on model z-levels (olevel)
+    cmip7_daily_enabled: bool = False           # Optional CMIP7 daily stream (`cmip7_daily.zarr`: MJO/extremes/storm tracks)
     highfreq_enabled: bool = True               # Enable high-frequency (e.g. 1-hourly) convective/wave Zarr streams (`highfreq.zarr`, `zonal_waves.zarr`)
     highfreq_interval_hours: float = 1.0        # Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (1.0 h = 24x/day; IMERG diurnal & high-freq GW)
     highfreq_include_upper_air: bool = True     # Include selected upper-air altitude slices (T, u, v, w) in `highfreq.zarr`
@@ -884,12 +885,54 @@ EXPERIMENT_CATALOG: dict[str, dict[str, Any]] = {
         "label_en": "CMIP7 historical (1850–2024)",
         "path": _CONFIG_ROOT / "experiments" / "cmip7_historical.toml",
     },
+    "cmip7_esm_hist": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _BGC_GLOBAL_MODES,
+        "label_ja": "CMIP7 esm-hist (排出駆動歴史, 1850–2024)",
+        "label_en": "CMIP7 esm-hist (Emissions-Driven Hist.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_esm_hist.toml",
+    },
     "cmip7_amip": {
         "kind": "prescribed_pathway",
         "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
         "label_ja": "CMIP7 AMIP (規定 SST)",
         "label_en": "CMIP7 AMIP (Prescribed SST)",
         "path": _CONFIG_ROOT / "experiments" / "cmip7_amip.toml",
+    },
+    "cmip7_piclim_control": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "RFMIP piClim-control (固定 1850 SST)",
+        "label_en": "RFMIP piClim-control (Fixed 1850 SST)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_piclim_control.toml",
+    },
+    "cmip7_piclim_4xco2": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "RFMIP piClim-4×CO₂ (ERF)",
+        "label_en": "RFMIP piClim-4×CO₂ (ERF)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_piclim_4xco2.toml",
+    },
+    "cmip7_piclim_aer": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "RFMIP piClim-aer (2014 エアロゾル ERF)",
+        "label_en": "RFMIP piClim-aer (2014 Aerosol ERF)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_piclim_aer.toml",
+    },
+    "cmip7_piclim_ghg": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "RFMIP piClim-ghg (2014 GHG ERF)",
+        "label_en": "RFMIP piClim-ghg (2014 GHG ERF)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_piclim_ghg.toml",
+    },
+    "cmip7_piclim_anthro": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "RFMIP piClim-anthro (2014 全人為起源 ERF)",
+        "label_en": "RFMIP piClim-anthro (2014 Total Anthro ERF)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_piclim_anthro.toml",
     },
     "cmip7_vl": {
         "kind": "prescribed_pathway",

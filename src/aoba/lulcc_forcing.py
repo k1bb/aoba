@@ -396,26 +396,28 @@ def spherical_voronoi_bin_to_scvt(
     mesh: SCVTMesh,
     *,
     block_size: int = 8192,
+    land_only: bool = True,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
     """Area-conservingly bin gridded `(N_src,)` fields into SCVT spherical Voronoi cells on `S^2`.
 
-    For each cell `i` among `SURF_LAND` cells, computes:
-        f_{X,i}(t) = sum_{g in V_i} A_{land,g} * f_{X,g}(t) / sum_{g in V_i} A_{land,g}
+    For each target cell `i` (restricted to `SURF_LAND` when `land_only=True`, or all
+    global cells when `land_only=False` for land+shipping inventories), computes:
+        f_{X,i}(t) = sum_{g in V_i} A_g * f_{X,g}(t) / sum_{g in V_i} A_g
     Returns `(binned_dict, denom_area_m2)` where `binned_dict[k]` has shape `[T, N_cells]`
     (or `[N_cells]` for 1D static arrays).
     """
     nc = int(mesh.n_cells)
     surf_np = mesh.surf_type.detach().cpu().numpy()
-    land_idx = np.nonzero(surf_np == SURF_LAND)[0]
-    if land_idx.size == 0:
+    target_idx = np.nonzero(surf_np == SURF_LAND)[0] if land_only else np.arange(nc, dtype=np.int64)
+    if target_idx.size == 0:
         out_empty = {
             k: np.zeros((v.shape[0], nc) if v.ndim == 2 else (nc,), dtype=np.float32)
             for k, v in src_fields.items()
         }
         return out_empty, np.zeros(nc, dtype=np.float64)
 
-    c_lat = mesh.lat_cell.detach().cpu().numpy().astype(np.float64)[land_idx]
-    c_lon = mesh.lon_cell.detach().cpu().numpy().astype(np.float64)[land_idx]
+    c_lat = mesh.lat_cell.detach().cpu().numpy().astype(np.float64)[target_idx]
+    c_lon = mesh.lon_cell.detach().cpu().numpy().astype(np.float64)[target_idx]
     scvt_xyz = np.column_stack([
         np.cos(c_lat) * np.cos(c_lon),
         np.cos(c_lat) * np.sin(c_lon),
@@ -444,7 +446,7 @@ def spherical_voronoi_bin_to_scvt(
             dots = src_xyz[s0:s1] @ scvt_t
             assign_local[s0:s1] = np.argmax(dots, axis=1)
 
-    assign_cell = land_idx[assign_local]
+    assign_cell = target_idx[assign_local]
     w_src = np.maximum(src_area_m2.astype(np.float64), 0.0)
     denom = np.bincount(assign_cell, weights=w_src, minlength=nc).astype(np.float64)
     safe_den = np.where(denom > 0.0, denom, 1.0)
@@ -638,6 +640,10 @@ def _effective_year(scen: str, decimal_year: float) -> float:
         return 1850.0
     if scen in ("constant_2020", "const_2020", "present", "present_day"):
         return 2020.0
+    if scen.startswith(("constant_", "const_")):
+        norm = normalize_forcing_scenario(scen, allow_unknown=True)
+        if norm.fixed_year is not None:
+            return float(norm.fixed_year)
     return float(decimal_year)
 
 

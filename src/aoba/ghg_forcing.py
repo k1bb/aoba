@@ -45,11 +45,17 @@ class WMGHGForcingSeries:
 
     def evaluate(self, decimal_year: float) -> tuple[float, float, float, float]:
         """Return `(ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv)` at `decimal_year`."""
+        from aoba.cmip7_scenarios import normalize_forcing_scenario
+
         yr = float(decimal_year)
         if self.scenario in ("constant_1850", "const_1850", "picontrol"):
             yr = 1850.0
         elif self.scenario in ("constant_2020", "const_2020", "present"):
             yr = 2020.0
+        elif self.scenario.startswith(("constant_", "const_")):
+            norm = normalize_forcing_scenario(self.scenario, allow_unknown=True)
+            if norm.fixed_year is not None:
+                yr = float(norm.fixed_year)
         if self.years.size == 0:
             return 0.80825, 0.27302, 0.0, 0.55
         if self.years.size == 1:

@@ -8,17 +8,29 @@ Supported boundary sources (`amip_sst_path`):
 1. **HadISST1 Directory** (e.g. `~/aoba_data/hadisst1` containing `HadISST1_SST_*.txt.gz`
    and `HadISST1_ICE_*.txt.gz` 1x1 deg monthly ASCII archives): parsed directly with Python
    stdlib `gzip` and mapped onto SCVT ocean cells via valid-ocean nearest-neighbor lookup.
-2. **Custom Gridded NPZ** (`.npz` with `time_yr` [or `years` + `months`], `lat_deg`, `lon_deg`,
-   `sst_c` [or `sst_k`], and optional `sic` in `[0, 1]`).
-3. **Analytic Seasonal Climatology Fallback** (when `amip_sst_path` is blank or missing):
+2. **Auto-Discovery Tokens**:
+   - `"auto_amip"`: loads HadISST1 (1870–2003+) and seamlessly splices bias-harmonized
+     ERSSTv5 SST (`ersst/sst.mnmean.nc`) for post-HadISST1 years (e.g. 2004–2026) with
+     SST-anomaly-modulated seasonal sea-ice climatology.
+   - `"auto_piclim_1850"`: constructs a 12-month pre-industrial climatology from ERSSTv5
+     (1854–1885) SST and HadISST1 (1870–1900) sea-ice concentration.
+3. **Custom Gridded NPZ / NetCDF4** (`.npz` with `time_yr` [or `years` + `months`], `lat_deg`,
+   `lon_deg`, `sst_c` [or `sst_k`], optional `sic` in `[0, 1]`; or `.nc` CF SST dataset).
+4. **Analytic Seasonal Climatology Fallback** (when `amip_sst_path` is blank or missing):
    smooth latitude-season SST and polar sea-ice cycle for zero-dependency AMIP smoke tests.
+
+Applies PCMDI/Hurrell monthly-mean-preserving mid-month control-point enhancement
+(`[-1/24, 26/24, -1/24]`, clamped to physical bounds) so linear interpolation between
+monthly midpoints preserves exact monthly-mean SST and sea-ice extrema.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import gzip
+import logging
 import math
+import os
 from pathlib import Path
 import numpy as np
 import torch
@@ -26,6 +38,102 @@ import torch
 from aoba import constants as C
 from aoba.scvt_mesh import SCVTMesh
 from aoba.surface import MC_SEAICE_CRIT, SURF_OCEAN
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_aoba_data_dir() -> Path | None:
+    """Locate the external validation/boundary dataset directory if present."""
+    candidates: list[Path] = []
+    env_dir = os.environ.get("AOBA_DATA_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+    candidates.extend([
+        Path("~/aoba_data").expanduser(),
+        Path("/S/data00/G5012/c0558/aoba_data"),
+        Path("data/validation"),
+    ])
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _enhance_midmonth_control_points(
+    arr: np.ndarray,
+    *,
+    vmin: float,
+    vmax: float,
+    periodic: bool = False,
+) -> np.ndarray:
+    """Apply PCMDI/Hurrell `[-1/24, 26/24, -1/24]` monthly-mean-preserving adjustment.
+
+    Ensures piecewise-linear interpolation between monthly midpoints integrates to the
+    exact original monthly mean rather than damping winter/summer extrema.
+    """
+    if arr.shape[0] < 3:
+        return arr
+    if periodic:
+        prev_a = np.roll(arr, 1, axis=0)
+        next_a = np.roll(arr, -1, axis=0)
+    else:
+        prev_a = np.concatenate([arr[0:1], arr[:-1]], axis=0)
+        next_a = np.concatenate([arr[1:], arr[-1:]], axis=0)
+    enh = (26.0 * arr.astype(np.float64) - prev_a.astype(np.float64) - next_a.astype(np.float64)) / 24.0
+    return np.clip(enh, vmin, vmax).astype(np.float32)
+
+
+def _load_ersstv5_monthly(
+    ersst_nc: Path,
+    c_lat: np.ndarray,
+    c_lon: np.ndarray,
+    *,
+    start_year: int | None = None,
+    end_year: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load ERSSTv5 monthly NetCDF4 (`sst.mnmean.nc`) onto SCVT ocean cells."""
+    import netCDF4 as nc
+
+    ds = nc.Dataset(str(ersst_nc))
+    lat_g = np.asarray(ds["lat"][:], dtype=np.float64)
+    lon_g = np.asarray(ds["lon"][:], dtype=np.float64)
+    t_var = ds["time"]
+    t_units = str(getattr(t_var, "units", "days since 1800-01-01"))
+    t_vals = np.asarray(t_var[:], dtype=np.float64)
+    base_yr = 1800.0
+    if "since" in t_units:
+        ref_str = t_units.split("since", 1)[1].strip().split()[0]
+        try:
+            base_yr = float(ref_str.split("-")[0])
+        except ValueError:
+            base_yr = 1800.0
+    if "day" in t_units:
+        t_yr = base_yr + t_vals / 365.2425
+    elif "month" in t_units:
+        t_yr = base_yr + t_vals / 12.0
+    else:
+        t_yr = base_yr + t_vals
+    # Snap monthly midpoints cleanly to `(year) + (month - 0.5)/12`
+    n_t = t_yr.size
+    t_mid = np.floor(t_yr[0] + 0.02) + (np.arange(n_t, dtype=np.float64) + 0.5) / 12.0
+    mask = np.ones(n_t, dtype=bool)
+    if start_year is not None:
+        mask &= t_mid >= float(start_year)
+    if end_year is not None:
+        mask &= t_mid < float(end_year) + 1.0
+    idx = np.nonzero(mask)[0]
+    if idx.size == 0:
+        ds.close()
+        return np.zeros((0,), dtype=np.float64), np.zeros((0, c_lat.size), dtype=np.float32)
+
+    sst_sub = np.ma.filled(ds["sst"][idx], np.nan).astype(np.float32)
+    ds.close()
+    valid_2d = np.isfinite(sst_sub[0]) & (sst_sub[0] > -5.0) & (sst_sub[0] < 45.0)
+    i_lat, i_lon = _nearest_valid_ocean_indices(c_lat, c_lon, lat_g, lon_g, valid_2d)
+    sampled = sst_sub[:, i_lat, i_lon]
+    sampled = np.where(np.isfinite(sampled), sampled, -1.8)
+    sst_k = np.clip(sampled + float(C.T_FREEZE), float(C.T_FREEZE_OCEAN), 315.0).astype(np.float32)
+    return t_mid[idx], sst_k
 
 
 @dataclass
@@ -206,7 +314,128 @@ def init_prescribed_ocean_state(
     c_lat = np.rad2deg(mesh.lat_cell.detach().cpu().numpy()).astype(np.float64)
     c_lon = np.rad2deg(mesh.lon_cell.detach().cpu().numpy()).astype(np.float64)
 
-    cp = Path(str(amip_sst_path).strip()).expanduser() if str(amip_sst_path or "").strip() else None
+    raw_token = str(amip_sst_path or "").strip()
+    tok_l = raw_token.lower()
+
+    # Special auto-discovery tokens for official CMIP7 AMIP & RFMIP piClim-* experiments
+    if tok_l in ("auto_amip", "auto_piclim_1850"):
+        data_root = _resolve_aoba_data_dir()
+        if data_root is not None:
+            had_dir = data_root / "hadisst1"
+            ersst_nc = data_root / "ersst" / "sst.mnmean.nc"
+            sst_files = sorted(had_dir.glob("HadISST1_SST_*.txt.gz")) if had_dir.is_dir() else []
+            ice_files = sorted(had_dir.glob("HadISST1_ICE_*.txt.gz")) if had_dir.is_dir() else []
+            if tok_l == "auto_piclim_1850":
+                sst_clim = None
+                ice_clim = None
+                if ersst_nc.is_file():
+                    t_e, s_e = _load_ersstv5_monthly(ersst_nc, c_lat, c_lon, start_year=1854, end_year=1885)
+                    n_full = (t_e.size // 12) * 12
+                    if n_full >= 12:
+                        sst_clim = np.nanmean(s_e[:n_full].reshape(-1, 12, c_lat.size), axis=0).astype(np.float32)
+                elif sst_files:
+                    t_h, s_h = _parse_hadisst1_ascii_gz(sst_files, c_lat, c_lon, is_ice=False, start_year=1870, end_year=1900)
+                    n_full = (t_h.size // 12) * 12
+                    if n_full >= 12:
+                        sst_clim = np.nanmean(s_h[:n_full].reshape(-1, 12, c_lat.size), axis=0).astype(np.float32)
+                if ice_files:
+                    t_i, i_h = _parse_hadisst1_ascii_gz(ice_files, c_lat, c_lon, is_ice=True, start_year=1870, end_year=1900)
+                    n_full = (t_i.size // 12) * 12
+                    if n_full >= 12:
+                        ice_clim = np.nanmean(i_h[:n_full].reshape(-1, 12, c_lat.size), axis=0).astype(np.float32)
+                if sst_clim is not None:
+                    if ice_clim is None:
+                        ice_clim = np.where(sst_clim <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+                    sst_clim = _enhance_midmonth_control_points(sst_clim, vmin=float(C.T_FREEZE_OCEAN), vmax=315.0, periodic=True)
+                    ice_clim = _enhance_midmonth_control_points(ice_clim, vmin=0.0, vmax=1.0, periodic=True)
+                    t_clim = 1850.0 + (np.arange(12, dtype=np.float64) + 0.5) / 12.0
+                    return PrescribedOceanState(
+                        time_yr=t_clim,
+                        sst_k=sst_clim,
+                        sic=ice_clim,
+                        lat_rad=mesh.lat_cell.to(dev),
+                        is_ocean=is_ocn,
+                        source_desc="auto_piclim_1850(ERSSTv5 1854-1885 + HadISST1 ICE 1870-1900)",
+                        is_climatology=True,
+                    )
+            else:
+                # auto_amip: splice HadISST1 (<= last HadISST1 year) + bias-harmonized ERSSTv5 (> last HadISST1 year)
+                if sst_files:
+                    sy_load = min(start_year, 1981) if start_year is not None else None
+                    t_sst, sst_k = _parse_hadisst1_ascii_gz(
+                        sst_files, c_lat, c_lon, is_ice=False, start_year=sy_load, end_year=end_year
+                    )
+                    if ice_files and t_sst.size > 0:
+                        t_ice, sic = _parse_hadisst1_ascii_gz(
+                            ice_files, c_lat, c_lon, is_ice=True, start_year=sy_load, end_year=end_year
+                        )
+                        if t_ice.size != t_sst.size and t_ice.size > 0:
+                            idx_i = np.clip(np.searchsorted(t_ice, t_sst), 0, t_ice.size - 1)
+                            sic = sic[idx_i]
+                        elif t_ice.size == 0:
+                            sic = np.where(sst_k <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+                    else:
+                        sic = np.where(sst_k <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+                    desc = f"auto_amip(HadISST1 {int(t_sst[0])}-{int(t_sst[-1])}"
+                    if ersst_nc.is_file() and t_sst.size >= 120:
+                        last_had_yr = int(math.floor(float(t_sst[-1])))
+                        t_e, sst_e = _load_ersstv5_monthly(ersst_nc, c_lat, c_lon, start_year=1981, end_year=end_year)
+                        if t_e.size > 0 and float(t_e[-1]) > float(t_sst[-1]) + 0.5:
+                            # Bias-harmonize ERSSTv5 -> HadISST1 over 1981..last_had_yr monthly climatology
+                            ov_h = (t_sst >= 1981.0) & (t_sst < float(last_had_yr + 1))
+                            ov_e = (t_e >= 1981.0) & (t_e < float(last_had_yr + 1))
+                            nh_ov = (int(ov_h.sum()) // 12) * 12
+                            ne_ov = (int(ov_e.sum()) // 12) * 12
+                            if nh_ov >= 12 and ne_ov >= 12:
+                                h_cl = np.mean(sst_k[ov_h][:nh_ov].reshape(-1, 12, c_lat.size), axis=0)
+                                e_cl = np.mean(sst_e[ov_e][:ne_ov].reshape(-1, 12, c_lat.size), axis=0)
+                                bias_12 = (h_cl - e_cl).astype(np.float32)
+                            else:
+                                bias_12 = np.zeros((12, c_lat.size), dtype=np.float32)
+                            # Tail 1991..last_had_yr sea-ice climatology modulated by local SST warming
+                            tail_h = t_sst >= float(max(1991, last_had_yr - 12))
+                            nt_ov = (int(tail_h.sum()) // 12) * 12
+                            if nt_ov >= 12:
+                                ice_cl_12 = np.mean(sic[tail_h][:nt_ov].reshape(-1, 12, c_lat.size), axis=0)
+                                sst_cl_12 = np.mean(sst_k[tail_h][:nt_ov].reshape(-1, 12, c_lat.size), axis=0)
+                            else:
+                                ice_cl_12 = np.zeros((12, c_lat.size), dtype=np.float32)
+                                sst_cl_12 = np.full((12, c_lat.size), 288.0, dtype=np.float32)
+                            post_m = t_e > float(t_sst[-1]) + 0.02
+                            if np.any(post_m):
+                                t_post = t_e[post_m]
+                                mon_idx = np.clip(np.floor((t_post - np.floor(t_post)) * 12.0).astype(np.int64), 0, 11)
+                                sst_post = np.clip(sst_e[post_m] + bias_12[mon_idx], float(C.T_FREEZE_OCEAN), 315.0).astype(np.float32)
+                                # Gentle thermodynamic ice-edge modulation (-0.18 SIC per +1 K warm anomaly near ice edge)
+                                d_sst = sst_post - sst_cl_12[mon_idx]
+                                edge = (ice_cl_12[mon_idx] > 0.01) | (sst_post < float(C.T_FREEZE_OCEAN) + 1.5)
+                                sic_post = np.where(
+                                    edge,
+                                    np.clip(ice_cl_12[mon_idx] - 0.18 * d_sst, 0.0, 1.0),
+                                    0.0,
+                                ).astype(np.float32)
+                                t_sst = np.concatenate([t_sst, t_post], axis=0)
+                                sst_k = np.concatenate([sst_k, sst_post], axis=0)
+                                sic = np.concatenate([sic, sic_post], axis=0)
+                                desc += f" + ERSSTv5->{int(t_post[-1])}"
+                    if start_year is not None:
+                        keep_m = t_sst >= float(start_year)
+                        if np.any(keep_m):
+                            t_sst, sst_k, sic = t_sst[keep_m], sst_k[keep_m], sic[keep_m]
+                    if t_sst.size > 0:
+                        sst_k = _enhance_midmonth_control_points(sst_k, vmin=float(C.T_FREEZE_OCEAN), vmax=315.0, periodic=False)
+                        sic = _enhance_midmonth_control_points(sic, vmin=0.0, vmax=1.0, periodic=False)
+                        return PrescribedOceanState(
+                            time_yr=t_sst,
+                            sst_k=sst_k,
+                            sic=sic,
+                            lat_rad=mesh.lat_cell.to(dev),
+                            is_ocean=is_ocn,
+                            source_desc=desc + f", {t_sst.size} mo)",
+                        )
+        logger.warning("amip_sst_path=%r could not locate HadISST1/ERSSTv5 data; falling back to analytic_seasonal.", raw_token)
+
+    cp = Path(raw_token).expanduser() if (raw_token and tok_l not in ("auto_amip", "auto_piclim_1850")) else None
     if cp is not None and cp.is_dir():
         sst_files = sorted(cp.glob("HadISST1_SST_*.txt.gz"))
         ice_files = sorted(cp.glob("HadISST1_ICE_*.txt.gz"))
@@ -228,6 +457,8 @@ def init_prescribed_ocean_state(
             else:
                 sic = np.where(sst_k <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
             if t_sst.size > 0:
+                sst_k = _enhance_midmonth_control_points(sst_k, vmin=float(C.T_FREEZE_OCEAN), vmax=315.0, periodic=False)
+                sic = _enhance_midmonth_control_points(sic, vmin=0.0, vmax=1.0, periodic=False)
                 return PrescribedOceanState(
                     time_yr=t_sst,
                     sst_k=sst_k,
@@ -236,6 +467,22 @@ def init_prescribed_ocean_state(
                     is_ocean=is_ocn,
                     source_desc=f"HadISST1({cp}, {t_sst.size} mo)",
                 )
+
+    if cp is not None and cp.is_file() and cp.suffix.lower() == ".nc":
+        t_nc, sst_nc = _load_ersstv5_monthly(cp, c_lat, c_lon, start_year=start_year, end_year=end_year)
+        if t_nc.size > 0:
+            is_clim = int(t_nc.size) == 12
+            sic_nc = np.where(sst_nc <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+            sst_nc = _enhance_midmonth_control_points(sst_nc, vmin=float(C.T_FREEZE_OCEAN), vmax=315.0, periodic=is_clim)
+            return PrescribedOceanState(
+                time_yr=t_nc,
+                sst_k=sst_nc,
+                sic=sic_nc,
+                lat_rad=mesh.lat_cell.to(dev),
+                is_ocean=is_ocn,
+                source_desc=f"NetCDF({cp.name}, {t_nc.size} mo)",
+                is_climatology=is_clim,
+            )
 
     if cp is not None and cp.is_file() and cp.suffix.lower() == ".npz":
         with np.load(cp) as data:
@@ -259,6 +506,9 @@ def init_prescribed_ocean_state(
             sic = np.clip(np.nan_to_num(sic_raw[:, i_lat, i_lon], nan=0.0), 0.0, 1.0).astype(np.float32)
         else:
             sic = np.where(sst_k <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+        is_clim_npz = int(t_yr.size) == 12
+        sst_k = _enhance_midmonth_control_points(sst_k, vmin=float(C.T_FREEZE_OCEAN), vmax=315.0, periodic=is_clim_npz)
+        sic = _enhance_midmonth_control_points(sic, vmin=0.0, vmax=1.0, periodic=is_clim_npz)
         return PrescribedOceanState(
             time_yr=t_yr,
             sst_k=sst_k,
@@ -266,7 +516,7 @@ def init_prescribed_ocean_state(
             lat_rad=mesh.lat_cell.to(dev),
             is_ocean=is_ocn,
             source_desc=f"NPZ({cp.name}, {t_yr.size} mo)",
-            is_climatology=(int(t_yr.size) == 12),
+            is_climatology=is_clim_npz,
         )
 
     if cp is not None and cp.exists():

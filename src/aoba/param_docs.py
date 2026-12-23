@@ -794,6 +794,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "CMIP7 出力時に 3D 海洋変数（水温・塩分・流速・BGC）を海洋鉛直層 (olevel) で出力する。",
         "en": "Include 3D ocean variables (thetao, so, uo, vo, BGC) on model ocean levels (olevel) in CMIP7 output.",
     },
+    "cmip7_daily_enabled": {
+        "ja": "CMIP7 日平均・日極値・主要気圧面（850/500/200 hPa）ストリーム `cmip7_daily.zarr` を出力する（MJO・赤道波・ストームトラック・ETCCDI 極端指数評価用）。",
+        "en": "Enable CMIP7 daily mean, extrema (tasmax/tasmin/sfcWindmax), and 850/500/200 hPa slice stream (`cmip7_daily.zarr`) for MJO, storm-track, and ETCCDI diagnostics.",
+    },
     "highfreq_enabled": {
         "ja": "高頻度2D対流・波動出力 `highfreq.zarr`（降水日周期・Wheeler–Kiladis 赤道波・上層波動）および全鉛直層帯状平均波動・GWD 出力 `zonal_waves.zarr`（QBO・EPフラックス・CRM上面連続性・重力波ドラッグ）を有効化する。",
         "en": "Enable high-frequency 2D convective/wave output (`highfreq.zarr`: diurnal precipitation cycle, Wheeler–Kiladis equatorial waves, upper-air waves) and full-column zonal-mean wave/GWD diagnostics (`zonal_waves.zarr`: QBO, EP flux, CRM-lid continuity, GWD).",

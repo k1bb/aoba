@@ -51,7 +51,7 @@ from aoba.io_zarr import (
     save_zarr,
     write_run_provenance_toml,
 )
-from aoba.cmip7_diag import CMIP7MonthlyAccumulator, export_cmip7_fx_xarray
+from aoba.cmip7_diag import CMIP7DailyAccumulator, CMIP7MonthlyAccumulator, export_cmip7_fx_xarray
 from aoba.ocean_ogcm import diagnose_ocean_spinup_metrics
 from aoba.params import (
     OutputConfig,
@@ -4135,7 +4135,7 @@ def _rebase_calendar_start_date_on_resume(
         try:
             import zarr as _zarr
 
-            for z_name in ("monthly.zarr", "cmip7_monthly.zarr", "snapshots.zarr", "highfreq.zarr", "zonal_waves.zarr"):
+            for z_name in ("monthly.zarr", "cmip7_monthly.zarr", "cmip7_daily.zarr", "snapshots.zarr", "highfreq.zarr", "zonal_waves.zarr"):
                 z_p = y_dir / z_name
                 if not z_p.exists():
                     continue
@@ -4229,6 +4229,7 @@ def main() -> None:
     parser.add_argument("--icesheet-accel-spinup-years", type=float, default=None)
     parser.add_argument("--icesheet-isostasy-tau-yr", type=float, default=None)
     parser.add_argument("--cmip7-output", action="store_true", default=None, help="Enable CMIP7 Data Request v1.2 ESM-BCV monthly Zarr stream")
+    parser.add_argument("--cmip7-daily", action="store_true", default=None, help="Enable CMIP7 daily mean/extrema/plev Zarr stream (cmip7_daily.zarr)")
     parser.add_argument("--highfreq", action="store_true", default=None, help="Enable high-frequency (3-hourly) convective/wave & zonal-wave Zarr streams")
     parser.add_argument("--enable-ocean-bgc", action="store_true", default=None, help="Enable FlexPFT marine BGC & OMIP/mocsy 2.0 carbonate chemistry")
     parser.add_argument("--tuning-note", type=str, default="", help="Optional provenance note recorded in tuning_history.md / tuning_history.jsonl")
@@ -4275,6 +4276,8 @@ def main() -> None:
         cfg.icesheet_isostasy_tau_yr = args.icesheet_isostasy_tau_yr
     if args.cmip7_output is not None:
         out_cfg.cmip7_output_enabled = bool(args.cmip7_output)
+    if args.cmip7_daily is not None:
+        out_cfg.cmip7_daily_enabled = bool(args.cmip7_daily)
     if args.highfreq is not None:
         out_cfg.highfreq_enabled = bool(args.highfreq)
     if args.enable_ocean_bgc is not None:
@@ -4367,6 +4370,8 @@ def main() -> None:
             include_ocean_3d=bool(getattr(out_cfg, "cmip7_include_ocean_3d", True)),
             acc_device=m_sums_dev,
         )
+    cmip7_daily_enabled = bool(getattr(out_cfg, "cmip7_daily_enabled", False))
+    cmip7_daily_acc: CMIP7DailyAccumulator | None = CMIP7DailyAccumulator() if cmip7_daily_enabled else None
 
     start_year = 1
     resume_step_in_yr = 0
@@ -4422,6 +4427,8 @@ def main() -> None:
                     resume_mon_esm_cnt = int(ckpt_mid.get("resume_mon_esm_cnt", 0))
                     if cmip7_acc is not None and ckpt_mid.get("resume_cmip7_state") is not None:
                         cmip7_acc.load_state_dict(ckpt_mid["resume_cmip7_state"], dev)
+                    if cmip7_daily_acc is not None and ckpt_mid.get("resume_cmip7_daily_state") is not None:
+                        cmip7_daily_acc.load_state_dict(ckpt_mid["resume_cmip7_daily_state"], dev)
                     _perm_atm_mid = ckpt_mid.get("_same_res_atm_perm")
                     _perm_ocn_mid = ckpt_mid.get("_same_res_ocn_perm")
                     if _perm_atm_mid is not None or _perm_ocn_mid is not None:
@@ -4515,6 +4522,8 @@ def main() -> None:
             resume_mon_esm_cnt = 0
             if cmip7_acc is not None:
                 cmip7_acc.reset()
+            if cmip7_daily_acc is not None:
+                cmip7_daily_acc.reset()
 
     if args.reset_ossp:
         if getattr(model, "crm_distill", None) is not None:
@@ -4729,6 +4738,7 @@ def main() -> None:
         monthly_zarr = (out_root / "monthly.zarr") if single_partition else (y_dir / "monthly.zarr")
         snap_zarr = (out_root / "snapshots.zarr") if single_partition else (y_dir / "snapshots.zarr")
         cmip7_zarr = (out_root / "cmip7_monthly.zarr") if single_partition else (y_dir / "cmip7_monthly.zarr")
+        cmip7_daily_zarr = (out_root / "cmip7_daily.zarr") if single_partition else (y_dir / "cmip7_daily.zarr")
         highfreq_zarr = (out_root / "highfreq.zarr") if single_partition else (y_dir / "highfreq.zarr")
         zonal_waves_zarr = (out_root / "zonal_waves.zarr") if single_partition else (y_dir / "zonal_waves.zarr")
         csv_path = y_dir / "daily_global.csv"
@@ -4737,7 +4747,7 @@ def main() -> None:
 
         # Clean partial current-year Zarr only in yearly-partition mode when starting year fresh
         if not single_partition and not is_mid_resume:
-            for p in (monthly_zarr, snap_zarr, cmip7_zarr, highfreq_zarr, zonal_waves_zarr):
+            for p in (monthly_zarr, snap_zarr, cmip7_zarr, cmip7_daily_zarr, highfreq_zarr, zonal_waves_zarr):
                 if p.exists():
                     shutil.rmtree(p)
 
@@ -5009,6 +5019,13 @@ def main() -> None:
                     model,
                     end_of_day=(step_in_yr % steps_per_day == 0 or step_in_yr == steps_per_year),
                 )
+            if cmip7_daily_acc is not None:
+                cmip7_daily_acc.update_step_extrema(model)
+                _daily_hr_stride = max(int(round(3600.0 / float(cfg.dt_host))), 1)
+                if (step_in_yr % _daily_hr_stride == 0) or (step_in_yr % steps_per_day == 0) or (step_in_yr == steps_per_year):
+                    cmip7_daily_acc.sample(model)
+                if (step_in_yr % steps_per_day == 0) or (step_in_yr == steps_per_year):
+                    cmip7_daily_acc.finalize_day(float(diag.sim_time_days))
 
             # Accumulate 1-hour-mean 2D preview fields on device
             _, _, temp0_p = diagnose_pressure_temperature(
@@ -5947,6 +5964,12 @@ def main() -> None:
                         cmip7_zarr,
                     )
                     cmip7_acc.reset()
+                if cmip7_daily_acc is not None and cmip7_daily_acc.has_records():
+                    append_zarr(
+                        _align_ds_to_root_mesh(cmip7_daily_acc.to_xarray(model), zarr_atm_out_idx, zarr_ocn_out_idx),
+                        cmip7_daily_zarr,
+                    )
+                    cmip7_daily_acc.reset_records()
                 if getattr(model, "crm_distill", None) is not None or getattr(model, "rad_distill", None) is not None:
                     from aoba.crm_self_distill import consume_distill_shadow_maps
 
@@ -6010,6 +6033,7 @@ def main() -> None:
                         "prev_ohc_j": prev_ohc_j,
                         "prev_ohc_time_sec": prev_ohc_time_sec,
                         "resume_cmip7_state": cmip7_acc.state_dict_cpu() if cmip7_acc is not None else None,
+                        "resume_cmip7_daily_state": cmip7_daily_acc.state_dict_cpu() if cmip7_daily_acc is not None else None,
                         "applied_config": applied_cfg_snapshot,
                     },
                 )

@@ -1,0 +1,16 @@
+# Experiment (Class B): CMIP7 DECK esm-hist (Emissions-Driven Historical, 1850-2024)
+[forcing]
+planet_preset = "earth"
+start_date = "1850-01-01"
+solar_constant = 1360.75
+obliquity_deg = 23.459
+eccentricity = 0.016764
+perihelion_deg = 280.33
+cmip_scenario = "esm-historical"
+volcanic_mode = "cmip7_historical"
+solar_mode = "cmip7_historical"
+enable_lulcc = true
+enable_lulcc_irrigation = true
+enable_anthro_aerosols = true
+enable_anthro_ndep = true
+cmip_experiment_id = "esm-hist"

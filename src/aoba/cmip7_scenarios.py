@@ -19,6 +19,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -121,6 +122,10 @@ class NormalizedScenario:
     is_extension: bool        # True for *_ext
     is_future: bool           # True for any future pathway (CMIP7 or legacy SSP)
     base_key: str             # Key without `_ext` suffix (e.g. "vl_ext" -> "vl")
+    fixed_year: float | None = None  # Non-None for `constant_<YYYY>` time-slice keys
+
+
+_CONST_YEAR_RE = re.compile(r"^(?:constant|const)_(\d{4})$")
 
 
 def normalize_forcing_scenario(
@@ -130,6 +135,9 @@ def normalize_forcing_scenario(
 ) -> NormalizedScenario:
     """Normalize a CMIP7 or legacy CMIP6 scenario string to its canonical AOBA key.
 
+    Supports arbitrary 4-digit constant-year time-slice keys (`constant_1850`,
+    `constant_2014`, `constant_2020`, etc., for `1850 <= YYYY <= 2150`) and
+    `esm-` emissions-driven prefixes (including `esm-historical` / `esm-hist`).
     Raises `ValueError` for unknown identifiers unless `allow_unknown=True`.
     """
     orig = str(raw or "").strip()
@@ -145,10 +153,11 @@ def normalize_forcing_scenario(
     # Strip `cmip7_` prefix for ScenarioMIP keys when not a static alias
     if s.startswith("cmip7-") or s.startswith("cmip7_"):
         cand = s[6:].replace("-", "_").replace(".", "_")
-        if cand in ALL_SCENARIO_KEYS or cand in _DESCRIPTIVE_ALIASES:
+        if cand in ALL_SCENARIO_KEYS or cand in _DESCRIPTIVE_ALIASES or _CONST_YEAR_RE.match(cand):
             s = cand
 
     s_norm = s.replace("-", "_").replace(".", "_")
+    fixed_year: float | None = None
     # Handle hyphenated SSP notation like `ssp2-4.5` -> `ssp2_4_5`
     if s_norm in _DESCRIPTIVE_ALIASES:
         key = _DESCRIPTIVE_ALIASES[s_norm]
@@ -156,13 +165,26 @@ def normalize_forcing_scenario(
         key = s_norm
     elif s.replace("-", "").replace(".", "") in _DESCRIPTIVE_ALIASES:
         key = _DESCRIPTIVE_ALIASES[s.replace("-", "").replace(".", "")]
+    elif (m_cy := _CONST_YEAR_RE.match(s_norm)) is not None:
+        yr_int = int(m_cy.group(1))
+        if not (1850 <= yr_int <= 2150):
+            raise ValueError(
+                f"Constant-year forcing scenario {orig!r} out of supported range [1850, 2150]."
+            )
+        key = f"constant_{yr_int:04d}"
+        fixed_year = float(yr_int)
     elif allow_unknown:
         key = s_norm
     else:
         raise ValueError(
             f"Unknown CMIP forcing scenario {orig!r}. Expected one of: "
-            f"{sorted(ALL_SCENARIO_KEYS)} (with optional 'esm-' prefix)."
+            f"{sorted(ALL_SCENARIO_KEYS)} or 'constant_<YYYY>' (with optional 'esm-' prefix)."
         )
+
+    if fixed_year is None:
+        m_kf = _CONST_YEAR_RE.match(key)
+        if m_kf is not None:
+            fixed_year = float(int(m_kf.group(1)))
 
     is_ext = key.endswith("_ext")
     base = key[:-4] if is_ext else key
@@ -176,6 +198,7 @@ def normalize_forcing_scenario(
         is_extension=is_ext,
         is_future=is_fut,
         base_key=base,
+        fixed_year=fixed_year,
     )
 
 
@@ -183,12 +206,21 @@ def merge_historical_and_future_rows(
     hist_rows: dict[float, Any],
     fut_rows: dict[float, Any],
     norm: NormalizedScenario,
+    *,
+    require_future: bool = True,
 ) -> dict[float, Any]:
     """Splice historical and future rows with CMIP7 2024/2025 harmonization.
 
     For legacy CMIP6 `ssp*` keys, preserves exact `dict(hist_rows) | fut_rows`
-    semantics so existing trajectories remain bit-identical.
+    semantics so existing trajectories remain bit-identical. Raises `ValueError`
+    when `norm.is_future` is True and `fut_rows` is empty (preventing silent
+    freezing at the last historical year).
     """
+    if norm.is_future and not fut_rows and require_future:
+        raise ValueError(
+            f"Missing future forcing rows for scenario {norm.key!r} (raw={norm.raw!r}); "
+            "refusing to silently freeze at the last historical year."
+        )
     if norm.is_cmip7:
         # UofMD-landState-3-1-2 covers 850..2024; ScenarioMIP projections start in 2025.
         merged = {yr: val for yr, val in hist_rows.items() if yr <= 2024.5}
@@ -224,7 +256,7 @@ def sync_cmip_scenario_dict(
     se = cfg_dict.get("socioecon", {})
     se_on = bool(isinstance(se, dict) and se.get("enable_socioecon", False))
 
-    if norm.key == "constant_1850":
+    if norm.fixed_year is not None and abs(norm.fixed_year - 1850.0) < 0.01:
         if "co2_mode" not in explicit_keys and not se_on:
             forcing["co2_mode"] = "constant"
         if "co2_ppmv" not in explicit_keys:
@@ -249,7 +281,10 @@ def sync_cmip_scenario_dict(
         if "co2_mode" not in explicit_keys:
             forcing["co2_mode"] = "scenario"
         if "co2_scenario" not in explicit_keys:
-            forcing["co2_scenario"] = CMIP7_CO2_CONC_KEY.get(norm.key, f"cmip7_{norm.key}")
+            if norm.fixed_year is not None:
+                forcing["co2_scenario"] = norm.key
+            else:
+                forcing["co2_scenario"] = CMIP7_CO2_CONC_KEY.get(norm.key, f"cmip7_{norm.key}")
 
     if "ghg_mode" not in explicit_keys:
         forcing["ghg_mode"] = "scenario"

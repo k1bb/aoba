@@ -231,12 +231,40 @@ def _load_regional_csv(
     return series
 
 
+def _regular_grid_cell_area_m2(lat_deg: np.ndarray, lon_deg: np.ndarray) -> np.ndarray:
+    """Exact spherical zone cell areas `[N_lat, N_lon]` [m^2] on a regular lat-lon grid."""
+    r_e = float(C.EARTH_RADIUS)
+    lat_s = np.asarray(lat_deg, dtype=np.float64)
+    lon_s = np.asarray(lon_deg, dtype=np.float64)
+    n_lat, n_lon = lat_s.size, lon_s.size
+    if n_lat > 1:
+        edges = np.empty(n_lat + 1, dtype=np.float64)
+        edges[1:-1] = 0.5 * (lat_s[:-1] + lat_s[1:])
+        edges[0] = np.clip(lat_s[0] - 0.5 * (lat_s[1] - lat_s[0]), -90.0, 90.0)
+        edges[-1] = np.clip(lat_s[-1] + 0.5 * (lat_s[-1] - lat_s[-2]), -90.0, 90.0)
+    else:
+        edges = np.array([-90.0, 90.0], dtype=np.float64)
+    dsin = np.abs(np.sin(np.deg2rad(edges[1:])) - np.sin(np.deg2rad(edges[:-1])))
+    dlon = np.deg2rad(360.0 / float(max(n_lon, 1)))
+    if n_lon > 1:
+        diffs = np.diff(np.sort(np.mod(lon_s, 360.0)))
+        if diffs.size > 0 and float(np.median(diffs)) > 0.0:
+            dlon = np.deg2rad(float(np.median(diffs)))
+    return (r_e * r_e * dlon) * dsin[:, None] * np.ones((1, n_lon), dtype=np.float64)
+
+
 def _load_gridded_npz(npz_path: Path, mesh: SCVTMesh) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Load custom 2D lat-lon gridded anthropogenic aerosol emissions `.npz` onto SCVT cells."""
+    """Load pre-binned SCVT or 2D lat-lon gridded anthropogenic aerosol emissions `.npz`.
+
+    Uses exact spherical Voronoi (`S^2`) area-conserving binning over all cells (land +
+    shipping ocean) so global `SO4`, `BC`, and `OC` integrals in `Tg yr^-1` are preserved
+    across any SCVT resolution (`AG3`-`AG8`).
+    """
+    from aoba.lulcc_forcing import spherical_voronoi_bin_to_scvt
+
+    nc = int(mesh.n_cells)
     with np.load(npz_path) as data:
         years = np.asarray(data["years"], dtype=np.float64).reshape(-1)
-        lat_g = np.asarray(data["lat_deg"], dtype=np.float64).reshape(-1)
-        lon_g = np.asarray(data["lon_deg"], dtype=np.float64).reshape(-1)
         so4_raw = (
             np.asarray(data["so4"], dtype=np.float64)
             if "so4" in data
@@ -244,18 +272,44 @@ def _load_gridded_npz(npz_path: Path, mesh: SCVTMesh) -> tuple[np.ndarray, np.nd
         )
         bc_raw = np.asarray(data["bc"], dtype=np.float64) if "bc" in data else np.zeros_like(so4_raw)
         oc_raw = np.asarray(data["oc"], dtype=np.float64) if "oc" in data else np.zeros_like(so4_raw)
+        # Fast path: pre-binned directly to this SCVT mesh
+        if so4_raw.ndim == 2 and so4_raw.shape[1] == nc:
+            return (
+                years,
+                np.maximum(so4_raw, 0.0).astype(np.float32),
+                np.maximum(bc_raw, 0.0).astype(np.float32),
+                np.maximum(oc_raw, 0.0).astype(np.float32),
+            )
+        lat_g = np.asarray(data["lat_deg"], dtype=np.float64).reshape(-1)
+        lon_g = np.asarray(data["lon_deg"], dtype=np.float64).reshape(-1)
+        src_area = (
+            np.maximum(np.asarray(data["carea"], dtype=np.float64), 0.0)
+            if "carea" in data
+            else _regular_grid_cell_area_m2(lat_g, lon_g)
+        )
 
-    c_lat = np.rad2deg(mesh.lat_cell.detach().cpu().numpy()).astype(np.float64)
-    c_lon = np.rad2deg(mesh.lon_cell.detach().cpu().numpy()).astype(np.float64)
-    if float(np.nanmax(lon_g)) > 180.5:
-        c_lon = np.mod(c_lon, 360.0)
-    i_lat = np.argmin(np.abs(c_lat[:, None] - lat_g[None, :]), axis=1)
-    dlon = np.abs(((c_lon[:, None] - lon_g[None, :] + 180.0) % 360.0) - 180.0)
-    i_lon = np.argmin(dlon, axis=1)
-
-    so4_c = np.maximum(so4_raw[:, i_lat, i_lon], 0.0).astype(np.float32)
-    bc_c = np.maximum(bc_raw[:, i_lat, i_lon], 0.0).astype(np.float32)
-    oc_c = np.maximum(oc_raw[:, i_lat, i_lon], 0.0).astype(np.float32)
+    lat_2d, lon_2d = np.meshgrid(lat_g, lon_g, indexing="ij")
+    a_flat = src_area.reshape(-1)
+    valid = np.isfinite(a_flat) & (a_flat > 0.0)
+    nt = years.size
+    binned, denom = spherical_voronoi_bin_to_scvt(
+        lat_2d.reshape(-1)[valid],
+        lon_2d.reshape(-1)[valid],
+        a_flat[valid],
+        {
+            "so4": np.nan_to_num(so4_raw.reshape(nt, -1)[:, valid], nan=0.0),
+            "bc": np.nan_to_num(bc_raw.reshape(nt, -1)[:, valid], nan=0.0),
+            "oc": np.nan_to_num(oc_raw.reshape(nt, -1)[:, valid], nan=0.0),
+        },
+        mesh,
+        land_only=False,
+    )
+    # Exact global integral preservation against SCVT cell area vs source cell area ratio
+    scvt_area = mesh.area_cell.detach().cpu().numpy().astype(np.float64)
+    scale = np.where((denom > 0.0) & (scvt_area > 0.0), denom / np.maximum(scvt_area, 1.0), 1.0).astype(np.float32)
+    so4_c = np.maximum(binned["so4"] * scale[None, :], 0.0).astype(np.float32)
+    bc_c = np.maximum(binned["bc"] * scale[None, :], 0.0).astype(np.float32)
+    oc_c = np.maximum(binned["oc"] * scale[None, :], 0.0).astype(np.float32)
     return years, so4_c, bc_c, oc_c
 
 
@@ -310,6 +364,18 @@ def eval_anthro_aerosol_fluxes(
         yr_eff = 2020.0
         yr_bin = 2020 * 12
         yr_eval = 2020.0
+    elif scen_l.startswith(("constant_", "const_")):
+        from aoba.cmip7_scenarios import normalize_forcing_scenario
+
+        norm_sc = normalize_forcing_scenario(scen_l, allow_unknown=True)
+        if norm_sc.fixed_year is not None:
+            yr_eff = float(norm_sc.fixed_year)
+            yr_bin = int(round(yr_eff * 12.0))
+            yr_eval = yr_eff
+        else:
+            yr_eff = float(decimal_year)
+            yr_bin = int(math.floor(yr_eff * 12.0))
+            yr_eval = (float(yr_bin) + 0.5) / 12.0
     else:
         yr_eff = float(decimal_year)
         # Quantize cache key to monthly bins and evaluate at bin midpoint (yr_bin + 0.5) / 12

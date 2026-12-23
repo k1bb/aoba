@@ -82,6 +82,21 @@ CMIP7_META: dict[str, tuple[str, str, str, str, str]] = {
     "rsus": ("surface_upwelling_shortwave_flux_in_air", "Surface Upwelling Shortwave Radiation", "W m-2", "up", "atmos"),
     "rlds": ("surface_downwelling_longwave_flux_in_air", "Surface Downwelling Longwave Radiation", "W m-2", "down", "atmos"),
     "rlus": ("surface_upwelling_longwave_flux_in_air", "Surface Upwelling Longwave Radiation", "W m-2", "up", "atmos"),
+    "rsutcs": ("toa_outgoing_shortwave_flux_assuming_clear_sky", "TOA Outgoing Clear-Sky Shortwave Radiation", "W m-2", "up", "atmos"),
+    "rlutcs": ("toa_outgoing_longwave_flux_assuming_clear_sky", "TOA Outgoing Clear-Sky Longwave Radiation", "W m-2", "up", "atmos"),
+    "rsdscs": ("surface_downwelling_shortwave_flux_in_air_assuming_clear_sky", "Surface Downwelling Clear-Sky Shortwave Radiation", "W m-2", "down", "atmos"),
+    "rldscs": ("surface_downwelling_longwave_flux_in_air_assuming_clear_sky", "Surface Downwelling Clear-Sky Longwave Radiation", "W m-2", "down", "atmos"),
+    "sfcWindmax": ("wind_speed", "Daily Maximum Near-Surface Wind Speed", "m s-1", "", "atmos"),
+    # Daily 2D pressure-level slices for MJO / storm tracks / blocking / TC diagnostics
+    "ua850": ("eastward_wind", "Eastward Wind at 850 hPa", "m s-1", "", "atmos"),
+    "ua200": ("eastward_wind", "Eastward Wind at 200 hPa", "m s-1", "", "atmos"),
+    "va850": ("northward_wind", "Northward Wind at 850 hPa", "m s-1", "", "atmos"),
+    "va200": ("northward_wind", "Northward Wind at 200 hPa", "m s-1", "", "atmos"),
+    "ta850": ("air_temperature", "Air Temperature at 850 hPa", "K", "", "atmos"),
+    "ta500": ("air_temperature", "Air Temperature at 500 hPa", "K", "", "atmos"),
+    "zg500": ("geopotential_height", "Geopotential Height at 500 hPa", "m", "", "atmos"),
+    "wap500": ("lagrangian_tendency_of_air_pressure", "Omega (=dp/dt) at 500 hPa", "Pa s-1", "", "atmos"),
+    "hus850": ("specific_humidity", "Specific Humidity at 850 hPa", "1", "", "atmos"),
     # Atmosphere 3D on plev19
     "ta": ("air_temperature", "Air Temperature", "K", "", "atmos"),
     "ua": ("eastward_wind", "Eastward Wind", "m s-1", "", "atmos"),
@@ -193,6 +208,152 @@ CMIP7_OCEAN_2D_VARS: tuple[str, ...] = (
 )
 CMIP7_OCEAN_3D_VARS: tuple[str, ...] = ("thetao", "so", "uo", "vo", "wo", "chl", "no3", "o2")
 CMIP7_SOIL_3D_VARS: tuple[str, ...] = ("tsl",)
+CMIP7_DAILY_MEAN_VARS: tuple[str, ...] = (
+    "tas", "pr", "prc", "evspsbl", "psl", "sfcWind", "uas", "vas",
+    "rlut", "rsut", "rsds", "hfls", "hfss", "prw", "clt", "clwvi", "clivi",
+    "mrsos", "mrro",
+    "ua850", "ua200", "va850", "va200", "ta850", "ta500", "zg500", "wap500", "hus850",
+)
+
+
+@torch.no_grad()
+def _diagnose_clearsky_toa_sfc(
+    model: "AOBAState",
+    pres_c: torch.Tensor,
+    temp_c: torch.Tensor,
+    u_c: torch.Tensor,
+    v_c: torch.Tensor,
+    t_skin: torch.Tensor,
+    sd: Any,
+    rsdt: torch.Tensor,
+) -> dict[str, torch.Tensor] | None:
+    """Compute exact clear-sky radiative fluxes (`rsutcs`, `rlutcs`, `rsdscs`, `rldscs`) on host columns.
+
+    Runs cloud-free (`qc=qi=0`) radiative transfer strictly for diagnostic sampling without
+    touching `model.rad_cache` or CUDA-Graph buffers, keeping time-stepping bit-identical.
+    """
+    try:
+        from aoba.coupled_model import _compute_four_band_radiation_chunked
+        from aoba.radiation import background_ozone_vmr
+
+        cfg = model.cfg
+        atmos = model.atmos
+        mesh = model.mesh
+        nc = int(mesh.n_cells)
+        nz = int(pres_c.shape[0])
+        dev = pres_c.device
+        dtype = pres_c.dtype
+
+        def _s2c(t: torch.Tensor) -> torch.Tensor:
+            return t.reshape(nc, -1).mean(dim=-1)
+
+        # Interface pressures and temperatures
+        pres_w = torch.empty((nz + 1, nc), device=dev, dtype=dtype)
+        temp_w = torch.empty((nz + 1, nc), device=dev, dtype=dtype)
+        pres_w[1:-1] = 0.5 * (pres_c[:-1] + pres_c[1:])
+        pres_w[0] = pres_c[0] + C.GRAVITY * atmos.rho_d[0] * (1.0 + atmos.q_v[0]) * (atmos.z_c[0] - atmos.z_w[0])
+        pres_w[-1] = torch.clamp(pres_c[-1] * 0.5, min=1.0e-3)
+        temp_w[1:-1] = 0.5 * (temp_c[:-1] + temp_c[1:])
+        temp_w[0] = t_skin
+        temp_w[-1] = temp_c[-1]
+
+        s0_eff = max(float(getattr(cfg, "solar_constant", C.SOLAR_CONSTANT)), 1.0)
+        mu0 = torch.clamp(rsdt / s0_eff, 0.0, 1.0)
+        s_toa = torch.full_like(mu0, s0_eff)
+
+        if sd is not None:
+            alb_vd = _s2c(sd.alb_vis_dir)
+            alb_vf = _s2c(sd.alb_vis_dif)
+            alb_nd = _s2c(sd.alb_nir_dir)
+            alb_nf = _s2c(sd.alb_nir_dif)
+            emiss = _s2c(sd.emiss_sfc)
+        else:
+            alb_vd = torch.full_like(mu0, 0.12)
+            alb_vf = alb_vd
+            alb_nd = torch.full_like(mu0, 0.12)
+            alb_nf = alb_nd
+            emiss = torch.full_like(mu0, 0.98)
+
+        # Ozone, dust, tropospheric & stratospheric volcanic aerosol optics matching active radiation pass
+        o3_vmr = None
+        if getattr(model, "ozone", None) is not None and getattr(model.ozone, "o3_vmr", None) is not None:
+            o3_vmr = model.ozone.o3_vmr
+        elif getattr(model, "o3_provider", None) is not None and getattr(model.o3_provider, "mode", "rcemip") != "rcemip":
+            doy_now = float(model.calendar.date_at(model.sim_time_sec).doy) if getattr(model, "calendar", None) is not None else 80.0
+            o3_vmr = model.o3_provider.compute_vmr(pres_c, lat_rad=mesh.lat_cell, doy=doy_now)
+        else:
+            o3_vmr = background_ozone_vmr(pres_c)
+
+        q_dust = atmos.q_dust if (bool(getattr(cfg, "enable_dust", False)) and getattr(atmos, "q_dust", None) is not None) else None
+        aero_opt = None
+        if (
+            bool(getattr(cfg, "enable_aerosol_rad_forcing", False))
+            and (bool(getattr(cfg, "enable_natural_aerosols", False)) or bool(getattr(cfg, "enable_anthro_aerosols", False)))
+            and getattr(model, "aerosols", None) is not None
+        ):
+            from aoba.aerosols import compute_aerosol_radiative_optics
+
+            qsat_cs = torch.clamp(qsat_mixed(temp_c, pres_c)[0], min=1.0e-9)
+            rh_cs = torch.clamp(atmos.q_v / qsat_cs, 0.0, 0.95)
+            aero_opt = compute_aerosol_radiative_optics(model.aerosols, atmos.rho_d, atmos.dz_c, rh_3d=rh_cs)
+        if bool(getattr(cfg, "enable_volcanic_aerosols", False)) and getattr(model, "volcanic_solar", None) is not None:
+            from aoba.volcanic_solar import compute_volcanic_rad_optics_and_sad
+
+            v_opt, _ = compute_volcanic_rad_optics_and_sad(model.volcanic_solar, pres_c, atmos.dz_c)
+            aero_opt = v_opt if aero_opt is None else tuple(a + b for a, b in zip(aero_opt, v_opt))
+
+        zeros = torch.zeros_like(pres_c)
+        q_rad_lw_cs = torch.empty_like(pres_c) if float(getattr(cfg, "z_top", 0.0)) >= 68000.0 else None
+        q_rad_cs, sw1d, sw1f, sw2d, sw2f, lwd, olr_cs, asr_cs = _compute_four_band_radiation_chunked(
+            pres_c=pres_c, pres_w=pres_w, temp_c=temp_c, temp_w=temp_w,
+            dz_c=atmos.dz_c, rho_d_c=atmos.rho_d, qv_c=atmos.q_v, qc_c=zeros, qi_c=zeros,
+            t_sfc=t_skin, albedo_vis=alb_vd, albedo_nir=alb_nd,
+            mu0=mu0, s_toa=s_toa, co2_ppmv=float(model.current_co2_ppmv()),
+            emiss_sfc=emiss, albedo_vis_dif=alb_vf, albedo_nir_dif=alb_nf,
+            col_chunk=max(int(getattr(cfg, "rad_col_chunk", 8192)), 512),
+            q_dust_c=q_dust, o3_vmr_c=o3_vmr, o3_lw_coupling=bool(getattr(cfg, "o3_lw_coupling", False)),
+            rad_scheme=str(getattr(cfg, "rad_scheme", "rrtmgp")),
+            ch4_ppmv=float(model.current_ch4_ppmv()),
+            n2o_ppmv=float(model.current_n2o_ppmv()),
+            cfc12eq_ppbv=float(model.current_cfc12eq_ppbv()) if hasattr(model, "current_cfc12eq_ppbv") else 0.0,
+            aero_opt=aero_opt,
+            allow_cuda_graph=False,
+            q_rad_lw_out=q_rad_lw_cs,
+        )
+        if float(getattr(cfg, "z_top", 0.0)) >= 68000.0:
+            from aoba.mesosphere import compute_mesospheric_nlte_radiation
+
+            k_nlte_s = model.rad_cache.get("_k_nlte_start")
+            if k_nlte_s is None:
+                zc_nl = model.vgrid.zeta_c.detach().cpu()
+                idx_nl = torch.nonzero(zc_nl >= 25000.0, as_tuple=False)
+                k_nlte_s = max(int(idx_nl[0].item()) - 1, 0) if int(idx_nl.numel()) > 0 else 0
+            uv_sc = float(getattr(model.volcanic_solar, "uv_j_o2_scale", 1.0)) if getattr(model, "volcanic_solar", None) is not None else 1.0
+            _, df_sw_nlte, df_lw_nlte = compute_mesospheric_nlte_radiation(
+                q_rad_lte=q_rad_cs,
+                pres_c=pres_c,
+                temp_c=temp_c,
+                rho_d=atmos.rho_d,
+                dz_c=atmos.dz_c,
+                o3_vmr=o3_vmr,
+                mu0=mu0,
+                co2_ppmv=float(model.current_co2_ppmv()),
+                uv_solar_scale=uv_sc,
+                k_start=int(k_nlte_s),
+                return_fluxes=True,
+                q_rad_sw_lte=(q_rad_cs - q_rad_lw_cs) if q_rad_lw_cs is not None else None,
+            )
+            asr_cs = asr_cs + df_sw_nlte
+            olr_cs = torch.clamp(olr_cs + df_lw_nlte, min=1.0)
+        del u_c, v_c
+        return {
+            "rsutcs": torch.clamp(rsdt - asr_cs, min=0.0),
+            "rlutcs": torch.clamp(olr_cs, min=0.0),
+            "rsdscs": torch.clamp(sw1d + sw1f + sw2d + sw2f, min=0.0),
+            "rldscs": torch.clamp(lwd, min=0.0),
+        }
+    except Exception:
+        return None
 
 
 def _var_attrs(name: str, *, cell_methods: str = "area: mean time: mean") -> dict[str, str]:
@@ -520,6 +681,9 @@ def sample_cmip7_fields(
         "rlds": rlds,
         "rlus": rlus,
     }
+    cs_flux = _diagnose_clearsky_toa_sfc(model, pres_c, temp_c, u_c, v_c, t_skin, sd, rsdt)
+    if cs_flux is not None:
+        fields.update(cs_flux)
     valid_masks: dict[str, torch.Tensor] = {}
 
     # 3D Atmosphere on CMIP7 plev19
@@ -1116,3 +1280,245 @@ class CMIP7MonthlyAccumulator:
         lb = state.get("moc_lat_bins")
         self.moc_lat_bins = np.asarray(lb, dtype=np.float32).copy() if lb is not None else None
         self.moc_sample_count = int(state.get("moc_sample_count", 0))
+
+
+@dataclass
+class CMIP7DailyAccumulator:
+    """Accumulates daily-mean CMIP7 2D + key pressure-level fields and daily step extrema.
+
+    Stores completed daily records on CPU in float32 and flushes once per calendar month
+    to `cmip7_daily.zarr`, supporting MJO Wheeler-Kiladis, storm-track, blocking, TC
+    intensity, and ETCCDI extreme-index validation with minimal VRAM and disk footprint.
+    """
+
+    sums: dict[str, torch.Tensor] = field(default_factory=dict)
+    counts: dict[str, torch.Tensor] = field(default_factory=dict)
+    sample_count: int = 0
+    day_tas_max: torch.Tensor | None = None
+    day_tas_min: torch.Tensor | None = None
+    day_wind_max: torch.Tensor | None = None
+    records: dict[str, list[np.ndarray]] = field(default_factory=dict)
+    time_days: list[float] = field(default_factory=list)
+
+    def update_step_extrema(self, model: "AOBAState") -> None:
+        """Track instantaneous step-level daily max/min of `tas` and max of `sfcWind`."""
+        tas = _diagnose_tas_cell(model)
+        from aoba.scvt_ac_grid import get_atmos_cell_winds
+
+        u_c, v_c = get_atmos_cell_winds(model.mesh, model.atmos)
+        ws = torch.hypot(u_c[0], v_c[0])
+        if self.day_tas_max is None or self.day_tas_min is None or self.day_wind_max is None:
+            self.day_tas_max = tas.detach().clone()
+            self.day_tas_min = tas.detach().clone()
+            self.day_wind_max = ws.detach().clone()
+        else:
+            dev = tas.device
+            if self.day_tas_max.device != dev:
+                self.day_tas_max = self.day_tas_max.to(dev)
+                self.day_tas_min = self.day_tas_min.to(dev)
+                self.day_wind_max = self.day_wind_max.to(dev)
+            self.day_tas_max = torch.maximum(self.day_tas_max, tas.detach())
+            self.day_tas_min = torch.minimum(self.day_tas_min, tas.detach())
+            self.day_wind_max = torch.maximum(self.day_wind_max, ws.detach())
+
+    def sample(self, model: "AOBAState") -> None:
+        """Accumulate one sub-daily sample into the current day's mean buffers."""
+        mesh = model.mesh
+        atmos = model.atmos
+        sfc = model.sfc
+        crm = model.crm
+        rc = model.rad_cache
+        nc = int(mesh.n_cells)
+        pres_c, _, temp_c = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
+        from aoba.scvt_ac_grid import get_atmos_cell_winds
+
+        u_c, v_c = get_atmos_cell_winds(mesh, atmos)
+        dz0 = atmos.z_c[0] - atmos.z_w[0]
+        p_sfc = pres_c[0] + C.GRAVITY * atmos.rho_d[0] * (1.0 + atmos.q_v[0]) * dz0
+        tv0 = temp_c[0] * (1.0 + C.ZVIR * atmos.q_v[0])
+        z_s = torch.clamp(atmos.z_w[0], min=0.0)
+        tv_sfc = torch.where(tv0 < 255.0, 0.5 * (255.0 + tv0), tv0)
+        tv_msl = torch.minimum(tv_sfc + 0.0065 * z_s, torch.full_like(tv_sfc, 290.5))
+        tv_sfc = torch.where(tv_sfc > 290.5, 0.5 * (290.5 + tv_sfc), tv_sfc)
+        psl = p_sfc * torch.exp((C.GRAVITY * z_s) / (C.R_D * torch.clamp(0.5 * (tv_sfc + tv_msl), min=180.0)))
+
+        sd = model.last_sfc_diag_sub
+        def _s2c(t: torch.Tensor) -> torch.Tensor:
+            return t.reshape(nc, -1).mean(dim=-1)
+
+        t_skin = (
+            torch.pow(torch.clamp(sd.t_rad_sfc, min=100.0).pow(4).reshape(nc, -1).mean(dim=-1), 0.25)
+            if (sd is not None and getattr(sd, "t_rad_sfc", None) is not None)
+            else torch.where(mesh.surf_type == SURF_OCEAN, sfc.t_ocean_ml, sfc.t_canopy)
+        )
+        tas = 0.35 * t_skin + 0.65 * temp_c[0]
+        rain = rc.get("rain", torch.zeros_like(tas))
+        snow = rc.get("snow", torch.zeros_like(tas))
+        pr = rain + snow
+        prc = (
+            (_s2c(rc["rain_sub"]) * torch.sigmoid((_s2c(rc["rain_sub"] + rc["snow_sub"]) * C.SECONDS_PER_DAY - 8.0) / 4.0))
+            if ("rain_sub" in rc and "snow_sub" in rc)
+            else torch.zeros_like(pr)
+        )
+        evap = rc.get("evap", torch.zeros_like(tas))
+        hfss = rc.get("shf", torch.zeros_like(tas))
+        hfls = _s2c(sd.lhf) if sd is not None else (evap * C.L_V0)
+        olr = rc.get("olr", torch.zeros_like(tas))
+        asr = rc.get("asr", torch.zeros_like(tas))
+        rsdt = rc["sw_toa"] if "sw_toa" in rc else (model.last_s_toa if model.last_s_toa is not None else torch.zeros_like(tas))
+        rsut = torch.clamp(rsdt - asr, min=0.0)
+        rsds = rc.get("sw1_dir", 0.0) + rc.get("sw1_dif", 0.0) + rc.get("sw2_dir", 0.0) + rc.get("sw2_dif", 0.0)
+        if not isinstance(rsds, torch.Tensor):
+            rsds = torch.zeros_like(tas)
+        prw = (atmos.rho_d * atmos.q_v * atmos.dz_c).sum(dim=0)
+        dz_4 = atmos.dz_c[:, :, None, None]
+        lwp_4 = crm.rho_d * crm.q_c * dz_4
+        qs_4_raw = getattr(crm, "q_s", None)
+        qs_4 = qs_4_raw if qs_4_raw is not None else torch.zeros_like(crm.q_i)
+        iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
+        clwvi = (lwp_4.sum(dim=0) + iwp_sub).reshape(nc, -1).mean(dim=-1)
+        clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
+        tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * (crm.rho_d * qs_4 * dz_4)
+        clt = ((tau_4.sum(dim=0) > 0.30).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
+        is_terr_f = (mesh.surf_type != SURF_OCEAN).to(tas.dtype)
+        dz_soil = torch.tensor(SOIL_LAYER_DEPTHS, device=tas.device, dtype=tas.dtype).unsqueeze(1)
+        soil_mass = (sfc.w_liq_soil + sfc.w_ice_soil) * dz_soil * 1000.0
+        mrsos = (soil_mass[0] + (0.05 / SOIL_LAYER_DEPTHS[1]) * soil_mass[1]) * is_terr_f
+        mrro = (_s2c(sd.runoff_total) if sd is not None else torch.zeros_like(tas)) * is_terr_f
+
+        # Key pressure-level 2D slices (850, 500, 200 hPa)
+        w_center = 0.5 * (atmos.w[:-1] + atmos.w[1:])
+        wap_m = -atmos.rho_d * (1.0 + atmos.q_n + atmos.q_p) * C.GRAVITY * w_center
+        p_850 = (85000.0,)
+        p_500 = (50000.0,)
+        p_200 = (20000.0,)
+        ua850, _ = interp_model_to_plev19(u_c, pres_c, p_sfc, p_850)
+        va850, _ = interp_model_to_plev19(v_c, pres_c, p_sfc, p_850)
+        ta850, _ = interp_model_to_plev19(temp_c, pres_c, p_sfc, p_850)
+        hus850, _ = interp_model_to_plev19(atmos.q_v, pres_c, p_sfc, p_850)
+        ta500, _ = interp_model_to_plev19(temp_c, pres_c, p_sfc, p_500)
+        zg500, _ = interp_model_to_plev19(atmos.z_c, pres_c, p_sfc, p_500)
+        wap500, _ = interp_model_to_plev19(wap_m, pres_c, p_sfc, p_500)
+        ua200, _ = interp_model_to_plev19(u_c, pres_c, p_sfc, p_200)
+        va200, _ = interp_model_to_plev19(v_c, pres_c, p_sfc, p_200)
+
+        snap: dict[str, torch.Tensor] = {
+            "tas": tas, "pr": pr, "prc": prc, "evspsbl": evap, "psl": psl,
+            "sfcWind": torch.hypot(u_c[0], v_c[0]), "uas": u_c[0], "vas": v_c[0],
+            "rlut": olr, "rsut": rsut, "rsds": rsds, "hfls": hfls, "hfss": hfss,
+            "prw": prw, "clt": clt, "clwvi": clwvi, "clivi": clivi,
+            "mrsos": mrsos, "mrro": mrro,
+            "ua850": ua850[0], "ua200": ua200[0], "va850": va850[0], "va200": va200[0],
+            "ta850": ta850[0], "ta500": ta500[0], "zg500": zg500[0], "wap500": wap500[0],
+            "hus850": hus850[0],
+        }
+        cpu = torch.device("cpu")
+        for k, v in snap.items():
+            v_f = v.detach().to(device=cpu, dtype=torch.float32)
+            valid = torch.isfinite(v_f).to(torch.float32)
+            v_c = torch.nan_to_num(v_f, nan=0.0)
+            if self.sample_count == 0 or k not in self.sums:
+                self.sums[k] = v_c.clone()
+                self.counts[k] = valid.clone()
+            else:
+                self.sums[k] += v_c
+                self.counts[k] += valid
+        self.sample_count += 1
+
+    def finalize_day(self, sim_time_days: float) -> None:
+        """Close the active day window and store one CPU float32 record per variable."""
+        if self.sample_count <= 0:
+            return
+        self.time_days.append(float(sim_time_days))
+        for k in CMIP7_DAILY_MEAN_VARS:
+            if k not in self.sums:
+                continue
+            cnt = self.counts[k]
+            mean_arr = torch.where(cnt > 0.0, self.sums[k] / torch.clamp(cnt, min=1.0), torch.full_like(self.sums[k], float("nan")))
+            self.records.setdefault(k, []).append(mean_arr.numpy().astype(np.float32))
+        if self.day_tas_max is not None and self.day_tas_min is not None and self.day_wind_max is not None:
+            self.records.setdefault("tasmax", []).append(self.day_tas_max.detach().cpu().numpy().astype(np.float32))
+            self.records.setdefault("tasmin", []).append(self.day_tas_min.detach().cpu().numpy().astype(np.float32))
+            self.records.setdefault("sfcWindmax", []).append(self.day_wind_max.detach().cpu().numpy().astype(np.float32))
+        elif "tas" in self.records and self.records["tas"]:
+            self.records.setdefault("tasmax", []).append(self.records["tas"][-1].copy())
+            self.records.setdefault("tasmin", []).append(self.records["tas"][-1].copy())
+            self.records.setdefault("sfcWindmax", []).append(self.records["sfcWind"][-1].copy())
+        self.sums.clear()
+        self.counts.clear()
+        self.sample_count = 0
+        self.day_tas_max = None
+        self.day_tas_min = None
+        self.day_wind_max = None
+
+    def has_records(self) -> bool:
+        return len(self.time_days) > 0
+
+    def to_xarray(self, model: "AOBAState") -> xr.Dataset:
+        """Convert buffered daily records into a CF-1.11 / UGRID-1.0 `xarray.Dataset`."""
+        mesh = model.mesh
+        data_vars: dict[str, Any] = {}
+        for k, arr_list in self.records.items():
+            if not arr_list:
+                continue
+            cm = (
+                "area: mean time: maximum within days" if k in ("tasmax", "sfcWindmax")
+                else "area: mean time: minimum within days" if k == "tasmin"
+                else "area: mean time: mean"
+            )
+            data_vars[k] = (("time", "n_cell"), np.stack(arr_list, axis=0).astype(np.float32), _var_attrs(k, cell_methods=cm))
+        cal = getattr(model, "calendar", None)
+        start_date = getattr(cal, "start_date", "1850-01-01") if cal is not None else "1850-01-01"
+        cal_type = getattr(cal, "calendar_type", "gregorian") if cal is not None else "gregorian"
+        coords: dict[str, Any] = {
+            "time": ("time", np.array(self.time_days, dtype=np.float64), {"units": f"days since {start_date} 00:00:00", "calendar": str(cal_type)}),
+            "lat_cell": ("n_cell", np.rad2deg(mesh.lat_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_north"}),
+            "lon_cell": ("n_cell", np.rad2deg(mesh.lon_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_east"}),
+        }
+        from aoba.io_zarr import build_output_provenance_attrs
+
+        attrs = build_output_provenance_attrs(model.cfg, device=model.atmos.rho_d.device)
+        attrs.update({
+            "Conventions": "CF-1.11 UGRID-1.0",
+            "cmip7_dreq": "v1.2 day",
+            "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
+            "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
+        })
+        return xr.Dataset(data_vars=data_vars, coords=coords, attrs=attrs)
+
+    def reset_records(self) -> None:
+        self.records.clear()
+        self.time_days.clear()
+
+    def reset(self) -> None:
+        self.sums.clear()
+        self.counts.clear()
+        self.sample_count = 0
+        self.day_tas_max = None
+        self.day_tas_min = None
+        self.day_wind_max = None
+        self.records.clear()
+        self.time_days.clear()
+
+    def state_dict_cpu(self) -> dict[str, Any]:
+        return {
+            "sums": {k: v.detach().cpu() for k, v in self.sums.items()},
+            "counts": {k: v.detach().cpu() for k, v in self.counts.items()},
+            "sample_count": self.sample_count,
+            "day_tas_max": self.day_tas_max.detach().cpu() if self.day_tas_max is not None else None,
+            "day_tas_min": self.day_tas_min.detach().cpu() if self.day_tas_min is not None else None,
+            "day_wind_max": self.day_wind_max.detach().cpu() if self.day_wind_max is not None else None,
+            "records": {k: [a.copy() for a in lst] for k, lst in self.records.items()},
+            "time_days": list(self.time_days),
+        }
+
+    def load_state_dict(self, state: dict[str, Any], device: torch.device) -> None:
+        cpu = torch.device("cpu")
+        self.sums = {k: v.detach().to(cpu).clone() for k, v in (state.get("sums") or {}).items()}
+        self.counts = {k: v.detach().to(cpu).clone() for k, v in (state.get("counts") or {}).items()}
+        self.sample_count = int(state.get("sample_count", 0))
+        self.day_tas_max = state["day_tas_max"].to(device) if state.get("day_tas_max") is not None else None
+        self.day_tas_min = state["day_tas_min"].to(device) if state.get("day_tas_min") is not None else None
+        self.day_wind_max = state["day_wind_max"].to(device) if state.get("day_wind_max") is not None else None
+        self.records = {k: [np.asarray(a, dtype=np.float32).copy() for a in lst] for k, lst in (state.get("records") or {}).items()}
+        self.time_days = [float(t) for t in (state.get("time_days") or [])]
