@@ -400,10 +400,16 @@ def step_microphysics_six_class_2m(
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
-    w_warm_kk = torch.clamp((temp - 274.15) / 10.0, min=0.0, max=1.0)
-    w_cold_kk = torch.clamp((276.15 - temp) / 6.0, min=0.0, max=1.0)
-    k_auto = (1.0 + 3.60 * w_warm_kk - 0.45 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
-    k_accr = (1.0 + 1.35 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
+    t0_mp = temp[0:1]
+    w_warm_sfc = torch.clamp((t0_mp - 284.15) / 6.0, min=0.0, max=1.0)
+    w_cold_sfc = torch.clamp((284.15 - t0_mp) / 6.0, min=0.0, max=1.0)
+    w_warm_kk = torch.maximum(
+        torch.clamp((temp - 274.15) / 10.0, min=0.0, max=1.0),
+        0.70 * w_warm_sfc * torch.clamp((temp - 258.15) / 15.0, min=0.0, max=1.0),
+    )
+    w_cold_kk = w_cold_sfc * torch.clamp((276.15 - temp) / 6.0, min=0.0, max=1.0)
+    k_auto = (1.0 + 4.50 * w_warm_kk - 0.50 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
+    k_accr = (1.0 + 1.80 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
     dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))
@@ -733,7 +739,7 @@ def step_microphysics_six_class_2m(
         grad_th_abv = torch.zeros_like(th_li_final)
     f_inv_sub = 1.0 + 10.0 * torch.clamp(grad_th_abv - 0.015, min=0.0, max=0.030)
     f_cold_sub = torch.clamp((t_li_final - 250.15) / 20.0, 0.30, 1.0)
-    f_th_sub = torch.clamp((304.0 - th_li_final) / 14.0, 0.10, 1.00) * f_cold_sub
+    f_th_sub = torch.clamp((300.0 - th_li_final) / 12.0, 0.04, 1.00) * f_cold_sub
     drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
     f_scale_mp = min(max(float(subgrid_drh) / 0.105, 0.0), 1.5)
     if nz >= 3 and f_scale_mp > 0.0:

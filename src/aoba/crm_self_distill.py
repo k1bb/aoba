@@ -1065,6 +1065,7 @@ def apply_exact_conservation_closure(
     )
     eis_col = torch.where(den_700 > 1.0e-5, lts_col - gamma_m_850 * torch.clamp(z_700_tr - z_lcl_tr, min=0.0), torch.zeros_like(lts_col))
     w_cold_mbl = torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0) * torch.clamp((284.15 - t_0_tr) / 6.0, min=0.0, max=1.0)
+    w_warm_col = torch.clamp((t_0_tr - 284.15) / 6.0, min=0.0, max=1.0)
     eis_thr_col = 1.15 - 1.15 * w_cold_mbl
     w_eis_col = torch.clamp((eis_col - eis_thr_col) / 3.2, min=0.0, max=1.0) * torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0)
     dz01_tr = torch.clamp(0.5 * (dz_c[1] + dz_c[0]), min=20.0) if nz_tr >= 2 else torch.full_like(thl_tr[0], 100.0)
@@ -1120,11 +1121,15 @@ def apply_exact_conservation_closure(
         torch.zeros_like(thl_tr),
     )
     inv_fac = inv_drop * (1.0 / 0.33)
-    rh_c0_eff = torch.clamp(rh_c0 - inv_drop, min=0.48)
+    w_warm_col_3d = w_warm_col.unsqueeze(0)
+    rh_c0_eff = torch.clamp(rh_c0 - inv_drop + 0.06 * w_warm_col_3d * (1.0 - inv_fac) * om_eq, min=0.48, max=0.95)
     rh_lin = torch.clamp((rh_tr - rh_c0_eff) / (1.0 - rh_c0_eff), min=0.0, max=1.0)
     rh_gate = rh_lin * (rh_lin + inv_fac * (1.0 - rh_lin))
     cond_gate = rh_gate
-    q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), ((0.11 + 0.30 * inv_fac) * qs_eq) / gamma_eq)
+    q_sub_max = torch.minimum(
+        torch.clamp(qn_trans - q_eq, min=0.0),
+        ((0.11 * (1.0 - 0.55 * w_warm_col_3d * om_eq) + 0.30 * inv_fac) * qs_eq) / gamma_eq,
+    )
     w_cond_nn = torch.maximum(torch.sigmoid(f_cond_logit - (1.85 - 2.5 * inv_fac)), 0.62 * inv_fac)
     q_sub_env = s_conv * cond_gate * w_cond_nn * q_sub_max
 
@@ -1160,14 +1165,17 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_cld + (0.16 + 0.06 * w_low_ice) * (1.0 - om_cld)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    w_warm_liq = torch.clamp((t_eq - 274.15) / 10.0, min=0.0, max=1.0)
-    q_crit = om_cld * (2.25e-4 * (1.0 - 0.50 * w_warm_liq) + 2.35e-4 * inv_fac + 1.20e-4 * w_cold_low) + (1.0 - om_cld) * 7.5e-5
+    w_warm_liq = torch.maximum(
+        torch.clamp((t_eq - 274.15) / 10.0, min=0.0, max=1.0),
+        0.75 * w_warm_col_3d * torch.clamp((t_eq - 258.15) / 15.0, min=0.0, max=1.0),
+    )
+    q_crit = om_cld * (2.25e-4 * (1.0 - 0.58 * w_warm_liq) + 2.35e-4 * inv_fac + 1.40e-4 * w_cold_low) + (1.0 - om_cld) * 7.5e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     r_c2 = r_c * r_c
     lam_auto = om_cld * 1.65 * (-torch.expm1(-(r_c2 * r_c2))) + (1.0 - om_cld) * 0.34 * (-torch.expm1(-r_c2))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0245 * (1.0 + 2.20 * w_warm_liq) * (1.0 - 0.85 * inv_fac) * (1.0 - 0.55 * w_cold_low)
+    lam_liq_base = 0.0245 * (1.0 + 3.50 * w_warm_liq) * (1.0 - 0.85 * inv_fac) * (1.0 - 0.60 * w_cold_low)
     if nz_tr > 0:
         lam_liq_base[0] = 0.0085
     w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)
