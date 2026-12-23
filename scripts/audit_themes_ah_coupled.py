@@ -19,6 +19,7 @@ import math
 from pathlib import Path
 import sys
 import time
+import traceback
 
 import torch
 
@@ -28,7 +29,7 @@ if _SRC_DIR not in sys.path:
 
 from aoba import build_configs_from_dict, init_aoba_model, step_aoba_model
 from aoba.params import compose_mode_and_experiment
-from aoba.runtime import get_device, synchronize_device
+from aoba.runtime import clear_cuda_graph_cache, get_device, synchronize_device
 
 
 PROFILES: dict[str, dict[str, dict[str, object]]] = {
@@ -120,18 +121,26 @@ def run_profile(name: str, overrides: dict[str, dict[str, object]], dev: torch.d
             "asr_wm2": round(float(last_diag.global_mean_asr_wm2), 2) if last_diag is not None else float("nan"),
             "olr_wm2": round(float(last_diag.global_mean_olr_wm2), 2) if last_diag is not None else float("nan"),
             "precip_mmd": round(float(last_diag.global_mean_precip_mm_day), 3) if last_diag is not None else float("nan"),
-            "gpp_umol": round(float(last_diag.global_mean_gpp_umol), 3) if last_diag is not None else float("nan"),
+            "gpp_umol": round(float(getattr(last_diag, "land_mean_gpp_umol", float("nan"))), 3) if last_diag is not None else float("nan"),
         })
         if model.ogcm is not None and model.ogcm.bgc is not None:
             b = model.ogcm.bgc
             res["bgc_finite"] = bool(torch.isfinite(b.dic).all().item() and torch.isfinite(b.no3).all().item())
     except Exception as exc:
+        traceback.print_exc()
         res["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        try:
+            clear_cuda_graph_cache(dev.index if dev.type == "cuda" else None)
+        except Exception:
+            pass
         del model
         gc.collect()
         if dev.type == "cuda":
-            torch.cuda.empty_cache()
+            try:
+                torch.cuda.empty_cache()
+            except Exception as exc_c:
+                res.setdefault("cleanup_warning", f"{type(exc_c).__name__}: {exc_c}")
     return res
 
 
@@ -142,18 +151,24 @@ def main() -> None:
     parser.add_argument("--ocean-glevel", type=int, default=7)
     parser.add_argument("--warmup", type=int, default=12)
     parser.add_argument("--steps", type=int, default=48)
+    parser.add_argument("--profiles", type=str, default="", help="Comma-separated subset of profiles to run")
     parser.add_argument("--out-json", type=Path, required=True)
     args = parser.parse_args()
 
     dev = torch.device(args.device) if args.device else get_device()
+    selected = [p.strip() for p in args.profiles.split(",") if p.strip()] if args.profiles else list(PROFILES.keys())
+    unknown = [p for p in selected if p not in PROFILES]
+    if unknown:
+        raise ValueError(f"Unknown profile(s): {unknown}; valid={list(PROFILES.keys())}")
     results = []
-    for name, ov in PROFILES.items():
+    for name in selected:
+        ov = PROFILES[name]
         print(f"=== Running Gate-A profile: {name} ===", flush=True)
         r = run_profile(name, ov, dev, args.glevel, args.ocean_glevel, args.warmup, args.steps)
         print(json.dumps(r), flush=True)
         results.append(r)
-    args.out_json.parent.mkdir(parents=True, exist_ok=True)
-    args.out_json.write_text(json.dumps({"device": str(dev), "glevel": args.glevel, "ocean_glevel": args.ocean_glevel, "results": results}, indent=2), encoding="utf-8")
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps({"device": str(dev), "glevel": args.glevel, "ocean_glevel": args.ocean_glevel, "results": results}, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
