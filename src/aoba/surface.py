@@ -2916,6 +2916,14 @@ def _step_surface_compacted(
         if has_tex_cg:
             assert sfc.soil_sand is not None and sfc.soil_clay is not None
             tex_tensors.extend([sfc.soil_sand, sfc.soil_clay])
+        _URBAN_CG_FIELDS: tuple[str, ...] = (
+            "f_urban", "q_anthro_wm2", "urban_h_bld_m", "urban_h_over_w",
+            "urban_lambda_p", "urban_gamma_imp", "urban_cool_roof_frac", "f_solar_pv",
+        )
+        urban_cg_keys = tuple(getattr(sfc, k, None) is not None for k in _URBAN_CG_FIELDS)
+        urban_cg_tensors = [
+            getattr(sfc, k) for k, present in zip(_URBAN_CG_FIELDS, urban_cg_keys) if present
+        ]
         co2_buf = getattr(sfc, "_co2_ppmv_buf", None)
         if not (isinstance(co2_buf, torch.Tensor) and co2_buf.device == dev and co2_buf.dtype == dtype and int(co2_buf.numel()) == 1):
             co2_buf = torch.empty((1,), device=dev, dtype=dtype)
@@ -2927,7 +2935,7 @@ def _step_surface_compacted(
         live_in = (
             sfc_state_in + forcing_in + bio_tensors + imp_tensors
             + [sfc.t_seaice_layers, sfc.s_ocean_ml, sfc.f_pond, sfc.w_snow_canopy, sfc.t_soil_deep, sfc.w_aquifer_mm, sfc.f_org_soil]
-            + lulcc_tensors + tex_tensors + [co2_buf]
+            + lulcc_tensors + tex_tensors + urban_cg_tensors + [co2_buf]
         )
         g_key = (
             "surface_compacted",
@@ -2941,6 +2949,7 @@ def _step_surface_compacted(
             imp_keys,
             lulcc_keys,
             has_tex_cg,
+            urban_cg_keys,
             bool(dynamic_icesheet_active),
             bool(want_land_water),
             round(float(dt), 6),
@@ -2991,6 +3000,10 @@ def _step_surface_compacted(
                 s_d["soil_sand"] = inp[imp_idx]
                 s_d["soil_clay"] = inp[imp_idx + 1]
                 imp_idx += 2
+            for uk, present in zip(_URBAN_CG_FIELDS, urban_cg_keys):
+                if present:
+                    s_d[uk] = inp[imp_idx]
+                    imp_idx += 1
             co2_in_t = inp[imp_idx]
             # Shallow clone mutable state tensors so graph replay starts cleanly from `inp`
             for mk in (

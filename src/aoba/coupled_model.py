@@ -3925,7 +3925,7 @@ def step_aoba_model(
     ]
     if can_use_cuda_graph(atmos.rho_d.device):
         _pre_met_out = run_cuda_graph_cached(
-            ("pre_surface_met", nz, nc, ny, nx, n_sub, int(atmos.z_c.data_ptr())),
+            ("pre_surface_met", nz, nc, ny, nx, n_sub, int(atmos.z_c.data_ptr()), _urb_concentric),
             _pre_met_in,
             _pre_surface_met_body,
             warmup_calls=0,
@@ -4062,11 +4062,27 @@ def step_aoba_model(
             sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub) if model.maml_land.f_crop is not None else None
             sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub) if model.maml_land.f_pasture is not None else None
             if _fu_arg is not None and model.maml_land.f_urban is not None:
-                sfc_sub.f_urban = model.maml_land.f_urban
-                sfc.f_urban = _sub_to_cell(model.maml_land.f_urban, nc, n_sub)
+                _fu_s = model.maml_land.f_urban
+                if sfc_sub.f_urban is not None and sfc_sub.f_urban.shape == _fu_s.shape and sfc_sub.f_urban.device == _fu_s.device and sfc_sub.f_urban.dtype == _fu_s.dtype:
+                    sfc_sub.f_urban.copy_(_fu_s)
+                else:
+                    sfc_sub.f_urban = _fu_s.clone()
+                _fu_h = _sub_to_cell(_fu_s, nc, n_sub)
+                if sfc.f_urban is not None and sfc.f_urban.shape == _fu_h.shape and sfc.f_urban.device == _fu_h.device and sfc.f_urban.dtype == _fu_h.dtype:
+                    sfc.f_urban.copy_(_fu_h)
+                else:
+                    sfc.f_urban = _fu_h.clone()
                 if model.maml_land.q_anthro_sub is not None:
-                    sfc_sub.q_anthro_wm2 = model.maml_land.q_anthro_sub
-                    sfc.q_anthro_wm2 = _sub_to_cell(model.maml_land.q_anthro_sub, nc, n_sub)
+                    _qa_s = model.maml_land.q_anthro_sub
+                    if sfc_sub.q_anthro_wm2 is not None and sfc_sub.q_anthro_wm2.shape == _qa_s.shape and sfc_sub.q_anthro_wm2.device == _qa_s.device and sfc_sub.q_anthro_wm2.dtype == _qa_s.dtype:
+                        sfc_sub.q_anthro_wm2.copy_(_qa_s)
+                    else:
+                        sfc_sub.q_anthro_wm2 = _qa_s.clone()
+                    _qa_h = _sub_to_cell(_qa_s, nc, n_sub)
+                    if sfc.q_anthro_wm2 is not None and sfc.q_anthro_wm2.shape == _qa_h.shape and sfc.q_anthro_wm2.device == _qa_h.device and sfc.q_anthro_wm2.dtype == _qa_h.dtype:
+                        sfc.q_anthro_wm2.copy_(_qa_h)
+                    else:
+                        sfc.q_anthro_wm2 = _qa_h.clone()
     _pre_alb_sub = compute_surface_albedos(sfc_sub, mu0_sub)
     alb_vd_sub, alb_vf_sub, alb_nd_sub, alb_nf_sub, _, lai_exp_sub, _, f_ice_sub = _pre_alb_sub
     if bool(cfg.enable_dynamic_lakes) and model.lakes is None:
@@ -5487,7 +5503,11 @@ def step_aoba_model(
             rooftop_pv_frac=(sfc_sub.f_solar_pv if sfc_sub.f_solar_pv is not None else 0.0),
             dt=dt,
         )
-        sfc_sub.q_anthro_wm2 = (_qbase_u + model.urban_canopy.q_hvac_waste_wm2) * torch.clamp(sfc_sub.f_urban, 0.0, 1.0)
+        _q_tot_u = (_qbase_u + model.urban_canopy.q_hvac_waste_wm2) * torch.clamp(sfc_sub.f_urban, 0.0, 1.0)
+        if sfc_sub.q_anthro_wm2 is not None and sfc_sub.q_anthro_wm2.shape == _q_tot_u.shape and sfc_sub.q_anthro_wm2.device == _q_tot_u.device and sfc_sub.q_anthro_wm2.dtype == _q_tot_u.dtype:
+            sfc_sub.q_anthro_wm2.copy_(_q_tot_u)
+        else:
+            sfc_sub.q_anthro_wm2 = _q_tot_u.clone()
     sfc_diag_sub = step_surface(
         sfc=sfc_sub,
         u_1=u_sub_0 - u_ocn_sub,
