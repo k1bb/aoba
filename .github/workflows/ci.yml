@@ -8,6 +8,8 @@ on:
       - "tests/**"
       - "config/**"
       - "scripts/**"
+      - "docs/references.csv"
+      - "docs/textbook/ESM_Textbook_AOBA.md"
       - "pyproject.toml"
       - ".github/workflows/ci.yml"
   pull_request:
@@ -17,6 +19,8 @@ on:
       - "tests/**"
       - "config/**"
       - "scripts/**"
+      - "docs/references.csv"
+      - "docs/textbook/ESM_Textbook_AOBA.md"
       - "pyproject.toml"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
@@ -55,6 +59,7 @@ jobs:
           pytest -q \
             tests/test_provenance.py \
             tests/test_params_and_gui.py \
+            tests/test_references.py \
             tests/test_mps_co2_safeguards.py \
             tests/test_aerosol_wet_removal.py \
             tests/test_radionuclides_and_aerosol_budget.py

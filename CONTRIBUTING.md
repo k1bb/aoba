@@ -43,13 +43,15 @@ Core time-stepping runs in `float32` for memory-bandwidth efficiency across cons
   - semi-implicit or implicit solves (`(I + dt * L)`) for stiff drag, diffusion, and settling, and
   - exact exponential integration (`-expm1(-k * dt)`) for linear relaxation, decay, and scavenging.
 
-## 4. Parameter Registry & Bilingual Documentation
+## 4. Parameter Registry, Literature Registry & Bilingual Documentation
 
+- **No hardcoded tunable parameters (TOML single source of truth)**: Do not hardcode tunable physical, chemical, ecological, socioeconomic, or numerical scheme parameters as literals in `src/aoba/*.py` or `src/aoba/kernels*.py`. Only universal mathematical/physical constants ($\pi$, $R^*$, $\sigma_{\mathrm{SB}}$, $N_A$, etc.), array dimensions/structural indices, and pure numerical safety floors (e.g., `1e-12`) may remain literals. Pass tunable parameters explicitly into Python operators and fused Metal/CUDA kernels, and avoid leaving dead TOML keys unreferenced by active schemes (document scheme-scoped parameters in `param_docs.py`).
 - **Centralized parameter registry**: Every new global tunable parameter must be registered in all three places:
   1. `config/aoba_default.toml`
   2. `src/aoba/params.py` (`AOBAConfig`)
   3. `src/aoba/param_docs.py` (bilingual `en` and `ja` physical description: meaning, units, effect of raising/lowering, and valid options; enumerated string modes must expose valid choices as `<select>` dropdowns in AOBA Studio).
   `tests/test_params_and_gui.py` enforces 100% documentation coverage.
+- **Canonical literature reference registry (`docs/references.csv`, Model + Textbook SSOT)**: `docs/references.csv` is the single structured bibliography shared across model schemes and the `## 参考文献` section of `docs/textbook/ESM_Textbook_AOBA.md`. Whenever adding a new scheme, major parameterization, or textbook citation, update `docs/references.csv` first (never fabricate unverified DOIs or bibliographic metadata) and run `python scripts/sync_references.py` to regenerate the textbook bibliography. `tests/test_references.py` checks CSV integrity and textbook sync.
 - **Synchronized EN/JA documentation**: Keep English and Japanese documentation synchronized (e.g., `docs/formulation.md` and `docs/formulation_ja.md`, `docs/architecture.md` and `docs/architecture_ja.md`, `README.md` and `README_ja.md`).
 - **Equation numbering & cross-references**: Assign matching section-scoped equation numbers (`\tag{S.N}`) in both EN and JA formulation docs, and cite both the peer-reviewed reference and the AOBA equation number in source comments (e.g., `# AOBA Formulation Eq. (10.4h); Author (Year)`).
 - **Direct technical prose**: Keep docs and code comments strictly self-contained scientific and technical descriptions without meta-commentary or development-history chatter.
@@ -71,6 +73,7 @@ Run these before opening any PR (completes in well under a minute on CPU):
 pytest -q \
   tests/test_provenance.py \
   tests/test_params_and_gui.py \
+  tests/test_references.py \
   tests/test_mps_co2_safeguards.py \
   tests/test_aerosol_wet_removal.py \
   tests/test_radionuclides_and_aerosol_budget.py
@@ -86,6 +89,7 @@ Run the tests covering the components you modified:
 | --- | --- |
 | Version provenance & metadata | `tests/test_provenance.py` |
 | Parameters, TOML registry & AOBA Studio | `tests/test_params_and_gui.py`, `tests/test_gui_modes_and_graceful_stop.py` |
+| Literature registry & textbook sync | `tests/test_references.py` |
 | Metal → CUDA transpiler & CUDA Graphs | `tests/test_cuda_kernels.py`, `tests/test_cuda_streams_and_graphs.py`, `tests/test_esm_kernels.py` |
 | Aerosols, wet removal & radionuclides | `tests/test_aerosol_wet_removal.py`, `tests/test_radionuclides_and_aerosol_budget.py`, `tests/test_natural_aerosols.py`, `tests/test_phase2_trophic_pico_mam4.py` |
 | Water isotopes | `tests/test_water_isotope_budget.py` |

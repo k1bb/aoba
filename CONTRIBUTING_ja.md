@@ -43,13 +43,15 @@ AOBA は GPU（CUDA および Apple Silicon MPS）上で高解像度の長期気
   - 硬い抵抗・拡散・沈降：半陰解法または陰解法（`(I + dt * L)`）
   - 線形緩和・崩壊・除去：厳密指数積分（`-expm1(-k * dt)`）
 
-## 4. パラメータ登録と日英ドキュメント同期
+## 4. パラメータ登録・典拠文献管理と日英ドキュメント同期
 
+- **パラメタのハードコード禁止（TOML 単一ソース原則）**：物理・化学・生態・社会経済・数値スキームの調整可能パラメタを `src/aoba/*.py` や `src/aoba/kernels*.py` にリテラル直書きしないでください。リテラルとして許容するのは普遍的な数学・物理定数（$\pi$, $R^*$, $\sigma_{\mathrm{SB}}$, $N_A$ 等）、配列次元・構造インデックス、純粋な数値安全下限（`1e-12` 等）のみです。調整可能パラメタは Python 演算子および融合 Metal/CUDA カーネルへ引数経由で渡し、有効なスキームから参照されない死蔵 TOML キーを残さないでください（特定スキーム専用キーは `param_docs.py` に適用スキームを明記）。
 - **パラメータの中央登録**：新しいグローバル調整パラメータを追加する際は、以下 3 箇所すべてに登録してください：
   1. `config/aoba_default.toml`
   2. `src/aoba/params.py`（`AOBAConfig`）
   3. `src/aoba/param_docs.py`（日英 `en` / `ja` の物理的説明：意味・単位・増減時の影響・有効な選択肢。列挙型モードは AOBA Studio の `<select>` ドロップダウンとして公開）
   `tests/test_params_and_gui.py` が説明網羅率 100% を自動検証します。
+- **典拠文献一覧 CSV（`docs/references.csv`：モデル＋教科書 SSOT）**：`docs/references.csv` はモデルスキームと `docs/textbook/ESM_Textbook_AOBA.md` の `## 参考文献` セクションで共有する単一ソースです。新しいスキーム・主要パラメタリゼーション・教科書引用を追加する際は、まず `docs/references.csv` に追記し（未確認の DOI や書誌情報を捏造しない）、`python scripts/sync_references.py` を実行して教科書の参考文献一覧を再生成してください。CSV 整合性と同期一致は `tests/test_references.py` で自動検証します。
 - **日英ドキュメントの同期**：英語版と日本語版（`docs/formulation.md` と `docs/formulation_ja.md`、`docs/architecture.md` と `docs/architecture_ja.md`、`README.md` と `README_ja.md` など）を同期して更新してください。
 - **式番号と相互参照**：日英の定式化ドキュメント間で節ごとの式番号（`\tag{S.N}`）を一致させ、ソースコードのコメントに原著文献と AOBA 式番号の両方を記載します（例：`# AOBA Formulation Eq. (10.4h); Author (Year)`）。
 - **簡潔で自己完結した記述**：ドキュメントやコードコメントには、メタ的な前置きや開発履歴・内部議論の言い回しを書かず、直接的な科学的・技術的記述のみを残してください。
@@ -71,6 +73,7 @@ PR 作成前に以下を実行してください（CPU で 1 分未満で完了�
 pytest -q \
   tests/test_provenance.py \
   tests/test_params_and_gui.py \
+  tests/test_references.py \
   tests/test_mps_co2_safeguards.py \
   tests/test_aerosol_wet_removal.py \
   tests/test_radionuclides_and_aerosol_budget.py
@@ -86,6 +89,7 @@ pytest -q tests/test_cuda_kernels.py -k "test_transpiler_and_pytorch_cpp_binding
 | --- | --- |
 | バージョン・メタデータ整合性 | `tests/test_provenance.py` |
 | パラメータ・TOML 登録・AOBA Studio | `tests/test_params_and_gui.py`, `tests/test_gui_modes_and_graceful_stop.py` |
+| 典拠文献 CSV・教科書同期 | `tests/test_references.py` |
 | Metal → CUDA トランスパイラ・CUDA Graph | `tests/test_cuda_kernels.py`, `tests/test_cuda_streams_and_graphs.py`, `tests/test_esm_kernels.py` |
 | エアロゾル・湿性除去・放射性核種 | `tests/test_aerosol_wet_removal.py`, `tests/test_radionuclides_and_aerosol_budget.py`, `tests/test_natural_aerosols.py`, `tests/test_phase2_trophic_pico_mam4.py` |
 | 水同位体 | `tests/test_water_isotope_budget.py` |

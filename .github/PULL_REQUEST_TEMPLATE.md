@@ -11,7 +11,8 @@
 - [ ] CUDA Graph compatibility preserved (static shapes, fixed buffer addresses updated via `.copy_()`)
 - [ ] `float32` precision safeguards applied and no prohibited explicit Forward Euler updates introduced
 - [ ] Metal → CUDA transpiler verified if `src/aoba/kernels*.py` was edited
-- [ ] New parameters registered in `config/aoba_default.toml`, `src/aoba/params.py`, and bilingual `src/aoba/param_docs.py`
+- [ ] No hardcoded tunable parameters in `src/aoba/*.py` or `src/aoba/kernels*.py` (all tunable parameters registered in `config/aoba_default.toml`, `src/aoba/params.py`, and bilingual `src/aoba/param_docs.py`; no dead TOML keys)
+- [ ] New schemes or textbook citations recorded in `docs/references.csv` and synced via `python scripts/sync_references.py` (`tests/test_references.py` passing)
 - [ ] English and Japanese documentation updated in sync (if equations, architecture, or behavior changed)
 - [ ] No large/local files staged (`data/`, `references/`, `scratch/`)
 
