@@ -2012,6 +2012,7 @@ def step_ossp_distilled_lightning(
             top_y_i = torch.log1p(torch.clamp(top_fl_i, min=0.0) / LIGHTNING_FLASH_LOG_SCALE)
             top_fcg_i = torch.clamp(cg_i[top_idx_i] / torch.clamp(top_fl_i, min=1.0e-18), 0.0, 1.0)
             top_ccd_i = ccd_norm_i[top_idx_i]
+            top_gate_i = torch.clamp(conv_gate_t_i.detach()[top_idx_i].to(torch.float32), min=0.065, max=1.0)
 
             if _has_grad_val_lt:
                 with torch.no_grad():
@@ -2041,7 +2042,7 @@ def step_ossp_distilled_lightning(
 
             return [
                 feats_i, conv_gate_i, x_t_i, fl_i, hit_i, ccd_norm_i, mature_i,
-                top_x_i, top_y_i, top_fcg_i, top_valid_i, top_ccd_i,
+                top_x_i, top_y_i, top_fcg_i, top_valid_i, top_ccd_i, top_gate_i,
                 diag_i.flash_tot_sub, diag_i.flash_cg_sub, diag_i.f_cg_sub, diag_i.cold_cloud_km_sub,
             ] + st_res_tensors
 
@@ -2064,15 +2065,15 @@ def step_ossp_distilled_lightning(
         )
         (
             feats_all, conv_gate, x_t, fl_t, hit_t, ccd_norm_t, mature_f,
-            top_x, top_y, top_fcg, top_valid, top_ccd,
+            top_x, top_y, top_fcg, top_valid, top_ccd, top_gate,
             _dt_ft_sub, _dt_fcg_sub, _dt_fc_sub, _dt_ccd_sub,
-        ) = tea_cg_out[:16]
+        ) = tea_cg_out[:17]
         if use_explicit:
             assert explicit_state is not None
-            explicit_state.q_chg.copy_(tea_cg_out[16])
-            explicit_state.phi_e = tea_cg_out[17]
-            explicit_state.e_mag = tea_cg_out[18]
-            explicit_state.e_z = tea_cg_out[19]
+            explicit_state.q_chg.copy_(tea_cg_out[17])
+            explicit_state.phi_e = tea_cg_out[18]
+            explicit_state.e_mag = tea_cg_out[19]
+            explicit_state.e_z = tea_cg_out[20]
         diag_t = LightningDiagnostics(
             flash_tot_sub=_dt_ft_sub,
             flash_cg_sub=_dt_fcg_sub,
@@ -2206,8 +2207,8 @@ def step_ossp_distilled_lightning(
         top_y = torch.log1p(torch.clamp(top_fl, min=0.0) / LIGHTNING_FLASH_LOG_SCALE)
         top_fcg = torch.clamp(cg_t[top_idx] / torch.clamp(top_fl, min=1.0e-18), 0.0, 1.0)
         top_ccd = ccd_norm_t[top_idx]
+        top_gate = torch.clamp(conv_gate_t.detach()[top_idx].to(torch.float32), min=0.065, max=1.0)
 
-    top_gate = torch.clamp(conv_gate_t.detach()[top_idx].to(torch.float32), min=0.065, max=1.0)
     if distill_state.act_ccd is None:
         distill_state.act_ccd = torch.zeros_like(distill_state.act_y)
     if distill_state.act_gate is None:
