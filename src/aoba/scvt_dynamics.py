@@ -584,13 +584,18 @@ def limit_tracer_ratio_caas(
     q_iso_prev: torch.Tensor,  # [S, Nz, N_cells] tracers before transport
     q_ref_prev: torch.Tensor,  # [Nz, N_cells] carrier before transport
     mass: torch.Tensor,        # [Nz, N_cells] layer dry mass after transport [kg m^-2]
-) -> torch.Tensor:
+    r_fill: torch.Tensor | None = None,  # [S, Nz, N_cells] ratio where the carrier had no value nearby
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Bound `R = q_iso / q_ref` by its pre-transport local range while conserving every column's tracer mass.
 
     Independent FCT limiters on `q_iso` and `q_ref` generate spurious ratio extrema next to sharp humidity
     contrasts. Ratios are clipped to the range over the cell, its horizontal neighbors and the layers directly
     above/below, and the clipped mass is returned to the same column within the remaining local capacity
     (clip-and-assured-sum, CAAS; Bradley et al., 2019, SIAM J. Sci. Comput., 41(3), C161-C193, doi:10.1137/18M1165414).
+
+    What a column cannot take up is put back by scaling the column, which may exceed the bounds slightly. That is
+    harmless for water vapor but builds up in a sparse carrier such as precipitation. With `r_fill` the bounds are
+    therefore strict, and the mass left over `[S, N_cells]` [kg m^-2] is returned for the caller to place.
     """
     valid = q_ref_prev > 1.0e-12
     r_prev = q_iso_prev / torch.clamp(q_ref_prev, min=1.0e-12)
@@ -611,6 +616,8 @@ def limit_tracer_ratio_caas(
     has_rng = hi >= lo
     i_min = torch.where(has_rng, lo * m_ref, i_raw)
     i_max = torch.where(has_rng, hi * m_ref, i_raw)
+    if r_fill is not None:
+        i_min, i_max = torch.where(has_rng, i_min, r_fill * m_ref), torch.where(has_rng, i_max, r_fill * m_ref)
     i_clip = torch.minimum(torch.maximum(i_raw, i_min), i_max)
     excess = (i_raw - i_clip).sum(dim=1, keepdim=True)
     room = torch.where(excess > 0.0, i_max - i_clip, i_clip - i_min)
@@ -618,6 +625,8 @@ def limit_tracer_ratio_caas(
     frac = torch.clamp(excess.abs() / torch.clamp(room_sum, min=1.0e-30), max=1.0)
     moved = torch.sign(excess) * frac * room_sum
     i_new = i_clip + torch.sign(excess) * frac * room
+    if r_fill is not None:
+        return torch.clamp(i_new / torch.clamp(mass, min=1.0e-30), min=0.0), (excess - moved).squeeze(1)
     # Columns without enough capacity keep exact conservation by scaling the whole column, which stays positive
     i_new = i_new * (1.0 + (excess - moved) / torch.clamp(i_new.sum(dim=1, keepdim=True), min=1.0e-30))
     return torch.clamp(i_new / torch.clamp(mass, min=1.0e-30), min=0.0)

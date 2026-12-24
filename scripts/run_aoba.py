@@ -2278,6 +2278,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         for k, v in ck_iso.items():
             if not hasattr(model.water_isotopes, k):
                 continue
+            if k in ("q_p_18o", "q_p_hdo") and (needs_hremap or needs_vremap):
+                setattr(model.water_isotopes, k, None)  # started again from the remapped `q_p` in the first step
+                continue
             if not isinstance(v, torch.Tensor):
                 setattr(model.water_isotopes, k, v)
             elif v.ndim == 2 and int(v.shape[0]) == nz_old and int(v.shape[1]) == nc_old:

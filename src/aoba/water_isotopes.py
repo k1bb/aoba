@@ -24,6 +24,7 @@ Physical Parameterizations & References
 4. **Convection, Condensation & Rain From the Host's Own Water Fluxes** (Stewart, 1975, *JGR*, 80, 1133):
    - Where the CRM closure runs, isotopes follow its updraft, compensating subsidence, layer condensate, fallout and
      rain evaporation layer by layer (`WATER_FLUX_PLANES`, `_step_convective_isotopes_core`).
+   - There the isotopes of suspended precipitation (`q_p_18o`, `q_p_hdo`) are prognostic and transported with `q_p`.
    - Evaporating raindrops are colder than the air: their humidity and equilibrium factor are those at the drop surface
      temperature of a steady heat balance (`evaporating_drop_surface`).
    - Elsewhere condensation is the net column sink of `q_n`, spread over a fixed mid-level weight.
@@ -153,6 +154,8 @@ class WaterIsotopeState:
     x_lake_hdo: torch.Tensor | None = None   # [2, N_cells] the same for HDO
     x_river_18o: torch.Tensor | None = None  # [N_cells] H2^18O anomaly R - 1 of river water (at sea: of the mouth inflow)
     x_river_hdo: torch.Tensor | None = None  # [N_cells] the same for HDO
+    q_p_18o: torch.Tensor | None = None      # [Nz, N_cells] VSMOW-normalized H2^18O in suspended precipitation `q_p` [kg kg^-1]
+    q_p_hdo: torch.Tensor | None = None      # [Nz, N_cells] the same for HDO
 
 
 def ocean_surface_humidity(
@@ -263,6 +266,19 @@ def init_water_isotope_state(q_n: torch.Tensor) -> WaterIsotopeState:
         dd_snow_permil=torch.full((nc,), -150.0, device=dev, dtype=dtype),
         snow_iso_weight=z.clone(),
     )
+
+
+def init_suspended_precip_isotopes(iso: WaterIsotopeState, q_p: torch.Tensor, q_n: torch.Tensor, temp: torch.Tensor) -> None:
+    """Start the isotopes of suspended precipitation `q_p` as condensate in equilibrium with the water of its layer.
+
+    Only needed once, after a cold start or an older checkpoint: `q_p` is renewed by falling and forming within hours.
+    """
+    a18, ad, _, _ = equilibrium_fractionation_factors(temp)
+    q_s = torch.clamp(q_n, min=1.0e-12)
+    has_n = q_n > 1.0e-12
+    qp = torch.clamp(q_p, min=0.0)
+    iso.q_p_18o = qp * a18 * torch.where(has_n, iso.q_n_18o / q_s, torch.full_like(q_n, 0.988))
+    iso.q_p_hdo = qp * ad * torch.where(has_n, iso.q_n_hdo / q_s, torch.full_like(q_n, 0.914))
 
 
 def init_land_isotopes(iso: WaterIsotopeState, t_ground: torch.Tensor) -> None:
@@ -895,12 +911,18 @@ def _step_convective_isotopes_core(
     snow_cell: torch.Tensor,
     water_flux: torch.Tensor,     # [11, Nz, N], see WATER_FLUX_PLANES
     dt: float,
+    q_p_old: torch.Tensor | None = None,  # [Nz, N] suspended precipitation before the closure
+    q_p_new: torch.Tensor | None = None,  # [Nz, N] suspended precipitation after the closure
+    q_p_18o: torch.Tensor | None = None,  # [Nz, N] isotopes of `q_p_old`
+    q_p_hdo: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Carry isotopes with the host closure's own water: updraft, compensating subsidence, condensation, rain.
 
     PyTorch twin of the `water_isotopes_conv_col` GPU kernel. Every stage moves isotopes between named water
-    masses, so the column closes to round-off apart from the storage of precipitation, whose isotopes are not
-    prognostic: precipitation still suspended at the end of a step has the ratio of what its layer releases. All sums are anomalies `mass * (R - 1)` to keep single precision.
+    masses, so the column closes to round-off. As in the closure, the precipitation a layer forms is mixed with the
+    precipitation `q_p` already suspended there; what falls and what stays share the ratio of the mixture. The isotopes
+    of `q_p` after the step are appended to the output. Without `q_p_old`, any excess of `p_fall` over what the layer
+    forms is given the ratio of its vapor. All sums are anomalies `mass * (R - 1)` to keep single precision.
     """
     q_tot, m_up, w_keep, dq_cond_u, dq_out_u, t_up, q_cond, q_out, p_fall, dq_evap, t_cond = water_flux[:11].unbind(0)
     nz = int(q_tot.shape[0])
@@ -935,7 +957,8 @@ def _step_convective_isotopes_core(
 
     def _solve(
         q_iso: torch.Tensor, a_c: torch.Tensor, a_l: torch.Tensor, a_u: torch.Tensor, kappa: float,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        qp_iso: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         a_tot = (q_iso - q_tot) * dm
 
         # Updraft (closed-system equilibrium with its condensate) and compensating subsidence
@@ -983,13 +1006,18 @@ def _step_convective_isotopes_core(
             dqo_pl = torch.minimum(dq_out_u[k], torch.minimum(dq_cond_u[k], qm_pl))
             q_u_pl = torch.where(act_m, torch.clamp(qm_pl - dqo_pl, min=0.0), z0)
             w_pl[k + 1] = m_up[k] * dqo_pl
-        # Fresh fallout (q_out * dm + w_pl) already paid its fractionation cost in condensation/updraft.
-        # Any excess p_fall > w_o comes from untracked pre-existing suspended precipitation q_p; assign it
-        # the layer vapor ratio x_v so sublimation of q_p in cold upper layers cannot pump heavy isotopes.
+        # Fresh fallout (q_out * dm + w_pl) mixes with the precipitation already suspended in the layer; both shares keep that ratio
         w_o = q_out * dm + w_pl
-        f_rel = torch.where(w_o > 1.0e-12, torch.clamp(p_fall / torch.clamp(w_o, min=1.0e-12), 0.0, 1.0), z0)
-        p_old = torch.clamp(p_fall - w_o, min=0.0)
-        ap_fall = f_rel * (q_out * dm * x_c + a_pl) + p_old * x_v
+        if q_p_old is not None and q_p_new is not None and qp_iso is not None:
+            qp0 = torch.clamp(q_p_old, min=0.0)
+            w_s, a_s = qp0 * dm, (qp_iso - qp0) * dm
+        else:
+            w_s = torch.clamp(p_fall - w_o, min=0.0)
+            a_s = w_s * x_v
+        w_a = w_o + w_s
+        x_p = torch.where(w_a > 1.0e-12, (q_out * dm * x_c + a_pl + a_s) / torch.clamp(w_a, min=1.0e-12), x_v)
+        ap_fall = p_fall * x_p
+        qp_iso_new = torch.clamp(q_p_new, min=0.0) * (1.0 + x_p) if q_p_new is not None and qp_iso is not None else None
         p, ap = z0, z0
         x_new = x_v.clone()
         for k in range(nz - 1, -1, -1):
@@ -1017,10 +1045,10 @@ def _step_convective_isotopes_core(
 
         # Vapor and the cloud that stays are carried on as one
         x_new = (q_v * x_new + cld * x_c) / torch.clamp(q_v + cld, min=1.0e-15)
-        return (1.0 + x_new) * torch.clamp(q_n, min=0.0), ap / torch.clamp(p, min=1.0e-12)
+        return (1.0 + x_new) * torch.clamp(q_n, min=0.0), ap / torch.clamp(p, min=1.0e-12), qp_iso_new
 
-    q18_new, x18_p = _solve(q_n_18o, a18, a18_d, a18_u, KAPPA_DROP_18O)
-    qd_new, xd_p = _solve(q_n_hdo, ad, ad_d, ad_u, KAPPA_DROP_HDO)
+    q18_new, x18_p, qp18_new = _solve(q_n_18o, a18, a18_d, a18_u, KAPPA_DROP_18O, q_p_18o)
+    qd_new, xd_p, qpd_new = _solve(q_n_hdo, ad, ad_d, ad_u, KAPPA_DROP_HDO, q_p_hdo)
 
     has_p = (torch.clamp(rain_cell, min=0.0) + torch.clamp(snow_cell, min=0.0)) > 1.0e-8
     d18_now = torch.where(has_p, x18_p * 1000.0, d18o_precip)
@@ -1033,6 +1061,7 @@ def _step_convective_isotopes_core(
         d18o_snow + (d18_now - d18o_snow) * alpha_sn,
         dd_snow + (dd_now - dd_snow) * alpha_sn,
         torch.clamp(w_new, max=1000.0),
+        *((qp18_new, qpd_new) if qp18_new is not None and qpd_new is not None else ()),
     )
 
 
@@ -1080,6 +1109,8 @@ def step_water_isotopes(
     downstream_idx: torch.Tensor | None = None,
     dq_chem: torch.Tensor | None = None,
     t_ocean: torch.Tensor | None = None,
+    q_p_old: torch.Tensor | None = None,
+    q_p_new: torch.Tensor | None = None,
 ) -> None:
     """Advance isotopic fractionation (Craig-Gordon wind-regime + bare-soil + condensation + Stewart raindrop exchange).
 
@@ -1101,6 +1132,9 @@ def step_water_isotopes(
     `D18O_CH4_WATER` / `DD_CH4_WATER`.
     Over sea ice, `land_water` also splits the evaporation of ocean cells between open water and sublimation of snow
     and bare ice (`_seaice_isotope_sources`); open water then uses the sea-surface temperature `t_ocean`.
+    `q_p_old` and `q_p_new` `[Nz, N_cells]` are the host's suspended precipitation before and after the closure. With
+    `water_flux` they make its isotopes `q_p_18o` / `q_p_hdo` prognostic (see `init_suspended_precip_isotopes`); without
+    `water_flux` those isotopes keep their ratio while the amount changes.
     """
     from aoba.kernels import can_use_crm_metal, dispatch_water_isotopes_conv_metal, dispatch_water_isotopes_metal
 
@@ -1228,11 +1262,23 @@ def step_water_isotopes(
             iso.x_river_hdo = xrivd_new.to(q_n.dtype)
         iso.x_land_18o = xl18_new.to(q_n.dtype)
         iso.x_land_hdo = xld_new.to(q_n.dtype)
+    has_qp = q_p_old is not None and q_p_new is not None and iso.q_p_18o is not None and iso.q_p_hdo is not None
     if water_flux is not None:
         conv = dispatch_water_isotopes_conv_metal if on_gpu else _step_convective_isotopes_core
         out = conv(
             out[0], out[1], out[2], out[3], out[5], out[6], out[7],
             q_n, rho_d, dz_c, rain_cell, snow_cell, water_flux, float(dt),
+            *((q_p_old, q_p_new, iso.q_p_18o, iso.q_p_hdo) if has_qp else ()),
+        )
+        if has_qp:
+            iso.q_p_18o, iso.q_p_hdo = out[8], out[9]
+    elif has_qp:
+        assert q_p_old is not None and q_p_new is not None
+        old_s, qn_s = torch.clamp(q_p_old, min=1.0e-12), torch.clamp(q_n, min=1.0e-12)
+        qp_1 = torch.clamp(q_p_new, min=0.0)
+        iso.q_p_18o, iso.q_p_hdo = (
+            qp_1 * torch.where(q_p_old > 1.0e-12, qp_i / old_s, qn_i / qn_s)
+            for qp_i, qn_i in ((iso.q_p_18o, out[0]), (iso.q_p_hdo, out[1]))
         )
     (
         iso.q_n_18o, iso.q_n_hdo, iso.d18o_precip_permil, iso.dd_precip_permil, iso.dexcess_permil,

@@ -281,6 +281,19 @@ def test_ratio_limiter_is_bounded_and_conserves_every_column() -> None:
     assert float(out.min()) > 0.0 and ((col_out - col_raw) / col_raw).abs().max() < 1.0e-12
 
 
+    # A sparse carrier (precipitation): bounds stay strict everywhere, and what does not fit is handed back
+    ref_prev = torch.where(u(NZ, nc) < 0.1, 1.0e-6 * u(NZ, nc), torch.zeros(NZ, nc, dtype=torch.float64))
+    ref = ref_prev + torch.where(u(NZ, nc) < 0.3, 1.0e-8 * u(NZ, nc), torch.zeros(NZ, nc, dtype=torch.float64))
+    raw = r_prev * ref * (4.0 * u(2, NZ, nc))
+    fill = torch.full((2, NZ, nc), 0.975, dtype=torch.float64)
+    out, left = limit_tracer_ratio_caas(mesh, raw, ref, r_prev * ref_prev, ref_prev, mass, r_fill=fill)
+    wet = (ref > 0.0).expand(2, -1, -1)
+    ratio = (out / ref.clamp(min=1.0e-30))[wet]
+    assert 0.97 - 1.0e-9 < float(ratio.min()) and float(ratio.max()) < 0.99 + 1.0e-9 and float(left.abs().max()) > 0.0
+    assert (out[~wet] == 0.0).all()
+    assert ((out * mass).sum(1) + left - (raw * mass).sum(1)).abs().max() < 1.0e-15
+
+
 def test_precip_weighted_monthly_means() -> None:
     """Summed steps give sum(P delta)/sum(P): wet steps dominate, dry-step values are ignored, dry cells are NaN."""
     iso = wi.init_water_isotope_state(torch.ones((2, 3), dtype=torch.float64))
@@ -366,7 +379,7 @@ def test_convective_step_closes_the_isotope_budget() -> None:
     f, out = _closure(512, seed=2, q_p=0.0)
     wf = out["water_flux"]
     dm = f["rho_d"] * f["dz_c"]
-    # Nothing stays in suspended precipitation, the only water whose isotopes are not accounted for
+    # Nothing stays in suspended precipitation (see `test_suspended_precipitation_closes_the_isotope_budget`)
     wf[8] = wf[7] * dm
     wf[8, 1:] += wf[1, :-1] * wf[4, :-1]
     fall = torch.flip(torch.cumsum(torch.flip(wf[8], [0]), 0), [0])
@@ -1354,3 +1367,157 @@ def test_negative_ctot_no_exponential_hdo_amplification() -> None:
             q18_b = r18 * qn_old_b
             qd_b = rd * qn_old_b
             d18p, ddp, d18s, dds, sw = out_b[2], out_b[3], out_b[5], out_b[6], out_b[7]
+
+
+# --- Isotopes of suspended precipitation `q_p`, carried between steps ---
+
+
+def _qp_args(f: dict[str, torch.Tensor], out: dict[str, torch.Tensor], r18: float = 0.97, rd: float = 0.80) -> list:
+    qp0 = torch.clamp(f["qp_pre"], min=0.0)
+    return [qp0, out["q_p"], qp0 * r18, qp0 * rd]
+
+
+@pytest.mark.parametrize("dev", ["cpu", "gpu"])
+def test_suspended_precipitation_closes_the_isotope_budget(dev: str) -> None:
+    """Vapor, cloud and suspended precipitation together lose exactly what reaches the ground."""
+    fn, dtype, tol = wi._step_convective_isotopes_core, torch.float64, 1.0e-12
+    if dev == "gpu":
+        from aoba.kernels import can_use_crm_metal, dispatch_water_isotopes_conv_metal
+
+        dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        if dev == "cpu" or not can_use_crm_metal(torch.ones(40, 8, device=dev)):
+            pytest.skip("needs a GPU")
+        fn, dtype, tol = dispatch_water_isotopes_conv_metal, torch.float32, 2.0e-5
+    f, out = _closure(512, dtype, dev, seed=2)
+    a, qa = _conv_args(f, out), _qp_args(f, out)
+    dm = f["rho_d"] * f["dz_c"]
+    old = torch.clamp(out["water_flux"][8] - out["water_flux"][7] * dm, min=0.0)
+    assert float(old.sum()) > 0.0 and float((out["q_p"] * dm).sum(0).max()) > 1.0e-3
+    res = fn(*a, *qa)
+    assert len(res) == 10
+    p = (out["precip_rain"] + out["precip_snow"]) * 720.0
+    wet = p > 1.0e-8 * 720.0
+    for q0, q1, d, s0, s1 in ((a[0], res[0], res[2], qa[2], res[8]), (a[1], res[1], res[3], qa[3], res[9])):
+        lost = ((q0 - q1 + s0 - s1) * dm).sum(0)
+        assert (lost - p * (1.0 + 1.0e-3 * d))[wet].abs().max() < tol  # [kg m^-2]
+    # Where no precipitation is left, no isotopes are left either
+    qa[1] = out["q_p"].clone()
+    qa[1][::2] = 0.0
+    res = fn(*a, *qa)
+    assert (res[8][::2] == 0.0).all() and (res[9][::2] == 0.0).all() and float(res[8][1::2].max()) > 0.0
+
+
+def test_suspended_precipitation_preserves_a_uniform_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wi, "equilibrium_fractionation_factors", lambda t: (torch.ones_like(t),) * 4)
+    for name in ("KAPPA_DROP_18O", "KAPPA_DROP_HDO"):
+        monkeypatch.setattr(wi, name, 1.0)
+    f, out = _closure(512, seed=3)
+    a = _conv_args(f, out)
+    a[0] = a[1] = 0.95 * out["water_flux"][0]
+    res = wi._step_convective_isotopes_core(*a, *_qp_args(f, out, 0.95, 0.95))
+    assert (res[0] - 0.95 * out["q_n"]).abs().max() < 1.0e-12
+    assert (res[8] - 0.95 * out["q_p"]).abs().max() < 1.0e-12 and (res[2] + 50.0).abs().max() < 1.0e-8
+
+
+@pytest.mark.parametrize("t", [192.8, 250.0])
+def test_ice_that_forms_and_sublimates_in_one_layer_returns_its_isotopes(t: float) -> None:
+    """Ice forms in one step and sublimates completely in the next: the closed layer must neither gain nor lose HDO."""
+    nz, k, dm, qv, c = 6, 3, 150.0, 1.0e-5, 1.0e-7
+    one = torch.ones(nz, 1, dtype=torch.float64)
+    z0 = torch.zeros(1, dtype=torch.float64)
+    less, ice = qv * one, 0.0 * one
+    less[k] -= c
+    ice[k] = c
+    iso = wi.init_water_isotope_state(qv * one)
+    iso.q_p_18o, iso.q_p_hdo = 0.0 * one, 0.0 * one
+    wf = torch.zeros(2, len(wi.WATER_FLUX_PLANES), nz, 1, dtype=torch.float64)
+    wf[:, 5], wf[:, 10] = t, t
+    wf[0, 0], wf[0, 6, k], wf[0, 7, k] = qv, c, c  # forms and stays suspended
+    wf[1, 0], wf[1, 8, k], wf[1, 9, k] = less, c * dm, c  # falls and sublimates
+    for n in range(200):
+        j = n % 2
+        wi.step_water_isotopes(
+            iso, (less, qv * one)[j], t * one, 0.15 * one, dm / 0.15 * one, torch.ones(1, dtype=torch.long), t + z0,
+            z0, z0, z0, 720.0, qn_old=(qv * one, less)[j], water_flux=wf[j],
+            q_p_old=(0.0 * one, ice)[j], q_p_new=(ice, 0.0 * one)[j],
+        )
+    assert (iso.q_n_18o / qv - 0.988).abs().max() < 1.0e-8 and (iso.q_n_hdo / qv - 0.914).abs().max() < 1.0e-8
+
+
+@pytest.mark.skipif(not (torch.cuda.is_available() or torch.backends.mps.is_available()), reason="needs a GPU")
+def test_suspended_precipitation_matches_between_gpu_and_cpu() -> None:
+    from aoba.kernels import can_use_crm_metal, dispatch_water_isotopes_conv_metal
+
+    dev = "cuda" if torch.cuda.is_available() else "mps"
+    if not can_use_crm_metal(torch.ones(40, 8, device=dev)):
+        pytest.skip("GPU kernels unavailable")
+    f, out = _closure(1024, torch.float32, seed=5)
+    a = _conv_args(f, out) + _qp_args(f, out)
+    ref = wi._step_convective_isotopes_core(*a)
+    gpu = [x.cpu() for x in dispatch_water_isotopes_conv_metal(*[x.to(dev) if torch.is_tensor(x) else x for x in a])]
+    for i, q, tol in ((0, out["q_n"], 0.02), (1, out["q_n"], 0.05), (8, out["q_p"], 0.05), (9, out["q_p"], 0.2)):
+        wet = q > 1.0e-7
+        assert int(wet.sum()) > 1000 and (1000.0 * (gpu[i] - ref[i]) / q)[wet].abs().max() < tol
+    assert (gpu[3] - ref[3]).abs().max() < 0.1
+
+
+def test_suspended_precipitation_isotopes_are_transported_with_q_p(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In the coupled model they start with the closure, keep a uniform ratio through transport, and survive a restart."""
+    import importlib.util
+    from pathlib import Path
+
+    from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    def build():
+        return init_aoba_model(AOBAConfig(
+            glevel=2, nz=18, z_top=48000.0, z_sponge_base=36000.0, dt_host=720.0, crm_nx=8, crm_ny=8, crm_sfc_tiles=4,
+            enable_crm_self_distill=True, crm_distill_warmup_steps=4, enable_water_isotopes=True,
+        ), device=dev)
+
+    model = build()
+    for _ in range(30):
+        step_aoba_model(model)
+    iso = model.water_isotopes
+    assert iso.q_p_18o is not None and iso.q_p_hdo is not None
+    qp = model.atmos.q_p
+    wet = qp > 1.0e-9
+    assert int(wet.sum()) > 100
+    for q, lo, hi in ((iso.q_p_18o, 0.85, 1.03), (iso.q_p_hdo, 0.2, 1.10)):
+        assert torch.isfinite(q).all() and lo < float((q / qp)[wet].min()) and float((q / qp)[wet].max()) < hi
+
+    spec = importlib.util.spec_from_file_location("run_aoba_qp", Path(__file__).resolve().parents[1] / "scripts" / "run_aoba.py")
+    run_aoba = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_aoba)
+    run_aoba._save_restart_atomic(model, tmp_path / "r.pt")
+    again = build()
+    run_aoba._load_restart_into_model(again, tmp_path / "r.pt", dev)
+    assert torch.equal(again.water_isotopes.q_p_18o, iso.q_p_18o)
+
+    # A moved terrain-following grid averages them as it averages `q_p`
+    from aoba.icesheet import remap_atmosphere_and_crm_vertical
+
+    at, iso_2 = again.atmos, again.water_isotopes
+    iso_2.q_p_18o, iso_2.q_p_hdo = 0.97 * at.q_p, 0.80 * at.q_p
+    before = at.q_p.clone()
+    z_new = again.mesh.z_topo_smooth + 80.0
+    assert remap_atmosphere_and_crm_vertical(
+        at, again.crm, again.mesh, again.vgrid, z_new, sparse_crm_pool=again.sparse_crm_pool, water_isotopes=iso_2,
+    )
+    assert not torch.equal(at.q_p, before)
+    assert float((iso_2.q_p_18o - 0.97 * at.q_p).abs().max()) < 1.0e-6 * float(before.max())
+
+    iso.q_p_18o, iso.q_p_hdo = 0.97 * model.atmos.q_p, 0.80 * model.atmos.q_p
+    seen = []
+
+    def spy(iso, *args, q_p_old=None, **kwargs) -> None:
+        seen.append((iso.q_p_18o.clone(), iso.q_p_hdo.clone(), q_p_old.clone()))
+
+    monkeypatch.setattr(wi, "step_water_isotopes", spy)
+    monkeypatch.setattr("aoba.coupled_model.can_use_cuda_graph", lambda *a, **k: False)
+    step_aoba_model(model)
+    q18, qd, qp0 = seen[0]
+    assert float((qp0 - qp).abs().max()) > 0.0
+    tol = 2.0e-5 * float(qp0.max())
+    assert float((q18 - 0.97 * qp0).abs().max()) < tol and float((qd - 0.80 * qp0).abs().max()) < tol

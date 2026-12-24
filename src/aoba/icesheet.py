@@ -553,6 +553,12 @@ def remap_atmosphere_and_crm_vertical(
     z_w_old = atmos.z_w
     z_c_old = atmos.z_c
 
+    if water_isotopes is not None and getattr(water_isotopes, "q_p_18o", None) is not None:
+        # The isotopes of suspended precipitation follow the same conservative average as `q_p` itself
+        _, _, water_isotopes.q_p_18o, water_isotopes.q_p_hdo, _, _, _ = _remap_thermo_state(
+            z_c_old, z_c_new, atmos.rho_d, atmos.theta_m, water_isotopes.q_p_18o, water_isotopes.q_p_hdo,
+            atmos.q_v, atmos.q_c, atmos.q_i, z_w_old=z_w_old, z_w_new=z_w_new,
+        )
     (
         atmos.rho_d, atmos.theta_m, atmos.q_n, atmos.q_p, atmos.q_v, atmos.q_c, atmos.q_i,
     ) = _remap_thermo_state(

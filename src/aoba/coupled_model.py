@@ -7743,6 +7743,7 @@ def step_aoba_model(
         and model.prognostic_co2.co2_vmr is not None
     )
     has_iso_adv = bool(bool(cfg.enable_water_isotopes) and model.water_isotopes is not None)
+    has_iso_qp_adv = has_iso_adv and model.water_isotopes.q_p_18o is not None and model.water_isotopes.q_p_hdo is not None
     _mp_h_fct = str(cfg.microphysics_scheme).strip().lower()
     if (not bool(cfg.enable_superparam)) and (_mp_h_fct in ("two_moment", "six_class_2m")) and (crm.n_c is None or crm.n_i is None):
         crm.n_c = torch.zeros_like(crm.q_c)
@@ -7829,7 +7830,7 @@ def step_aoba_model(
 
     _adv_idx_key = (
         has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv,
-        has_co2_adv, has_iso_adv, has_gcrm_6c_adv, has_gcrm_2m_adv, n_aero_adv,
+        has_co2_adv, has_iso_adv, has_iso_qp_adv, has_gcrm_6c_adv, has_gcrm_2m_adv, n_aero_adv,
     )
     _adv_part_cached = model.rad_cache.get("_adv_trop_part_cache")
     if _adv_part_cached is None or _adv_part_cached[0] != _adv_idx_key:
@@ -7851,6 +7852,9 @@ def step_aoba_model(
             _iq_s += 1
         if has_co2_adv:
             _iq_s += 1
+        if has_iso_qp_adv:  # must see the same levels and limiter as `q_p`
+            _trop_s.update((_iq_s, _iq_s + 1))
+            _iq_s += 2
         if has_iso_adv:
             _iq_s += 3
         if has_gcrm_6c_adv:
@@ -8170,6 +8174,18 @@ def step_aoba_model(
                 torch.stack(list(_iso_prev[:2]), dim=0), _iso_prev[2], m_new_h,
             )
             q_adv[_iq_iso], q_adv[_iq_iso + 1] = _iso_lim[0], _iso_lim[1]
+            if has_iso_qp_adv:
+                # Isotopes of suspended precipitation: same transport, ratio bounds and eddy mixing as `q_p` itself.
+                # `q_p` is sparse; what its column cannot take up within the bounds goes to the column's vapor and cloud
+                _iso_n = torch.stack(q_adv[_iq_iso : _iq_iso + 2], dim=0)
+                _qp_lim, _qp_left = limit_tracer_ratio_caas(
+                    mesh, torch.stack(q_adv[_iq_iso - 2 : _iq_iso], dim=0), at_s.q_p,
+                    torch.stack(list(opt_in[_iq_iso - 6 : _iq_iso - 4]), dim=0), qp_pre, m_new_h,
+                    r_fill=_iso_n / torch.clamp(q_adv[_iq_iso + 2], min=1.0e-12),
+                )
+                _iso_n = _iso_n * (1.0 + _qp_left / torch.clamp((_iso_n * m_new_h).sum(dim=1), min=1.0e-30)).unsqueeze(1)
+                q_adv[_iq_iso], q_adv[_iq_iso + 1] = _iso_n[0], _iso_n[1]
+                _ex_in_smag.extend([_qp_lim[0], _qp_lim[1]])
         _ex_out_smag = apply_scvt_storm_smagorinsky(
             at_s, mesh, dt, extra_scalars=_ex_in_smag,
             sp_div_len_m=sp_div_len_m, sp_qv_len_m=sp_qv_len_m, sp_th_len_m=sp_th_len_m,
@@ -8178,7 +8194,9 @@ def step_aoba_model(
         assert _ex_out_smag is not None
         q_adv[2], q_adv[3], at_s.q_p = _ex_out_smag[0], _ex_out_smag[1], _ex_out_smag[2]
         if _n_tail_gcrm > 0:
-            q_adv[-_n_tail_gcrm:] = _ex_out_smag[3:]
+            q_adv[-_n_tail_gcrm:] = _ex_out_smag[3 : 3 + _n_tail_gcrm]
+        if has_iso_qp_adv:
+            q_adv[_iq_iso - 2], q_adv[_iq_iso - 1] = _ex_out_smag[3 + _n_tail_gcrm], _ex_out_smag[4 + _n_tail_gcrm]
         apply_scvt_monotone_qn_hyper6(at_s, mesh, dt, c6_q_nd=0.00075, in_place=True)
         if do_mol_diff:
             from aoba.mesosphere import apply_mesospheric_molecular_diffusion
@@ -8225,6 +8243,9 @@ def step_aoba_model(
         if has_co2_adv:
             opt_out.append(q_adv[iq].clamp_(min=1.0e-5, max=0.05))
             iq += 1
+        if has_iso_qp_adv:
+            opt_out.extend([torch.clamp(q_adv[iq], min=0.0), torch.clamp(q_adv[iq + 1], min=0.0)])
+            iq += 2
         if has_iso_adv:
             opt_out.extend([torch.clamp(q_adv[iq + _j], min=0.0) for _j in range(3)])
             iq += 3
@@ -8281,6 +8302,8 @@ def step_aoba_model(
         hdyn_in.append(model.meso_nox.q_nox)
     if has_co2_adv:
         hdyn_in.append(model.prognostic_co2.co2_vmr)
+    if has_iso_qp_adv:
+        hdyn_in.extend([model.water_isotopes.q_p_18o, model.water_isotopes.q_p_hdo])
     if has_iso_adv:
         # q_n is transported a second time with the isotopes: it sees exactly the same limiter and ratio bounds,
         # so the ratios R = q_n_iso / q_n stay free of limiter noise
@@ -8317,7 +8340,7 @@ def step_aoba_model(
             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_hdyn, round(float(dt), 6),
             round(float(sp_div_len_m), 1), round(float(sp_qv_len_m), 1), round(float(nu_div_sp), 1),
             bool(getattr(cfg, "enable_oro_gwd", True)), bool(cfg.enable_nonoro_gwd), do_mol_diff, k_mol_s,
-            has_dust_adv, has_aero_adv, n_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv,
+            has_dust_adv, has_aero_adv, n_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv, has_iso_qp_adv,
             has_gcrm_6c_adv, has_gcrm_2m_adv, has_sp_gw, k_top_crm_sp,
             _nsub_adv_full, _nsub_adv_trop, _want_ac_rms,
             bool(getattr(cfg, "enable_fp16_fast_dynamics", True)),
@@ -8329,7 +8352,7 @@ def step_aoba_model(
             pool_tag=(
                 f"super_hdyn_p{chem_phase}_k{k_eff}_t"
                 f"{int(has_dust_adv)}{int(has_aero_adv)}{n_aero_adv}{int(has_o3_adv)}"
-                f"{int(has_nox_adv)}{int(has_co2_adv)}{int(has_iso_adv)}"
+                f"{int(has_nox_adv)}{int(has_co2_adv)}{int(has_iso_adv)}{int(has_iso_qp_adv)}"
                 f"{'_rms' if _want_ac_rms else ''}_{_m_cg_uid}"
             ),
             max_variants_per_pool=1,
@@ -8372,6 +8395,9 @@ def step_aoba_model(
     if has_co2_adv:
         model.prognostic_co2.co2_vmr = hdyn_out[oi]
         oi += 1
+    if has_iso_qp_adv:
+        model.water_isotopes.q_p_18o, model.water_isotopes.q_p_hdo = hdyn_out[oi], hdyn_out[oi + 1]
+        oi += 2
     qn_iso_adv: torch.Tensor | None = None
     if has_iso_adv:
         model.water_isotopes.q_n_18o, model.water_isotopes.q_n_hdo = hdyn_out[oi], hdyn_out[oi + 1]
@@ -8481,6 +8507,7 @@ def step_aoba_model(
     qn_pre_iso = (
         (qn_iso_adv if qn_iso_adv is not None else atmos.q_n.clone()) if bool(cfg.enable_water_isotopes) else None
     )
+    qp_pre_iso = atmos.q_p.clone() if bool(cfg.enable_water_isotopes) else None  # suspended precipitation before the closure
     mix_iso: torch.Tensor | None = None  # Two-way turbulent water exchange at interior faces for water isotopes
     flux_iso: torch.Tensor | None = None  # Closure-internal water fluxes (followed by water isotopes and aerosols)
 
@@ -12278,6 +12305,11 @@ def step_aoba_model(
             model.water_isotopes,
             _sub_to_cell(sfc_sub.t_soil_deep if sfc_sub.t_soil_deep is not None else sfc_sub.t_soil[-1], nc, n_sub),
         )
+    if _do_iso and flux_iso is not None and (model.water_isotopes.q_p_18o is None or model.water_isotopes.q_p_hdo is None):
+        from aoba.water_isotopes import init_suspended_precip_isotopes
+
+        assert qp_pre_iso is not None and qn_pre_iso is not None
+        init_suspended_precip_isotopes(model.water_isotopes, qp_pre_iso, qn_pre_iso, flux_iso[10])
     _noon_buf_pre = getattr(clim_sub, "_noon_buf", None)
     _noon_seen_pre = getattr(clim_sub, "_noon_seen", None)
     _has_lulcc_cg = (bool(cfg.enable_lulcc) or _se_lulcc) and (model.maml_land is not None) and (getattr(model.maml_land, "f_crop", None) is not None)
@@ -12358,6 +12390,7 @@ def step_aoba_model(
         _has_resp_leaf = sfc_diag_sub.resp_leaf is not None
         _has_transp_cg = sfc_diag_sub.transp is not None
         _has_iso_qn_pre_cg = _do_iso and (qn_pre_iso is not None)
+        _has_iso_qp_cg = _do_iso and (qp_pre_iso is not None) and (model.water_isotopes.q_p_18o is not None)
         _has_iso_mix_cg = _do_iso and (mix_iso is not None)
         _has_iso_flux_cg = flux_iso is not None  # also used by the aerosols
         _has_iso_land_cg = _do_iso and (land_iso is not None)
@@ -12497,6 +12530,8 @@ def step_aoba_model(
                 fc_cg_i = fp_cg_i = fcp_cg_i = fpp_cg_i = nf_cg_i = None
             qn_pre_iso_i = inp[p] if _has_iso_qn_pre_cg else None
             if _has_iso_qn_pre_cg: p += 1
+            qp_pre_iso_i = inp[p] if _has_iso_qp_cg else None
+            if _has_iso_qp_cg: p += 1
             mix_iso_i = inp[p] if _has_iso_mix_cg else None
             if _has_iso_mix_cg: p += 1
             flux_iso_i = inp[p] if _has_iso_flux_cg else None
@@ -12769,6 +12804,8 @@ def step_aoba_model(
                     ),
                     downstream_idx=downstream_iso_i,
                     t_ocean=toc_c_i,
+                    q_p_old=qp_pre_iso_i,
+                    q_p_new=(aqp_i if qp_pre_iso_i is not None else None),
                 )
 
             out_l: list[torch.Tensor] = [
@@ -12840,6 +12877,9 @@ def step_aoba_model(
         if _has_iso_qn_pre_cg:
             assert qn_pre_iso is not None
             post_in.append(qn_pre_iso)
+        if _has_iso_qp_cg:
+            assert qp_pre_iso is not None
+            post_in.append(qp_pre_iso)
         if _has_iso_mix_cg:
             assert mix_iso is not None
             post_in.append(mix_iso)
@@ -12883,7 +12923,7 @@ def step_aoba_model(
             nz, nc, n_sub, m_crm, round(float(dt), 6),
             _do_sprites, _do_dust, _do_lc, _do_aero, _has_anthro_cg, bool(cfg.enable_natural_aerosols),
             _do_snow_bc, _do_nox, _do_o3, _do_iso,
-            _has_lakes, _has_fwet, _has_chl, _has_resp_leaf, _has_transp_cg, _has_iso_qn_pre_cg, _has_iso_mix_cg, _has_iso_flux_cg, _has_iso_land_cg, _has_iso_inland_cg,
+            _has_lakes, _has_fwet, _has_chl, _has_resp_leaf, _has_transp_cg, _has_iso_qn_pre_cg, _has_iso_qp_cg, _has_iso_mix_cg, _has_iso_flux_cg, _has_iso_land_cg, _has_iso_inland_cg,
             _has_lulcc_cg, _has_lulcc_nf_cg, _has_ant_ndep_cg,
             _has_lgt, _has_exp_lgt, _has_exp_lgt_tidx, _k_meso_nlc_cg, _has_volc_sad_cg,
             (sfc_sub.soil_sand is not None and sfc_sub.soil_clay is not None),
@@ -13687,6 +13727,8 @@ def step_aoba_model(
                 downstream_idx=downstream_iso,
                 dq_chem=dq_chem_iso,
                 t_ocean=sfc.t_ocean_ml,
+                q_p_old=qp_pre_iso,
+                q_p_new=atmos.q_p,
             )
 
     # 8b-3. Silicate Weathering Thermostat -> Ocean BGC & Prognostic CO2 (shared across Super-Graph & eager)

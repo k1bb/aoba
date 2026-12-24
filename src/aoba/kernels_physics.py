@@ -13121,10 +13121,12 @@ kernel void water_isotopes_conv_col(
     device const float* dz_c       [[buffer(5)]],   // [nz, nc]
     device const float* sfc_in     [[buffer(6)]],   // [2, nc]: rain, snow [kg m^-2 s^-1]
     device const float* flux       [[buffer(7)]],   // [11, nz, nc] WATER_FLUX_PLANES
-    constant ulong4& u_dim         [[buffer(8)]],   // [nz, nc, max_substeps, 0]
-    constant float4& f_p0          [[buffer(9)]],   // [dt, kappa_drop_18, kappa_drop_d, t_ice_all]
-    constant float4& f_p1          [[buffer(10)]],  // [r_v_gas, e_triple, melt_half_width, z_subcloud]
-    constant float4& f_p2          [[buffer(11)]],  // [dr_18, dr_d, s_ice_sl, rain_reevap_pref]
+    device const float* qp_host    [[buffer(8)]],   // [2, nz, nc] suspended precipitation before / after the closure
+    device float* qp_iso           [[buffer(9)]],   // [2, nz, nc] in/out: its H2-18O and HDO
+    constant ulong4& u_dim         [[buffer(10)]],  // [nz, nc, max_substeps, has_qp]
+    constant float4& f_p0          [[buffer(11)]],  // [dt, kappa_drop_18, kappa_drop_d, t_ice_all]
+    constant float4& f_p1          [[buffer(12)]],  // [r_v_gas, e_triple, melt_half_width, z_subcloud]
+    constant float4& f_p2          [[buffer(13)]],  // [dr_18, dr_d, s_ice_sl, rain_reevap_pref]
     uint c [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -13134,6 +13136,7 @@ kernel void water_isotopes_conv_col(
     float t_ice_all = f_p0.w;
     float dr_18 = f_p2.x;
     float dr_d = f_p2.y;
+    bool has_qp = u_dim.w != 0ul;
     float s_ice_sl = f_p2.z;
     float rain_pref = f_p2.w;
     ulong plane = ulong(nz) * ulong(nc);
@@ -13254,13 +13257,23 @@ kernel void water_isotopes_conv_col(
             float w_s = WF(7u, k) * dmk[k];
             float w_o = w_s + w_pl_k[k];
             float pf = WF(8u, k);
-            // Fresh fallout already paid its fractionation cost; excess p_fall > w_o is pre-existing q_p at vapor ratio xk[k].
-            float f_rel = (w_o > 1.0e-12f) ? clamp(pf / w_o, 0.0f, 1.0f) : 0.0f;
-            float p_old = max(pf - w_o, 0.0f);
+            // Fresh fallout mixes with the precipitation already suspended in the layer; what falls and what stays
+            // share the ratio of the mixture. Without q_p, the excess of p_fall over w_o has the vapor ratio xk[k].
+            float w_susp = max(pf - w_o, 0.0f);
+            float a_susp = w_susp * xk[k];
+            ulong i_qp = ulong(s) * plane + ulong(idx);
+            if (has_qp) {
+                float qp0 = max(qp_host[idx], 0.0f);
+                w_susp = qp0 * dmk[k];
+                a_susp = (qp_iso[i_qp] - qp0) * dmk[k];
+            }
+            float w_a = w_o + w_susp;
+            float x_p = (w_a > 1.0e-12f) ? ((w_s * xc_out[k] + a_pl[k] + a_susp) / w_a) : xk[k];
+            if (has_qp) qp_iso[i_qp] = max(qp_host[plane + ulong(idx)], 0.0f) * (1.0f + x_p);
             float cld = max(WF(6u, k) - WF(7u, k), 0.0f);  // cloud that stays in the layer
             float q_vn = max(q_n[idx] - cld, 0.0f);
             p += pf;
-            ap += f_rel * (w_s * xc_out[k] + a_pl[k]) + p_old * xk[k];
+            ap += pf * x_p;
             float x_n = xk[k];
             if (p > 1.0e-12f) {
                 float t = WF(10u, k);
@@ -17779,6 +17792,10 @@ def run_water_isotopes_conv_metal(
     snow_cell: torch.Tensor,
     water_flux: torch.Tensor,
     dt: float,
+    q_p_old: torch.Tensor | None = None,
+    q_p_new: torch.Tensor | None = None,
+    q_p_18o: torch.Tensor | None = None,
+    q_p_hdo: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     from aoba.water_isotopes import (
         DIFF_RATIO_18O, DIFF_RATIO_HDO, ISO_ICE_SUPERSAT_SLOPE, ISO_RAIN_REEVAP_KGM2S,
@@ -17790,16 +17807,26 @@ def run_water_isotopes_conv_metal(
     sfc_io = torch.stack(
         [d18o_precip, dd_precip, torch.zeros_like(d18o_precip), d18o_snow, dd_snow, snow_iso_weight], dim=0
     ).contiguous()
+    has_qp = q_p_old is not None and q_p_new is not None and q_p_18o is not None and q_p_hdo is not None
+    if has_qp:
+        qp_host = torch.stack([q_p_old, q_p_new], dim=0).contiguous()
+        qp_iso = torch.stack([q_p_18o, q_p_hdo], dim=0).contiguous()
+    else:
+        qp_host, qp_iso = q_n.new_zeros(1), q_n.new_zeros(1)
     lib.water_isotopes_conv_col(
         q18_io, qd_io, sfc_io, q_n.contiguous(), rho_d.contiguous(), dz_c.contiguous(),
         torch.stack([rain_cell, snow_cell], dim=0).contiguous(), water_flux.contiguous(),
-        [nz, nc, MAX_PLUME_SUBSTEPS, 0],
+        qp_host, qp_iso,
+        [nz, nc, MAX_PLUME_SUBSTEPS, int(has_qp)],
         [float(dt), float(KAPPA_DROP_18O), float(KAPPA_DROP_HDO), float(C.T_ICE_ALL)],
         [float(C.R_V), float(C.E_TRIPLE), float(MELT_HALF_WIDTH_K), float(Z_SUBCLOUD_M)],
         [float(DIFF_RATIO_18O), float(DIFF_RATIO_HDO), float(ISO_ICE_SUPERSAT_SLOPE), float(ISO_RAIN_REEVAP_KGM2S)],
         threads=nc,
     )
-    return q18_io, qd_io, sfc_io[0], sfc_io[1], sfc_io[2], sfc_io[3], sfc_io[4], sfc_io[5]
+    return (
+        q18_io, qd_io, sfc_io[0], sfc_io[1], sfc_io[2], sfc_io[3], sfc_io[4], sfc_io[5],
+        *((qp_iso[0], qp_iso[1]) if has_qp else ()),
+    )
 
 
 def run_aerosol_plume_metal(
