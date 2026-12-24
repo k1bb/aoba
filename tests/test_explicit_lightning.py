@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import sys
+import pytest
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -625,13 +626,15 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 27
+    assert LIGHTNING_DISTILL_VERSION == 28
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)
     assert torch.allclose(st.net.eval_closure_params(), exp_def, rtol=1e-4, atol=1e-6)
-    no_wd_ids = {id(p) for p in st.opt.param_groups[1]["params"]}
-    assert id(st.net.closure_raw) in no_wd_ids
+    clos_groups = [pg for pg in st.opt.param_groups if any(p is st.net.closure_raw for p in pg["params"])]
+    assert len(clos_groups) == 1
+    assert clos_groups[0]["weight_decay"] == 0.0
+    assert clos_groups[0]["lr_scale"] == pytest.approx(0.1)
 
     # Build a synthetic batch of active mixed-phase storms + clear-sky/cirrus columns
     n_a, n_p = 32, 16

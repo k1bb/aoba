@@ -977,3 +977,34 @@ def test_cuda_graph_cache_never_evicts_live_graphs_and_shadow_disables_cg(monkey
         )
     assert seen_crm_cg == [False]
     assert seen_rad_cg == [False]
+
+
+def test_ossp_closure_init_anchor_and_slow_lr_group() -> None:
+    """Verify all three OSSP surrogates register closure_init_raw and isolate closure_raw at 0.1x LR."""
+    from aoba import crm_self_distill as csd
+    from aoba.lightning_explicit import LightningSelfDistillNet
+
+    crm_net = csd.CRMSelfDistillNet(nz=8, hidden_dim=32)
+    rad_net = csd.RadSelfDistillNet(nz=8, hidden_dim=32)
+    lgt_net = LightningSelfDistillNet(hidden_dim=32)
+
+    for net in (crm_net, rad_net, lgt_net):
+        assert hasattr(net, "closure_init_raw")
+        assert torch.equal(net.closure_init_raw, net.closure_raw.detach())
+        opt = csd._build_continual_adamw(net, lr=3.0e-4, device=torch.device("cpu"))
+        assert len(opt.param_groups) == 3
+        decay_pg, no_decay_pg, clos_pg = opt.param_groups
+        assert any(p is net.closure_raw for p in clos_pg["params"])
+        assert all(p is not net.closure_raw for p in decay_pg["params"])
+        assert all(p is not net.closure_raw for p in no_decay_pg["params"])
+        assert clos_pg["weight_decay"] == 0.0
+        assert clos_pg["lr_scale"] == pytest.approx(0.1)
+        assert clos_pg["lr"] == pytest.approx(3.0e-5)
+        assert decay_pg["lr"] == pytest.approx(3.0e-4)
+        assert no_decay_pg["lr"] == pytest.approx(3.0e-4)
+        last_lr = csd._set_optimizer_lr(opt, 1.5e-4, 3.0e-4)
+        assert last_lr == pytest.approx(1.5e-4)
+        assert decay_pg["lr"] == pytest.approx(1.5e-4)
+        assert no_decay_pg["lr"] == pytest.approx(1.5e-4)
+        assert clos_pg["lr"] == pytest.approx(1.5e-5)
+

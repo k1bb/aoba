@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 53  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 54  # Bump whenever closure parameterization/semantics change
 _N_CRM_CLOS_MOD = 6  # Per-column closure modulation channels (eps, trig_off, l_auto, rh_c0, q_crit, k_evap)
 
 # Declarative bounded physical closure parameter registry: (name, default, lo, hi).
@@ -250,6 +250,7 @@ def _init_bounded_closure_params(
     module.register_buffer("_clos_lo", lo)
     module.register_buffer("_clos_span", span)
     module.closure_raw = nn.Parameter(torch.logit(init_p))  # type: ignore[attr-defined]
+    module.register_buffer("closure_init_raw", module.closure_raw.detach().clone())
 
 
 def _eval_bounded_closure_params(module: nn.Module) -> torch.Tensor:
@@ -2611,25 +2612,40 @@ def _build_continual_adamw(
     """
     decay_params: list[torch.nn.Parameter] = []
     no_decay_params: list[torch.nn.Parameter] = []
-    for p in net.parameters():
+    closure_params: list[torch.nn.Parameter] = []
+    for name, p in net.named_parameters():
         if not p.requires_grad:
             continue
-        if p.ndim >= 2:
+        if name == "closure_raw":
+            closure_params.append(p)
+        elif p.ndim >= 2:
             decay_params.append(p)
         else:
             no_decay_params.append(p)
-    param_groups = [
-        {"params": decay_params, "weight_decay": float(weight_decay)},
-        {"params": no_decay_params, "weight_decay": 0.0},
-    ]
-    lr_arg: float | torch.Tensor = (
-        torch.tensor(float(lr), device=device, dtype=torch.float32)
-        if device.type == "cuda"
-        else float(lr)
-    )
+
+    def _make_lr(val: float) -> float | torch.Tensor:
+        return (
+            torch.tensor(float(val), device=device, dtype=torch.float32)
+            if device.type == "cuda"
+            else float(val)
+        )
+
+    param_groups: list[dict[str, Any]] = []
+    if decay_params:
+        param_groups.append(
+            {"params": decay_params, "weight_decay": float(weight_decay), "lr_scale": 1.0, "lr": _make_lr(float(lr))}
+        )
+    if no_decay_params:
+        param_groups.append(
+            {"params": no_decay_params, "weight_decay": 0.0, "lr_scale": 1.0, "lr": _make_lr(float(lr))}
+        )
+    if closure_params:
+        param_groups.append(
+            {"params": closure_params, "weight_decay": 0.0, "lr_scale": 0.1, "lr": _make_lr(float(lr) * 0.1)}
+        )
     return torch.optim.AdamW(
         param_groups,
-        lr=lr_arg,
+        lr=float(lr),
         betas=betas,
         fused=(device.type == "cuda"),
         capturable=(device.type == "cuda"),
@@ -2643,11 +2659,12 @@ def _set_optimizer_lr(optimizer: torch.optim.Optimizer, target_lr: float, last_l
     if abs(t_lr - float(last_lr)) <= 1.0e-12:
         return float(last_lr)
     for pg in optimizer.param_groups:
+        scaled_lr = t_lr * float(pg.get("lr_scale", 1.0))
         cur_lr = pg.get("lr")
         if isinstance(cur_lr, torch.Tensor):
-            cur_lr.fill_(t_lr)
+            cur_lr.fill_(scaled_lr)
         else:
-            pg["lr"] = t_lr
+            pg["lr"] = scaled_lr
     return t_lr
 
 
@@ -3351,6 +3368,7 @@ def train_student_online(
             + 1.0e-3 * cm_b.square().mean()
         )
         loss_i = loss_i + loss_gauge
+        loss_i = loss_i + 5.0e-3 * (state.net.closure_raw - state.net.closure_init_raw).pow(2).mean()
 
         if len(inp) == 8:
             if amp_dtype is not None:
@@ -5183,6 +5201,7 @@ def train_rad_student_online(
         )
         # Gauge-fix the constant-shift nullspace of column radiative flux-divergence closure
         loss_i = loss_i + 0.005 * (qa_raw.mean(dim=-1).square().mean() + qb_raw.mean(dim=-1).square().mean())
+        loss_i = loss_i + 5.0e-3 * (state.net.closure_raw - state.net.closure_init_raw).pow(2).mean()
 
         state.optimizer.zero_grad(set_to_none=False)
         loss_i.backward()

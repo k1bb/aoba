@@ -738,7 +738,7 @@ def step_explicit_bulk_lightning_and_lnox(
 LIGHTNING_DISTILL_N_FEAT: int = 15
 LIGHTNING_DISTILL_FEAT_VERSION: int = 2
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
-LIGHTNING_DISTILL_VERSION: int = 27
+LIGHTNING_DISTILL_VERSION: int = 28
 
 # Declarative bounded learnable gate/riming parameters for LightningSelfDistillNet.
 _LGT_GATE_PARAM_SPECS: tuple[tuple[str, float, float, float], ...] = (
@@ -751,7 +751,7 @@ _LGT_GATE_PARAM_SPECS: tuple[tuple[str, float, float, float], ...] = (
     ("thr_rim_prod", 0.0625, 0.025, 0.50),     # 6 [mm/d * kg m^-2]
     ("w_drive_wstar", 0.50, 0.05, 2.00),       # 7 [-]
     ("ccn_half_5e7", 3.80, 0.50, 12.0),        # 8 [x 5e7 m^-3]
-    ("p_ccn", 4.0, 1.0, 6.0),                  # 9 Hill exponent
+    ("p_ccn", 4.0, 3.0, 6.0),                  # 9 Hill exponent
     ("z_lcl_0", 0.72, 0.35, 1.25),             # 10 [km]
     ("z_lcl_w", 0.85, 0.20, 2.50),             # 11 [km]
     ("wstar_cbl_0", 0.75, 0.10, 2.00),         # 12 [m s^-1]
@@ -781,7 +781,6 @@ class LightningSelfDistillNet(nn.Module):
         self.ln2 = nn.LayerNorm(hidden_dim)
         self.fc_out = nn.Linear(hidden_dim, 4)
         _init_bounded_closure_params(self, _LGT_GATE_PARAM_SPECS)
-        self.register_buffer("closure_init_raw", self.closure_raw.detach().clone())
         # Initialize strike probability strongly negative so untrained warmup never hallucinates storms
         nn.init.zeros_(self.fc_out.weight)
         with torch.no_grad():
@@ -1084,7 +1083,7 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
             ((torch.sigmoid(pred_a[:, 3].float()) - ca.float()) ** 2) * wa.float()
         ).sum() / w_m_sum
         loss = loss_hit + 0.25 * loss_ccd
-        loss = loss + 1.0e-3 * (distill_state.net.closure_raw - distill_state.net.closure_init_raw).pow(2).mean()
+        loss = loss + 5.0e-3 * (distill_state.net.closure_raw - distill_state.net.closure_init_raw).pow(2).mean()
         if len(inp) >= 9:
             xp, yp, fp, wp, cp = inp[4], inp[5], inp[6], inp[7], inp[8]
             pred_p = distill_state.net(xp.float())
