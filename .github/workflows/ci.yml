@@ -1,0 +1,64 @@
+name: AOBA Fast CPU Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "config/**"
+      - "scripts/**"
+      - "pyproject.toml"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "config/**"
+      - "scripts/**"
+      - "pyproject.toml"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-cpu-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install CPU PyTorch and core test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install numpy scipy xarray zarr netcdf4 matplotlib pytest
+          python -m pip install --no-deps -e .
+
+      - name: Run core fast CPU tests
+        run: |
+          pytest -q \
+            tests/test_provenance.py \
+            tests/test_params_and_gui.py \
+            tests/test_mps_co2_safeguards.py \
+            tests/test_aerosol_wet_removal.py \
+            tests/test_radionuclides_and_aerosol_budget.py
+
+      - name: Verify Metal-to-CUDA transpiler and C++ binding syntax
+        run: |
+          pytest -q tests/test_cuda_kernels.py -k "test_transpiler_and_pytorch_cpp_binding_syntax"
