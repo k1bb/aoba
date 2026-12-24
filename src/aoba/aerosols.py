@@ -62,13 +62,14 @@ DMS_SC_E: float = 0.00094743
 DMS_KW_COEFF: float = 6.97e-7      # Wanninkhof (2014) transfer prefactor [m s^-1 / (m/s)^2]
 DMS_TO_SO4_YIELD: float = 0.75     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
-SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
+SO4_V_SETTLE: float = 2.0e-5       # Fine-mode sulfate gravitational settling speed (accumulation mode) [m s^-1]
 SO4_V_DRY: float = 0.0004          # Sulfate dry deposition velocity [m s^-1]
 SO4_WET_SCAV: float = 0.21         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
 
 # Wildfire BC & OC removal (fine carbonaceous smoke)
-BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
+BC_V_SETTLE: float = 2.0e-5        # Fine BC/OC gravitational settling speed (accumulation mode) [m s^-1]
 BC_V_DRY: float = 0.0010           # BC dry deposition velocity [m s^-1]
+OC_V_DRY: float = 0.0005           # OC dry deposition velocity [m s^-1]
 BC_WET_SCAV: float = 0.30          # Hydrophobic->aged BC wet scavenging [m^2 kg^-1]
 BC_AGE_TAU_DAYS: float = 1.5       # Hydrophobic -> hydrophilic BC coating timescale [d]
 BC_AGE_TAU_S: float = BC_AGE_TAU_DAYS * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
@@ -83,21 +84,25 @@ BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic f
 OC_WET_SCAV: float = 0.29          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # In-plume (convective) scavenging ratios: share of a tracer in the updraft that sits in its condensate, for soluble
-# accumulation/coarse and insoluble modes (Stier et al., 2005, ACP 5, 1125, Table 3, convective clouds)
+# accumulation/coarse, insoluble modes, and glaciated ice clouds (Stier et al., 2005, ACP 5, 1125, Table 3)
 PLUME_R_SOLUBLE: float = 0.99
 PLUME_R_INSOLUBLE: float = 0.40
+PLUME_R_ICE: float = 0.10
 MAX_AEROSOL_PLUME_SUBSTEPS: int = 32
 # In-cloud scavenging (rainout) of layer clouds: first-order loss over the precipitating share of the layer (Giorgi and
-# Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; as written in Luo et al., 2019, GMD 12, 3439, Eq. 1-2)
+# Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; as written in Luo et al., 2019, GMD 12, 3439, Eq. 1-2, 5-6)
 RAINOUT_K_MIN_S: float = 1.0e-4      # Minimum conversion rate of cloud water to precipitation [s^-1]
-RAINOUT_L_CLOUD: float = 1.5e-3      # Condensed water inside precipitating cloud at 0 C and above (Liu et al., 2001) [kg m^-3]
+RAINOUT_L_CLOUD: float = 1.5e-3      # Fallback condensed water inside precipitating cloud at 0 C and above (Liu et al., 2001) [kg m^-3]
+RAINOUT_L_MIN: float = 5.0e-5        # Lower bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3]
+RAINOUT_L_MAX: float = 2.0e-3        # Upper bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3]
+RAINOUT_FCLD_MIN: float = 0.05       # Minimum cloud fraction denominator for prognostic L [ - ]
 # Its decrease with temperature follows the cloud water in aircraft data, LWC = 5e-5 T^2 + 0.0058 T + 0.1525 g m^-3 with
 # T in C (Gultepe et al., 2002, AMS abstract 39083, Eq. 6), relative to 0 C and constant below -35 C.
 RAINOUT_L_FIT: tuple[float, float] = (0.0058 / 0.1525, 5.0e-5 / 0.1525)
 RAINOUT_L_T_MIN_C: float = -35.0
 RAINOUT_T_ICE_K: float = 238.15      # Layer clouds are ice only below -35 C, mixed-phase up to 0 C [K]
-# Share of the tracer in cloudy air that sits in the condensate, for liquid, mixed-phase and ice layer clouds
-# (Stier et al., 2005, ACP 5, 1125, Table 3)
+# Share of the tracer in cloudy air that sits in the condensate, for liquid, mixed-phase (kept for API compatibility;
+# continuous WBF interpolation uses index 0 and index 2) and ice layer clouds (Stier et al., 2005, ACP 5, 1125, Table 3)
 RAINOUT_R_ACC_SOLUBLE: tuple[float, float, float] = (0.85, 0.75, 0.10)
 RAINOUT_R_COARSE_SOLUBLE: tuple[float, float, float] = (0.99, 0.75, 0.10)
 RAINOUT_R_INSOLUBLE: tuple[float, float, float] = (0.40, 0.40, 0.10)
@@ -722,24 +727,26 @@ def step_radionuclides_column(
 
     mix_column_implicit_(q_pb, m_k, exch)
     q_pb, dry = _settle_dry_column(q_pb, m_k, rho_d, SO4_V_SETTLE, SO4_V_DRY, dt)
+    wet = torch.zeros_like(emis)
+    if water_flux is not None:
+        r_pl = torch.stack([torch.zeros_like(emis), torch.full_like(emis, PLUME_R_SOLUBLE)], dim=0)
+        q2, wet2 = aerosol_plume_transport(torch.stack([aero.q_rn222, q_pb], dim=0), rho_d, dz_c, water_flux, r_pl)
+        aero.q_rn222, q_pb = q2[0], q2[1]
+        wet = wet + wet2[1] / dt
     if rainout_flux is not None:
         r_ph = torch.stack([torch.full_like(q_pb[:1], r) for r in RAINOUT_R_ACC_SOLUBLE], dim=0)
         c_w = torch.stack([torch.full_like(q_pb[0, :1], c) for c in WASHOUT_ACC], dim=0)
         q1, wet1 = aerosol_rainout(q_pb.unsqueeze(0), rho_d, dz_c, rainout_flux, r_ph, c_w, dt)
-        q_pb, wet = q1[0], wet1[0] / dt
+        q_pb = q1[0]
+        wet = wet + wet1[0] / dt
     else:
         z_rel_k = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
         u_z = torch.clamp(z_rel_k / 14000.0, min=0.0, max=1.0)
         w_wash = torch.where(z_rel_k < 14000.0, torch.exp(-4.0 * u_z * u_z) * (1.0 - u_z), torch.zeros_like(u_z))
         wash_arg = torch.clamp((SO4_WET_SCAV * torch.clamp(precip_rate, min=0.0)).unsqueeze(0) * w_wash * dt, max=20.0)
         wash = torch.exp(-wash_arg)
-        wet = (m_k * q_pb * (-torch.expm1(-wash_arg))).sum(dim=0) / dt
+        wet = wet + (m_k * q_pb * (-torch.expm1(-wash_arg))).sum(dim=0) / dt
         q_pb = q_pb * wash
-    if water_flux is not None:
-        r_pl = torch.stack([torch.zeros_like(emis), torch.full_like(emis, PLUME_R_SOLUBLE)], dim=0)
-        q2, wet2 = aerosol_plume_transport(torch.stack([aero.q_rn222, q_pb], dim=0), rho_d, dz_c, water_flux, r_pl)
-        aero.q_rn222, q_pb = q2[0], q2[1]
-        wet = wet + wet2[1] / dt
     aero.q_pb210 = q_pb * math.exp(-PB210_LAMBDA_S * float(dt))
     return emis, dry, wet
 
@@ -761,12 +768,19 @@ def _aerosol_plume_transport_core(
     al., 2005, Eq. 6-7). That tracer falls with the precipitation; evaporation in a layer releases the evaporated share
     of it (Stier et al., 2005, Eq. 11-12), and the rest reaches the ground. The column closes to round-off.
     """
-    m_up, w_keep, dq_cond_u, dq_out_u = water_flux[1], water_flux[2], water_flux[3], water_flux[4]
+    m_up, w_keep, dq_cond_u, dq_out_u, t_up = water_flux[1], water_flux[2], water_flux[3], water_flux[4], water_flux[5]
     p_fall, dq_evap = water_flux[8], water_flux[9]
     n_tr, nz = int(q.shape[0]), int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     fp = torch.where(dq_cond_u > 1.0e-12, torch.clamp(dq_out_u / torch.clamp(dq_cond_u, min=1.0e-12), 0.0, 1.0),
                      torch.zeros_like(dq_cond_u))
+    inv_t_span = 1.0 / max(float(C.T_FREEZE) - RAINOUT_T_ICE_K, 1.0e-3)
+    f_ice_u = torch.where(
+        t_up > 100.0,
+        torch.clamp((float(C.T_FREEZE) - t_up) * inv_t_span, 0.0, 1.0),
+        torch.zeros_like(t_up),
+    )
+    r_ice = torch.clamp(r_scav, max=PLUME_R_ICE)
     chi = torch.clamp(q, min=0.0).clone()
     m_pos = torch.clamp(m_up, min=0.0)
     lo = torch.zeros_like(dm)
@@ -782,7 +796,9 @@ def _aerosol_plume_transport_core(
         for k in range(nz - 1):
             on = m_up[k] > 0.0
             c_mix = torch.where(on, w_keep[k] * chi_u + (1.0 - w_keep[k]) * chi[:, k], z0)
-            s_k = r_scav * fp[k] * c_mix
+            fi_k = f_ice_u[k].unsqueeze(0)
+            r_eff = (1.0 - fi_k) * r_scav + fi_k * r_ice
+            s_k = r_eff * fp[k] * c_mix
             chi_u = torch.where(on, torch.clamp(c_mix - s_k, min=0.0), z0)
             ma = torch.where(on, m_up[k] * act, torch.zeros_like(act))
             down = chi[:, k + 1]
@@ -808,7 +824,10 @@ def aerosol_plume_transport(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`_aerosol_plume_transport_core` on the fused GPU kernel when available."""
     if get_active_gpu_backend(q.device) in ("mps", "cuda") and q.dtype == torch.float32:
-        return dispatch_aerosol_plume_metal(q, rho_d, dz_c, water_flux.to(q.dtype), r_scav, MAX_AEROSOL_PLUME_SUBSTEPS)
+        return dispatch_aerosol_plume_metal(
+            q, rho_d, dz_c, water_flux.to(q.dtype), r_scav, MAX_AEROSOL_PLUME_SUBSTEPS,
+            (float(C.T_FREEZE), RAINOUT_T_ICE_K, PLUME_R_ICE, 0.0),
+        )
     return _aerosol_plume_transport_core(q, rho_d, dz_c, water_flux.to(q.dtype), r_scav)
 
 
@@ -835,13 +854,26 @@ def _aerosol_rainout_core(
     the precipitation, and evaporation in a layer releases the evaporated share of it (Stier et al., 2005, Eq. 11-12).
     The column closes to round-off. Rain formed inside the convective plume is left to `aerosol_plume_transport`.
     """
-    q_out, p_fall, dq_evap, t_cond = water_flux[7], water_flux[8], water_flux[9], water_flux[10]
+    q_cond, q_out, p_fall, dq_evap, t_cond = water_flux[6], water_flux[7], water_flux[8], water_flux[9], water_flux[10]
+    has_fcld = int(water_flux.shape[0]) >= 12
+    f_cld = water_flux[11] if has_fcld else torch.zeros_like(q_cond)
     nz = int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
-    q_l = torch.clamp(q_out, min=0.0) * rho_d / float(dt) / rainout_cloud_water(t_cond)  # Q / L [s^-1]
+    l_fit = rainout_cloud_water(t_cond)
+    if has_fcld:
+        use_prog = (q_cond > 1.0e-12) & (f_cld > 1.0e-4)
+        l_prog = torch.clamp((rho_d * q_cond) / torch.clamp(f_cld, min=RAINOUT_FCLD_MIN), RAINOUT_L_MIN, RAINOUT_L_MAX)
+        l_cloud = torch.where(use_prog, l_prog, l_fit)
+        f_prec_cap = torch.where(use_prog, torch.clamp(f_cld, 0.0, 1.0), torch.ones_like(f_cld))
+    else:
+        l_cloud = l_fit
+        f_prec_cap = torch.ones_like(q_cond)
+    q_l = torch.clamp(q_out, min=0.0) * rho_d / float(dt) / l_cloud  # Q / L [s^-1]
     k_r = RAINOUT_K_MIN_S + q_l
-    f_in = (q_l / k_r) * (-torch.expm1(-k_r * float(dt)))
-    liquid, ice = t_cond > C.T_FREEZE, t_cond <= RAINOUT_T_ICE_K
+    f_in = torch.minimum(q_l / k_r, f_prec_cap) * (-torch.expm1(-k_r * float(dt)))
+    liquid = t_cond > C.T_FREEZE
+    inv_t_span = 1.0 / max(float(C.T_FREEZE) - RAINOUT_T_ICE_K, 1.0e-3)
+    f_ice = torch.clamp((float(C.T_FREEZE) - t_cond) * inv_t_span, 0.0, 1.0)
     chi = torch.clamp(q, min=0.0).clone()
     p = torch.zeros_like(dm[0])
     a = torch.zeros_like(chi[:, 0])
@@ -849,7 +881,8 @@ def _aerosol_rainout_core(
         p_in = p + torch.clamp(p_fall[k], min=0.0)
         e = torch.minimum(torch.clamp(dq_evap[k], min=0.0) * dm[k], p_in)
         p_mean = 0.5 * (p + p_in - e)
-        r = torch.where(liquid[k], r_phase[0], torch.where(ice[k], r_phase[2], r_phase[1]))
+        fi_k = f_ice[k].unsqueeze(0)
+        r = (1.0 - fi_k) * r_phase[0] + fi_k * r_phase[2]
         c = torch.where(liquid[k], c_wash[0].unsqueeze(1), c_wash[1].unsqueeze(1))
         ew = torch.exp(-c * p_mean)
         om_ew = -torch.expm1(-c * p_mean)
@@ -872,6 +905,7 @@ def aerosol_rainout(
             q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash,
             (float(dt), RAINOUT_K_MIN_S, RAINOUT_L_CLOUD, RAINOUT_T_ICE_K),
             (float(C.T_FREEZE), RAINOUT_L_FIT[0], RAINOUT_L_FIT[1], RAINOUT_L_T_MIN_C),
+            (RAINOUT_L_MIN, RAINOUT_L_MAX, RAINOUT_FCLD_MIN, 0.0),
         )
     return _aerosol_rainout_core(q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash, dt)
 
@@ -882,14 +916,17 @@ def _rainout_four_species(
 ) -> torch.Tensor:
     """`aerosol_rainout` of sea salt (coarse), sulfate, BC and OC; returns their wet deposition `[4, N]` per step [kg m^-2].
 
-    BC moves from the insoluble to the soluble share as it ages, as in the plume.
+    BC ages from insoluble to soluble; fresh OC starts partially hydrophilic (`0.50 + 0.50 * bc_phil`) and ages to soluble.
     """
     like = aero.q_ss[0]
     phil = torch.clamp(torch.as_tensor(bc_phil, dtype=like.dtype, device=like.device), 0.0, 1.0) * torch.ones_like(like)
+    oc_phil = 0.50 + 0.50 * phil
     r_rows: list[torch.Tensor] = []
     for r_sol, r_ins, r_ss in zip(RAINOUT_R_ACC_SOLUBLE, RAINOUT_R_INSOLUBLE, RAINOUT_R_COARSE_SOLUBLE):
         acc = torch.full_like(like, r_sol)
-        r_rows.append(torch.stack([torch.full_like(like, r_ss), acc, r_ins + (r_sol - r_ins) * phil, acc], dim=0))
+        r_bc = r_ins + (r_sol - r_ins) * phil
+        r_oc = r_ins + (r_sol - r_ins) * oc_phil
+        r_rows.append(torch.stack([torch.full_like(like, r_ss), acc, r_bc, r_oc], dim=0))
     r_phase = torch.stack(r_rows, dim=0)
     one = torch.ones_like(like[:1])
     c_wash = torch.stack(
@@ -909,15 +946,17 @@ def _plume_four_species(
 ) -> torch.Tensor:
     """Convective plume step of sea salt, sulfate, BC and OC; returns their wet deposition `[4, N]` per step [kg m^-2].
 
-    Sea salt, sulfate and OC take the soluble ratio; BC moves from the insoluble to the soluble ratio as it ages.
+    Sea salt and sulfate take the soluble ratio; BC and fresh OC age from insoluble/partially soluble toward soluble.
     """
     like = aero.q_ss[0]
     phil = torch.clamp(torch.as_tensor(bc_phil, dtype=like.dtype, device=like.device), 0.0, 1.0) * torch.ones_like(like)
+    oc_phil = 0.50 + 0.50 * phil
     r_bc = PLUME_R_INSOLUBLE + (PLUME_R_SOLUBLE - PLUME_R_INSOLUBLE) * phil
+    r_oc = PLUME_R_INSOLUBLE + (PLUME_R_SOLUBLE - PLUME_R_INSOLUBLE) * oc_phil
     sol = torch.full_like(like, PLUME_R_SOLUBLE)
     q_new, wet = aerosol_plume_transport(
         torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0), rho_d, dz_c, water_flux,
-        torch.stack([sol, sol, r_bc, sol], dim=0),
+        torch.stack([sol, sol, r_bc, r_oc], dim=0),
     )
     aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc = q_new.unbind(0)
     return wet
@@ -1115,7 +1154,7 @@ def step_natural_aerosols_column(
             precip_rate=precip_bulk,
             u_star_cell=u_st,
             v_settle_4=(SEASALT_V_SETTLE, SO4_V_SETTLE, BC_V_SETTLE, BC_V_SETTLE),
-            v_dry_4=(SEASALT_V_DRY, SO4_V_DRY, BC_V_DRY, BC_V_DRY),
+            v_dry_4=(SEASALT_V_DRY, SO4_V_DRY, BC_V_DRY, OC_V_DRY),
             alpha_wet_4=(SEASALT_WET_SCAV, SO4_WET_SCAV, BC_WET_SCAV, OC_WET_SCAV),
             mee_4=(MEE_SS_550, MEE_SO4_550, MEE_BC_550, MEE_OC_550),
             dt=float(dt),
@@ -1142,7 +1181,7 @@ def step_natural_aerosols_column(
             fire_frac=fire_bc_frac,
         )
         aero.q_oc = _step_single_aerosol_column(
-            aero.q_oc, rho_d, dz_c, emis_oc, precip_bulk, u_st, BC_V_SETTLE, BC_V_DRY, OC_WET_SCAV, dt,
+            aero.q_oc, rho_d, dz_c, emis_oc, precip_bulk, u_st, BC_V_SETTLE, OC_V_DRY, OC_WET_SCAV, dt,
             plume_top_m=plume_top_m,
             fire_frac=fire_oc_frac,
         )
@@ -1166,7 +1205,7 @@ def step_natural_aerosols_column(
         q_post_4 = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0)
         m_b = torch.clamp(rho_d * dz_c, min=1.0e-5)
         alpha_4 = (SEASALT_WET_SCAV, SO4_WET_SCAV, BC_WET_SCAV * (0.35 + 1.30 * torch.clamp(bc_phil_mean, 0.0, 1.0)), OC_WET_SCAV)
-        v_bot_4 = (SEASALT_V_SETTLE + SEASALT_V_DRY, SO4_V_SETTLE + SO4_V_DRY, BC_V_SETTLE + BC_V_DRY, BC_V_SETTLE + BC_V_DRY)
+        v_bot_4 = (SEASALT_V_SETTLE + SEASALT_V_DRY, SO4_V_SETTLE + SO4_V_DRY, BC_V_SETTLE + BC_V_DRY, BC_V_SETTLE + OC_V_DRY)
         dep = [
             _aerosol_deposition(
                 q_pre_4[i], q_post_4[i], m_b, rho_d[0], _aerosol_wash_factor(dz_c, precip_bulk, alpha_4[i], dt)[0],
@@ -1176,13 +1215,13 @@ def step_natural_aerosols_column(
         ]
         dry_4, wet_4 = torch.stack([d for d, _ in dep], dim=0), torch.stack([w for _, w in dep], dim=0)
 
-    # In-cloud and below-cloud scavenging, then the convective plume, both driven by the closure's own water fluxes
-    if rainout_flux is not None:
-        wet_r = _rainout_four_species(aero, rho_d, dz_c, rainout_flux, bc_phil_mean, float(dt))
-        wet_4 = wet_4 + wet_r / float(dt) if wet_4 is not None else None
+    # Convective plume transport first, then in-cloud/below-cloud scavenging, both driven by the closure's water fluxes
     if water_flux is not None:
         wet_p = _plume_four_species(aero, rho_d, dz_c, water_flux, bc_phil_mean)
         wet_4 = wet_4 + wet_p / float(dt) if wet_4 is not None else None
+    if rainout_flux is not None:
+        wet_r = _rainout_four_species(aero, rho_d, dz_c, rainout_flux, bc_phil_mean, float(dt))
+        wet_4 = wet_4 + wet_r / float(dt) if wet_4 is not None else None
     if rainout_flux is not None or water_flux is not None:
         mass_c_post = rho_d * dz_c
         if rh_3d is not None:

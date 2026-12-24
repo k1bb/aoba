@@ -109,6 +109,7 @@ WATER_FLUX_PLANES: tuple[str, ...] = (
     "p_fall",        # precipitation released from the layer per step [kg m^-2]
     "dq_evap",       # evaporation of falling precipitation in the layer [kg kg^-1]
     "t_cond",        # temperature at which the layer condensate forms [K]
+    "f_cld",         # layer cloud fraction [-]
 )
 
 # Planes of `land_water` `[34, N_cells]`: stores in kg m^-2 before and after the host surface step, and fluxes per step
@@ -899,7 +900,7 @@ def _step_convective_isotopes_core(
     masses, so the column closes to round-off apart from the storage of precipitation, whose isotopes are not
     prognostic: precipitation still suspended at the end of a step has the ratio of what its layer releases. All sums are anomalies `mass * (R - 1)` to keep single precision.
     """
-    q_tot, m_up, w_keep, dq_cond_u, dq_out_u, t_up, q_cond, q_out, p_fall, dq_evap, t_cond = water_flux.unbind(0)
+    q_tot, m_up, w_keep, dq_cond_u, dq_out_u, t_up, q_cond, q_out, p_fall, dq_evap, t_cond = water_flux[:11].unbind(0)
     nz = int(q_tot.shape[0])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     z0 = torch.zeros_like(q_tot[0])

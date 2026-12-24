@@ -1646,6 +1646,7 @@ def apply_exact_conservation_closure(
             torch.where(in_conv, qn_base, qn0), *plume.unbind(0),
             torch.where(in_conv, q_cond_tot, qc_str + qi_str), q_out_strat, p_fall, dq_evap,
             torch.where(in_conv, t_eq, t_post_ls),
+            f_cld_pred,
         ], dim=0)
     return out
 

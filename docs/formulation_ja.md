@@ -3744,17 +3744,21 @@ f_{\mathrm{BC,phil},k}^{n+1} &= f_{\mathrm{BC,dil},k} + (1 - f_{\mathrm{BC,dil},
 \end{aligned} \tag{10.4a}
 $$
 
-`enable_aerosol_convective_transport = true` を有効にすると、これら 4 種は水同位体と同一の OSSP 閉鎖式対流プルーム（上昇流および補償下降流、`WATER_FLUX_PLANES`；交換率が $90\%$ を超える層は自動サブステップ分割）によって輸送される。上昇流内部では凝結水のうち降水化する割合 $\Delta q_{\mathrm{out},u}/\Delta q_{\mathrm{cond},u}$ に捕捉率 $R_u$（海塩・硫酸塩・OC・エイジング済 BC で $R_u = 0.99$、新規 BC で $R_u = 0.40$；Stier et al., 2005）を乗じた分が降水へ移行する。さらに `enable_aerosol_rainout = true` では、一括洗浄係数 $\alpha_{\mathrm{wet}}$ に代えて層別の雲内除去（レインアウト）および雲下除去（ウォッシュアウト）を解く。プルーム外の各層 $k$ における降水生成率 $Q_k\ [\mathrm{kg\ m^{-3}\ s^{-1}}]$、降水雲内凝結水密度 $L(T_k)$、および層平均降水フラックス $P_k\ [\mathrm{kg\ m^{-2}\ s^{-1}}]$（Giorgi & Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; Luo et al., 2019）を用いて、除去後の混合比は次式で与えられる：
+`enable_aerosol_convective_transport = true` を有効にすると、層別レインアウトより先にこれら 4 種を水同位体と同一の OSSP 閉鎖式対流プルーム（上昇流および補償下降流、`WATER_FLUX_PLANES`；交換率が $90\%$ を超える層は自動サブステップ分割）によって輸送する。上昇流内部では凝結水のうち降水化する割合 $\Delta q_{\mathrm{out},u}/\Delta q_{\mathrm{cond},u}$ に、氷相率 $f_{\mathrm{ice}}(T) = \operatorname{clamp}((273.15 - T)/35,\,0,\,1)$ に沿って連続的に補間した混相雲（WBF）捕捉率 $R_{u,i}(T_{\mathrm{up}})$（液相で海塩・硫酸塩 $0.99$、新規 BC $0.40$、段階的親水化 OC $0.40 + 0.59\,f_{\mathrm{OC,phil}}$［$f_{\mathrm{OC,phil}} = 0.50 + 0.50\,f_{\mathrm{BC,phil}}$］、氷相 $T \le -35\ {}^\circ\mathrm{C}$ で $0.10$；Stier et al., 2005）を乗じた分が降水へ移行する。さらに `enable_aerosol_rainout = true` では、プルーム輸送後に一括洗浄係数 $\alpha_{\mathrm{wet}}$ に代えて層別の雲内除去（レインアウト）および雲下除去（ウォッシュアウト）を解く。プルーム外の各層 $k$ における降水生成率 $Q_k\ [\mathrm{kg\ m^{-3}\ s^{-1}}]$、閉鎖式の予報凝結水 `q_cond` と雲量 `f_cld`（`WATER_FLUX_PLANES` 第 11 面；不在時は液水経験式 $L_{\mathrm{fit}}(T_k)$ へフォールバック）から求める雲内凝結水密度 $L_k$、および層平均降水フラックス $P_k\ [\mathrm{kg\ m^{-2}\ s^{-1}}]$（Giorgi & Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; Luo et al., 2019）を用いて、除去後の混合比は次式で与えられる：
 
 $$
 \begin{aligned}
-L(T) &= 1.5\ \mathrm{g\ m^{-3}}\,\frac{0.1525 + 0.0058\,T_c + 5\times10^{-5}\,T_c^2}{0.1525}, \qquad T_c = \min\big(\max(T - 273.15\ \mathrm{K},\,-35),\,0\big), \\
-k_k &= 10^{-4}\ \mathrm{s^{-1}} + \frac{Q_k}{L(T_k)}, \qquad f_k = \frac{Q_k}{k_k L(T_k)}, \\
+L_k &= \begin{cases}
+\operatorname{clamp}\!\left(\dfrac{\rho_{d,k}\,q_{\mathrm{cond},k}}{\max(f_{\mathrm{cld},k},\,0.05)},\ 0.05,\ 2.0\right)\ \mathrm{g\ m^{-3}}, & q_{\mathrm{cond},k} > 10^{-12}\ \text{かつ}\ f_{\mathrm{cld},k} > 10^{-4}, \\
+L_{\mathrm{fit}}(T_k) = 1.5\ \mathrm{g\ m^{-3}}\,\dfrac{0.1525 + 0.0058\,T_c + 5\times10^{-5}\,T_c^2}{0.1525}, & \text{それ以外},
+\end{cases} \\
+k_k &= 10^{-4}\ \mathrm{s^{-1}} + \frac{Q_k}{L_k}, \qquad f_k = \min\!\left(\frac{Q_k}{k_k L_k},\ f_{\mathrm{prec,cap},k}\right), \qquad f_{\mathrm{ice}}(T_k) = \operatorname{clamp}\!\left(\frac{273.15 - T_k}{35},\ 0,\ 1\right), \\
+R_i(T_k) &= \big(1 - f_{\mathrm{ice}}(T_k)\big)\,R_{i,\mathrm{liq}} + f_{\mathrm{ice}}(T_k)\,R_{i,\mathrm{ice}}, \\
 q_{i,k}^{n+1} &= q_{i,k}\Big[1 - R_i(T_k)\,f_k\big(1 - e^{-k_k\Delta t}\big)\Big]\,e^{-c_i(T_k)\,P_k\Delta t} + \frac{A_{i,k}}{\Delta m_k}\,\frac{E_k}{P_k^{\mathrm{in}}}
 \end{aligned} \tag{10.4h}
 $$
 
-ここで $L$ は、カナダおよび北極海上の航空機観測に基づく液水量の気温依存性（Gultepe et al., 2002, AMS abstract 39083, Eq. 6）に従い、$0\ {}^\circ\mathrm{C}$ における層状雲値 $1.5\ \mathrm{g\ m^{-3}}$（Liu et al., 2001）から $-35\ {}^\circ\mathrm{C}$ 以下の $0.11\ \mathrm{g\ m^{-3}}$ まで減少するため、降水量の少ない低温雲でもエアロゾルが除去される。$R_i$ は液相（$T > 0\ {}^\circ\mathrm{C}$）・混相・氷相（$T \le -35\ {}^\circ\mathrm{C}$）の層雲における雲内捕捉率であり、硫酸塩・OC・親水化 BC で $0.85 / 0.75 / 0.10$、海塩で $0.99 / 0.75 / 0.10$、新規疎水性 BC で $0.40 / 0.40 / 0.10$（Stier et al., 2005, Table 3）である。雲下捕捉係数 $c_i$ は雨・雪に対して $10^{-3}$ および $5\times10^{-3}\ \mathrm{m^2\ kg^{-1}}$（海塩の雨中除去のみ $10^{-1}\ \mathrm{m^2\ kg^{-1}}$；Croft et al., 2009, Table 1）とする。捕捉されたエアロゾル量 $A_{i,k}$ は降水とともに落下し、再蒸発割合 $E_k/P_k^{\mathrm{in}}$ に応じて当該層へ再放出されるため、気柱質量収支は丸め誤差内で厳密に閉じる。両オプションは既定で有効であり、OSSP 閉鎖式が動作する場合のみ適用され、モーダルスキーム（`enable_mam4_aerosols`）では使用しない。
+ここで $T_c = \min(\max(T_k - 273.15\ \mathrm{K},\,-35),\,0)$ であり、予報雲量が有効なときは降水面積率の上限を $f_{\mathrm{prec,cap},k} = f_{\mathrm{cld},k}$（フォールバック時は $1$）とすることで晴天域の過剰洗浄を抑える。液相から氷相への捕捉率端点 $R_{i,\mathrm{liq}}/R_{i,\mathrm{ice}}$ は硫酸塩・親水化 BC/OC で $0.85/0.10$、海塩で $0.99/0.10$、新規疎水性 BC で $0.40/0.10$（Stier et al., 2005, Table 3）とし、OC は $f_{\mathrm{OC,phil}} = 0.50 + 0.50\,f_{\mathrm{BC,phil}}$ で段階的親水化を反映する。微粒子モードの重力沈降速度は硫酸塩・BC・OC とも $2\times10^{-5}\ \mathrm{m\ s^{-1}}$、OC の乾性沈着速度は $5\times10^{-4}\ \mathrm{m\ s^{-1}}$ とする。雲下捕捉係数 $c_i$ は雨・雪に対して $10^{-3}$ および $5\times10^{-3}\ \mathrm{m^2\ kg^{-1}}$（海塩の雨中除去のみ $10^{-1}\ \mathrm{m^2\ kg^{-1}}$；Croft et al., 2009, Table 1）とする。捕捉されたエアロゾル量 $A_{i,k}$ は降水とともに落下し、再蒸発割合 $E_k/P_k^{\mathrm{in}}$ に応じて当該層へ再放出されるため、気柱質量収支は丸め誤差内で厳密に閉じる。両オプションは既定で有効であり、OSSP 閉鎖式が動作する場合のみ適用され、モーダルスキーム（`enable_mam4_aerosols`）では使用しない。
 
 `enable_radionuclide_tracers = true` を有効にすると、鉛直輸送および湿性除去を検証するための 2 種の受動トレーサ（土壌起源ガス $^{222}\mathrm{Rn}$ と、サブミクロンエアロゾルに付着して挙動する壊変生成物 $^{210}\mathrm{Pb}$；個数混合比 $n\ [\mathrm{atoms\ kg^{-1}}]$；Jacob et al., 1997）を解く：
 

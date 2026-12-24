@@ -8825,7 +8825,7 @@ kernel void crm_distill_closure_col(
     constant float4& f_p0            [[buffer(16)]], // [dt, cp_d, l_v0, l_f0]
     constant float4& f_p1            [[buffer(17)]], // [rv_rd, p_ref, t_frz, eps_w]
     constant float4& f_p2            [[buffer(18)]], // [r_v_gas, e_tr, t_ice_all, t_span_mixed]
-    device float* out_flux           [[buffer(19)]], // [11, nz, N] internal water fluxes (layout: WATER_FLUX_PLANES) or dummy
+    device float* out_flux           [[buffer(19)]], // [12, nz, N] internal water fluxes (layout: WATER_FLUX_PLANES) or dummy
     device const float* clos_p       [[buffer(20)]], // [62] bounded learnable closure params (matches _CRM_CLOSURE_PARAM_SPECS)
     device const float* clos_mod     [[buffer(21)]], // [N, 6] per-column modulation shifts (or dummy when !(u_dim.z & 2))
     uint c                           [[thread_position_in_grid]]
@@ -9619,7 +9619,9 @@ kernel void crm_distill_closure_col(
             float rh_cu_0 = 0.805f - 0.225f * w_cold_mbl;
             float amp_cu = 0.38f + 0.50f * w_cold_mbl;
             float f_cld_cu = amp_cu * w_low_mbl * clamp((rh_tr - rh_cu_0) * (1.0f / 0.16f), 0.0f, 1.0f) * clamp(q_cld * (1.0f / 2.8e-6f), 0.0f, 1.0f);
-            out_prof[8u * plane + idx] = max(max(max(f_cld_nn, f_cld_fl), f_cld_inv), f_cld_cu);
+            float f_cld_k = max(max(max(f_cld_nn, f_cld_fl), f_cld_inv), f_cld_cu);
+            out_prof[8u * plane + idx] = f_cld_k;
+            if (has_flux) out_flux[11u * plane + idx] = f_cld_k;
         } else {
             float qs_str;
             if (k < nz_c) {
@@ -9647,6 +9649,7 @@ kernel void crm_distill_closure_col(
                 out_flux[7u * plane + idx] = 0.0f;
                 out_flux[8u * plane + idx] = 0.0f;
                 out_flux[10u * plane + idx] = t_post_ls2;
+                out_flux[11u * plane + idx] = 0.0f;
             }
             if (k < nz_c) {
                 rp1_s[k] = 0.0f;
@@ -13320,9 +13323,10 @@ kernel void aerosol_plume_col(
     device float* wet_out          [[buffer(1)]],   // [n_tr, nc] tracer reaching the ground in precipitation per step
     device const float* rho_d      [[buffer(2)]],   // [nz, nc]
     device const float* dz_c       [[buffer(3)]],   // [nz, nc]
-    device const float* flux       [[buffer(4)]],   // [11, nz, nc] WATER_FLUX_PLANES
+    device const float* flux       [[buffer(4)]],   // [11/12, nz, nc] WATER_FLUX_PLANES
     device const float* r_scav     [[buffer(5)]],   // [n_tr, nc] in-plume scavenging ratio R
     constant ulong4& u_dim         [[buffer(6)]],   // [n_tr, nz, nc, max_substeps]
+    constant float4& f_par         [[buffer(7)]],   // [T_freeze, T_ice, R_ice, 0]
     uint c [[thread_position_in_grid]])
 {
     uint n_tr = uint(u_dim.x);
@@ -13335,9 +13339,11 @@ kernel void aerosol_plume_col(
 
     float dmk[64];
     float fp[64];
+    float f_ice_u[64];
     float chi[8 * 64];
     float dlt[8 * 64];
     float sc[8 * 64];
+    float inv_t_span = 1.0f / max(f_par.x - f_par.y, 1.0e-3f);
 
     // Air leaving each layer per step (entrained into the updraft or sinking to the layer below): sub-steps
     float rmax = 0.0f;
@@ -13346,6 +13352,8 @@ kernel void aerosol_plume_col(
         dmk[k] = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
         float dqc = PF(3u, k);
         fp[k] = (dqc > 1.0e-12f) ? clamp(PF(4u, k) / dqc, 0.0f, 1.0f) : 0.0f;
+        float t_up = PF(5u, k);
+        f_ice_u[k] = (t_up > 100.0f) ? clamp((f_par.x - t_up) * inv_t_span, 0.0f, 1.0f) : 0.0f;
         for (uint t = 0u; t < n_tr; ++t) {
             chi[t * 64u + k] = max(QI(t, k), 0.0f);
             sc[t * 64u + k] = 0.0f;
@@ -13364,6 +13372,7 @@ kernel void aerosol_plume_col(
     for (uint j = 0u; j < n_it; ++j) {
         for (uint t = 0u; t < n_tr; ++t) {
             float r_t = r_scav[t * nc + c];
+            float r_ice_t = min(r_t, f_par.z);
             float chi_u = 0.0f;
             for (uint k = 0u; k < nz; ++k) dlt[t * 64u + k] = 0.0f;
             for (uint k = 0u; k + 1u < nz; ++k) {
@@ -13371,7 +13380,9 @@ kernel void aerosol_plume_col(
                 if (m <= 0.0f) { chi_u = 0.0f; continue; }
                 float wkp = PF(2u, k);
                 float c_mix = wkp * chi_u + (1.0f - wkp) * chi[t * 64u + k];
-                float s = r_t * fp[k] * c_mix;
+                float fi_k = f_ice_u[k];
+                float r_eff = (1.0f - fi_k) * r_t + fi_k * r_ice_t;
+                float s = r_eff * fp[k] * c_mix;
                 chi_u = max(c_mix - s, 0.0f);
                 float ma = m * act;
                 float down = chi[t * 64u + k + 1u];
@@ -13414,20 +13425,23 @@ kernel void aerosol_rainout_col(
     device float* wet_out          [[buffer(1)]],   // [n_tr, nc] tracer reaching the ground in precipitation per step
     device const float* rho_d      [[buffer(2)]],   // [nz, nc]
     device const float* dz_c       [[buffer(3)]],   // [nz, nc]
-    device const float* flux       [[buffer(4)]],   // [11, nz, nc] WATER_FLUX_PLANES
+    device const float* flux       [[buffer(4)]],   // [11/12, nz, nc] WATER_FLUX_PLANES
     device const float* r_phase    [[buffer(5)]],   // [3, n_tr, nc] scavenged share in liquid, mixed-phase, ice cloud
     device const float* c_wash     [[buffer(6)]],   // [2, n_tr] below-cloud coefficients for rain, snow [m^2 kg^-1]
-    constant ulong4& u_dim         [[buffer(7)]],   // [n_tr, nz, nc, 0]
+    constant ulong4& u_dim         [[buffer(7)]],   // [n_tr, nz, nc, has_fcld]
     constant float4& f_par         [[buffer(8)]],   // [dt, k_min, L_cloud at 0 C, T_ice]
     constant float4& f_par2        [[buffer(9)]],   // [T_freeze, b1, b2, T_min (C)]: L = L_cloud (1 + b1 T + b2 T^2)
+    constant float4& f_par3        [[buffer(10)]],  // [L_min, L_max, f_cld_min, 0]
     uint c [[thread_position_in_grid]])
 {
     uint n_tr = uint(u_dim.x);
     uint nz = uint(u_dim.y);
     uint nc = uint(u_dim.z);
+    bool has_fcld = (uint(u_dim.w) != 0u);
     if (c >= nc || nz == 0u || n_tr == 0u || n_tr > 8u) return;
     ulong plane = ulong(nz) * ulong(nc);
     float dt = f_par.x;
+    float inv_t_span = 1.0f / max(f_par2.x - f_par.w, 1.0e-3f);
     float a[8];
     for (uint t = 0u; t < n_tr; ++t) a[t] = 0.0f;
     float p = 0.0f;
@@ -13435,19 +13449,27 @@ kernel void aerosol_rainout_col(
         ulong idx = ulong(ki) * ulong(nc) + ulong(c);
         float dm = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
         float t_c = flux[10u * plane + idx];
+        float q_cond = flux[6u * plane + idx];
+        float f_cld = has_fcld ? flux[11u * plane + idx] : 0.0f;
         float t_l = clamp(t_c - f_par2.x, f_par2.w, 0.0f);
-        float l_cloud = f_par.z * (1.0f + t_l * (f_par2.y + f_par2.z * t_l));
+        float l_fit = f_par.z * (1.0f + t_l * (f_par2.y + f_par2.z * t_l));
+        bool use_prog = has_fcld && (q_cond > 1.0e-12f) && (f_cld > 1.0e-4f);
+        float l_prog = clamp((rho_d[idx] * q_cond) / max(f_cld, f_par3.z), f_par3.x, f_par3.y);
+        float l_cloud = use_prog ? l_prog : l_fit;
+        float f_prec_cap = use_prog ? clamp(f_cld, 0.0f, 1.0f) : 1.0f;
         float q_l = max(flux[7u * plane + idx], 0.0f) * rho_d[idx] / dt / l_cloud;
         float k_r = f_par.y + q_l;
-        float f_in = (q_l / k_r) * _aoba_neg_expm1_neg(k_r * dt);
+        float f_in = min(q_l / k_r, f_prec_cap) * _aoba_neg_expm1_neg(k_r * dt);
         float p_in = p + max(flux[8u * plane + idx], 0.0f);
         float e = min(max(flux[9u * plane + idx], 0.0f) * dm, p_in);
         float p_mean = 0.5f * (p + p_in - e);
         bool liq = t_c > f_par2.x;
-        uint ph = liq ? 0u : ((t_c <= f_par.w) ? 2u : 1u);
+        float f_ice = clamp((f_par2.x - t_c) * inv_t_span, 0.0f, 1.0f);
         for (uint t = 0u; t < n_tr; ++t) {
             float chi = max(q_io[ulong(t) * plane + idx], 0.0f);
-            float r = r_phase[(ph * n_tr + t) * nc + c];
+            float r_liq = r_phase[t * nc + c];
+            float r_ice = r_phase[(2u * n_tr + t) * nc + c];
+            float r = (1.0f - f_ice) * r_liq + f_ice * r_ice;
             float cw = c_wash[(liq ? 0u : n_tr) + t];
             float cp_arg = cw * p_mean;
             float ew = exp(-cp_arg);
@@ -17256,7 +17278,7 @@ def run_crm_distill_closure_metal(
     sfc_7 = torch.stack([temp_sfc, shf, evap, tau_x, tau_y, buoy_in, morg_in], dim=0).contiguous()
     out_prof = torch.empty((9, nz, n_col), device=dev, dtype=dtype)
     out_scal = torch.empty((3, n_col), device=dev, dtype=dtype)
-    out_flux = torch.empty((11, nz, n_col) if want_flux else (1,), device=dev, dtype=dtype)
+    out_flux = torch.empty((12, nz, n_col) if want_flux else (1,), device=dev, dtype=dtype)
     lib.crm_distill_closure_col(
         raw_prof.contiguous(), raw_scal.contiguous(),
         rho_d.contiguous(), dz_c.contiguous(), exner.contiguous(),
@@ -17784,13 +17806,14 @@ def run_aerosol_plume_metal(
     water_flux: torch.Tensor,
     r_scav: torch.Tensor,
     max_substeps: int,
+    par_wbf: tuple[float, float, float, float] = (float(C.T_FREEZE), 238.15, 0.10, 0.0),
 ) -> tuple[torch.Tensor, torch.Tensor]:
     n_tr, nz, nc = q.shape
     q_io = q.contiguous().clone()
     wet = torch.empty((n_tr, nc), dtype=q.dtype, device=q.device)
     lib.aerosol_plume_col(
         q_io, wet, rho_d.contiguous(), dz_c.contiguous(), water_flux.contiguous(), r_scav.contiguous(),
-        [n_tr, nz, nc, int(max_substeps)],
+        [n_tr, nz, nc, int(max_substeps)], [float(x) for x in par_wbf],
         threads=nc,
     )
     return q_io, wet
@@ -17806,13 +17829,15 @@ def run_aerosol_rainout_metal(
     c_wash: torch.Tensor,
     par: tuple[float, float, float, float],
     par_l: tuple[float, float, float, float],
+    par_prog: tuple[float, float, float, float] = (5.0e-5, 2.0e-3, 0.05, 0.0),
 ) -> tuple[torch.Tensor, torch.Tensor]:
     n_tr, nz, nc = q.shape
+    has_fcld = 1 if int(water_flux.shape[0]) >= 12 else 0
     q_io = q.contiguous().clone()
     wet = torch.empty((n_tr, nc), dtype=q.dtype, device=q.device)
     lib.aerosol_rainout_col(
         q_io, wet, rho_d.contiguous(), dz_c.contiguous(), water_flux.contiguous(), r_phase.contiguous(), c_wash.contiguous(),
-        [n_tr, nz, nc, 0], [float(x) for x in par], [float(x) for x in par_l],
+        [n_tr, nz, nc, has_fcld], [float(x) for x in par], [float(x) for x in par_l], [float(x) for x in par_prog],
         threads=nc,
     )
     return q_io, wet
