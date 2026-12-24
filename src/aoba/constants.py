@@ -66,7 +66,7 @@ SOLAR_FRAC_SW1: float = 0.459760       # UV+VIS/PAR solar fraction (0.25-0.69 um
 SOLAR_FRAC_SW2: float = 0.540240       # Near-IR solar fraction (0.69-4.00 um; Slingo, 1989, Table 1)
 LW_WINDOW_FRAC: float = 0.320          # 8-12.5 um window Planck weight beta (Weaver & Ramanathan, 1995; Koll & Cronin, 2018)
 LW_NONWIN_FRAC: float = 1.0 - LW_WINDOW_FRAC  # H2O+CO2 band Planck weight 1 - beta = 0.680
-CLOUD_LW_INHOMOG_RATIO: float = 0.90   # LW/SW cloud optical inhomogeneity ratio [-] (Shonk & Hogan, 2008)
+CLOUD_LW_INHOMOG_RATIO: float = 0.84   # LW/SW cloud optical inhomogeneity ratio [-] (Shonk & Hogan, 2008)
 RAD_SNOW_OPT_FRAC: float = 0.05        # Radiatively active precipitating snow mass fraction [-] (Waliser et al., 2011)
 RAD_RE_SNOW_UM: float = 150.0          # Effective radius of radiatively active snow [um] (Li et al., 2014)
 

@@ -626,7 +626,7 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 29
+    assert LIGHTNING_DISTILL_VERSION == 30
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)
@@ -746,6 +746,39 @@ def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
     )
     assert float(st.ema_tea_fl_gpu.item()) == pytest.approx(tea_before, rel=0.0, abs=1e-24)
     assert float(st.ema_stu_fl_gpu.item()) != stu_before
+
+    # Sparse thunderstorm on teacher cohort (2.0e-12) must NOT be clipped; extreme spike (1.0e-6) must clamp to 1.0e-9.
+    def _run_with_teacher_flash(val: float) -> float:
+        fl = torch.full((n_t,), val, device=dev, dtype=torch.float32)
+        z_t = torch.zeros((n_t,), device=dev, dtype=torch.float32)
+        fake_diag = type("_FakeDiag", (), {
+            "flash_tot_cell": fl,
+            "flash_cg_cell": 0.3 * fl,
+            "flash_rate_sub": torch.full((n_t, ny, nx), val, device=dev, dtype=torch.float32),
+            "flash_cg_sub": torch.full((n_t, ny, nx), 0.3 * val, device=dev, dtype=torch.float32),
+            "cold_cloud_km_sub": torch.full((n_t, ny, nx), 5.0, device=dev, dtype=torch.float32),
+            "lnox_cell_kgn_m2s": z_t,
+            "n_dep_lnox_sub": torch.zeros((n_t, ny, nx), device=dev, dtype=torch.float32),
+        })()
+        st.ema_tea_fl_gpu.fill_(1.0e-14)
+        st.grad_updates = 60
+        st.steps_seen = 60
+        st.slot_dwell_age.fill_(5)
+        step_ossp_distilled_lightning(
+            lightning_scheme="explicit_bulk", explicit_state=None, distill_state=st,
+            teacher_crm=crm_t, t_idx=t_idx, s_idx=s_idx,
+            rho_host=rho, theta_m_host=thm, q_v_host=qv, q_c_host=qc, q_i_host=qi, q_p_host=qp,
+            z_c_host=z_c, dz_c_host=dz_c, area_cell=area, rain_3d=rain, snow_3d=snow, buoy_sfc=buoy,
+            dt=600.0, ny_out=ny, nx_out=nx, dx_crm=2000.0, has_pool=True, teacher_only=True,
+            precomputed_teacher_out=(fake_diag, None),
+        )
+        return float(st.ema_tea_fl_gpu.item())
+
+    alpha_exp = min(max(1.0 / float(max(60 - 8, 1)), 4.0e-4), 0.12)
+    tea_storm = _run_with_teacher_flash(2.0e-12)
+    assert tea_storm == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * 2.0e-12, rel=1e-4)
+    tea_spike = _run_with_teacher_flash(1.0e-6)
+    assert tea_spike == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * 1.0e-9, rel=1e-4)
 
 
 def main() -> None:

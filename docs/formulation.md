@@ -73,7 +73,7 @@ q_{i,\mathrm{rad}} &= q_i^+ + s_{\mathrm{snow}}\,q_s^+, \qquad \frac{1}{r_{e,\ma
 \end{aligned} \tag{1.4a}
 $$
 
-where $q_i^+ = \max(q_i, 0)$, $q_s^+ = \max(q_s, 0)$, $r_{e,\mathrm{eff}}$ is clamped to $[10, 150]\ \mu\mathrm{m}$ whenever $q_{i,\mathrm{rad}} > 10^{-9}\ \mathrm{kg\ kg^{-1}}$ (falling back to $r_{e,i}$ otherwise), $\chi_0 =$ `cloud_sw_inhomog` (default $0.72$), $\Delta x_{\mathrm{rad,full}} = \sqrt{\max(\Delta x_{\mathrm{CRM}}, 1)\max(\overline{d}_e, \Delta x_{\mathrm{CRM}})}$ for 2D curtains ($N_y = 1$) or $\Delta x_{\mathrm{CRM}}$ for 3D CRMs ($N_y > 1$), and $\Delta x_{\mathrm{rad,sub}} = \overline{d}_e / \sqrt{n_{\mathrm{sub}}}$ on MAML tiles ($n_{\mathrm{sub}} > 1$).
+where $q_i^+ = \max(q_i, 0)$, $q_s^+ = \max(q_s, 0)$, $r_{e,\mathrm{eff}}$ is clamped to $[10, 150]\ \mu\mathrm{m}$ whenever $q_{i,\mathrm{rad}} > 10^{-9}\ \mathrm{kg\ kg^{-1}}$ (falling back to $r_{e,i}$ otherwise), $\chi_0 =$ `cloud_sw_inhomog` (default $0.68$), $\Delta x_{\mathrm{rad,full}} = \sqrt{\max(\Delta x_{\mathrm{CRM}}, 1)\max(\overline{d}_e, \Delta x_{\mathrm{CRM}})}$ for 2D curtains ($N_y = 1$) or $\Delta x_{\mathrm{CRM}}$ for 3D CRMs ($N_y > 1$), and $\Delta x_{\mathrm{rad,sub}} = \overline{d}_e / \sqrt{n_{\mathrm{sub}}}$ on MAML tiles ($n_{\mathrm{sub}} > 1$).
 
 In Step 5, kinetic energy lost to combined OGWD and NGWD tendencies $\dot{\mathbf{u}}_{\mathrm{GWD}}$ over $\Delta t_{\mathrm{host}}$ is converted into a nonnegative frictional heating increment $\Delta\theta_{m,\mathrm{GWD}}$ before host dynamics:
 
@@ -574,7 +574,7 @@ u_{\mathrm{O_3,above}} &= \frac{\chi_{\mathrm{O_3,top}}\,(48.0 / 28.964)\,(p_{\m
 \end{aligned} \tag{4.10a}
 $$
 
-Cloud shortwave optics combine Slingo (1989) liquid and Ebert & Curry (1992) ice parameterizations with the scale-aware Cahalan et al. (1994) subgrid cloud inhomogeneity factor $\chi_{\mathrm{SW}}(\Delta x_{\mathrm{rad}})$ ($W$ is $\mathrm{LWP}$ or $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$, $r_e$ is effective radius $[\mu\mathrm{m}]$, $\chi_0 = \operatorname{clamp}(\chi_{\mathrm{base}}, 0.1, 1.0)$ with default `cloud_sw_inhomog = 0.72`, and longwave cloud inhomogeneity $\chi_{\mathrm{LW}} = r_{\mathrm{LW/SW}}\operatorname{clamp}(\chi_{\mathrm{SW}}, 0.1, 1.0)$ with `cloud_lw_inhomog_ratio` $= 0.90$):
+Cloud shortwave optics combine Slingo (1989) liquid and Ebert & Curry (1992) ice parameterizations with the scale-aware Cahalan et al. (1994) subgrid cloud inhomogeneity factor $\chi_{\mathrm{SW}}(\Delta x_{\mathrm{rad}})$ ($W$ is $\mathrm{LWP}$ or $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$, $r_e$ is effective radius $[\mu\mathrm{m}]$, $\chi_0 = \operatorname{clamp}(\chi_{\mathrm{base}}, 0.1, 1.0)$ with default `cloud_sw_inhomog = 0.68`, and longwave cloud inhomogeneity $\chi_{\mathrm{LW}} = r_{\mathrm{LW/SW}}\operatorname{clamp}(\chi_{\mathrm{SW}}, 0.1, 1.0)$ with `cloud_lw_inhomog_ratio` $= 0.84$):
 
 $$
 \begin{aligned}

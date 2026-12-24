@@ -1267,3 +1267,90 @@ def test_suspended_precip_sublimation_cannot_pump_cold_hdo() -> None:
             # Re-scale back to qt for the next step so the cold-layer ratio repeats identically
             q18 = r18 * qt
             qd = rd * qt
+
+
+def test_negative_ctot_no_exponential_hdo_amplification() -> None:
+    """Repeated c_tot < 0 (moistening/evaporation) steps in cold columns must never amplify HDO as alpha^N."""
+    nz, nc = 12, 4
+    dt = 720.0
+    rho = torch.full((nz, nc), 0.30, dtype=torch.float64)
+    dz = torch.full((nz, nc), 800.0, dtype=torch.float64)
+    dm = rho * dz
+    temp = torch.full((nz, nc), 190.0, dtype=torch.float64)
+    qn_old = torch.full((nz, nc), 1.0e-4, dtype=torch.float64)
+    q_n = torch.full((nz, nc), 1.05e-4, dtype=torch.float64)  # c_tot < 0 every step
+    z0 = torch.zeros(nc, dtype=torch.float64)
+    t_sfc = torch.full((nc,), 190.0, dtype=torch.float64)
+    st = torch.full((nc,), SURF_OCEAN, dtype=torch.int32)
+    q18_init = qn_old * 0.988
+    qd_init = qn_old * 0.914
+    d18_0 = (0.988 - 1.0) * 1000.0
+    dd_0 = (0.914 - 1.0) * 1000.0
+
+    # Single-step exact conservation check on PyTorch core: I_new - I_old == -r_src * c_tot
+    out1 = wi._step_water_isotopes_core(
+        q18_init, qd_init, z0 - 5.0, z0 - 30.0, z0 - 20.0, z0 - 150.0, z0,
+        q_n, temp, rho, dz, st, t_sfc, z0, z0, z0, dt,
+        rh_sfc=torch.full((nc,), 0.8, dtype=torch.float64),
+        u10_cell=None, lai_cell=None, qn_old=qn_old,
+    )
+    m_old = (qn_old * dm).sum(dim=0)
+    m_new = (q_n * dm).sum(dim=0)
+    c_tot = -(m_new - m_old)
+    i18_old = (q18_init * dm).sum(dim=0)
+    i18_new = (out1[0] * dm).sum(dim=0)
+    id_old = (qd_init * dm).sum(dim=0)
+    id_new = (out1[1] * dm).sum(dim=0)
+    assert ((i18_new - i18_old + 0.988 * c_tot).abs() / i18_old).max() < 1.0e-5
+    assert ((id_new - id_old + 0.914 * c_tot).abs() / id_old).max() < 1.0e-5
+
+    # 200 repeated c_tot < 0 steps at 190 K (PyTorch CPU core + GPU kernel when available)
+    backends: list[tuple[torch.device, torch.dtype, bool]] = [(torch.device("cpu"), torch.float64, False)]
+    from aoba.kernels import can_use_crm_metal, dispatch_water_isotopes_metal
+
+    for cand in ("cuda", "mps"):
+        if cand == "cuda" and torch.cuda.is_available():
+            backends.append((torch.device("cuda"), torch.float32, True))
+        elif cand == "mps" and torch.backends.mps.is_available():
+            backends.append((torch.device("mps"), torch.float32, True))
+
+    for dev, dt_t, want_gpu in backends:
+        rho_b = rho.to(dev, dt_t)
+        dz_b = dz.to(dev, dt_t)
+        temp_b = temp.to(dev, dt_t)
+        qn_old_b = qn_old.to(dev, dt_t)
+        q_n_b = q_n.to(dev, dt_t)
+        z0_b = z0.to(dev, dt_t)
+        ts_b = t_sfc.to(dev, dt_t)
+        st_b = st.to(dev)
+        rh_b = torch.full((nc,), 0.8, device=dev, dtype=dt_t)
+        q18_b = qn_old_b * 0.988
+        qd_b = qn_old_b * 0.914
+        d18p, ddp, d18s, dds, sw = z0_b - 5.0, z0_b - 30.0, z0_b - 20.0, z0_b - 150.0, z0_b.clone()
+        use_gpu = want_gpu and can_use_crm_metal(q_n_b)
+        for _ in range(200):
+            if use_gpu:
+                out_b = dispatch_water_isotopes_metal(
+                    q_n_18o=q18_b, q_n_hdo=qd_b,
+                    d18o_precip=d18p, dd_precip=ddp,
+                    d18o_snow=d18s, dd_snow=dds, snow_iso_weight=sw,
+                    q_n=q_n_b, temp_c=temp_b, rho_d=rho_b, dz_c=dz_b,
+                    surf_type=st_b, t_sfc=ts_b, evap_cell=z0_b,
+                    rain_cell=z0_b, snow_cell=z0_b, dt=dt,
+                    rh_sfc=rh_b, surf_ocean_id=int(SURF_OCEAN), qn_old=qn_old_b,
+                )
+            else:
+                out_b = wi._step_water_isotopes_core(
+                    q18_b, qd_b, d18p, ddp, d18s, dds, sw,
+                    q_n_b, temp_b, rho_b, dz_b, st_b, ts_b, z0_b, z0_b, z0_b, dt,
+                    rh_sfc=rh_b, u10_cell=None, lai_cell=None, qn_old=qn_old_b,
+                )
+            r18 = out_b[0] / q_n_b
+            rd = out_b[1] / q_n_b
+            d18_max = float(((r18 - 1.0) * 1000.0).max().item())
+            dd_max = float(((rd - 1.0) * 1000.0).max().item())
+            assert d18_max <= d18_0 + 1.0e-2, f"{dev}: d18 exploded to {d18_max}"
+            assert dd_max <= dd_0 + 1.0e-2, f"{dev}: dD exploded to {dd_max}"
+            q18_b = r18 * qn_old_b
+            qd_b = rd * qn_old_b
+            d18p, ddp, d18s, dds, sw = out_b[2], out_b[3], out_b[5], out_b[6], out_b[7]

@@ -516,7 +516,9 @@ def _step_water_isotopes_core(
         # Implicit upwind transport + condensation for the anomaly X = R - 1 (diagonally dominant M-matrix:
         # unconditionally positive, and R = 1 is preserved exactly when every fractionation factor is 1)
         r_old = (i_old + 1.0e-15 * dm) / (m_old + 1.0e-15 * dm)
-        r_src = (w_cond * a_eff * r_old).sum(dim=0)
+        # When c_tot < 0 (c_neg > 0), moisture returns to vapor without condensation fractionation;
+        # applying alpha_eff here would amplify heavy isotopologues as alpha^N in cold columns.
+        r_src = (w_cond * r_old).sum(dim=0)
         diag = m_old + in_up + in_dn + c_neg + (a_eff - 1.0) * c_pos + 1.0e-15 * dm
         rhs = (i_old - m_old) + c_neg * (r_src - 1.0) - (a_eff - 1.0) * c_pos
         diag0 = diag[0] + e_pos * (1.0 + ev_b) + (a_sfc - 1.0) * dew

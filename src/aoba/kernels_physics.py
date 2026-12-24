@@ -13023,7 +13023,9 @@ kernel void water_isotopes_col(
             float i0 = has_qv_old ? (q_io[idx] * dmk[k]) : ((q_io[idx] / max(q_v[idx], 1.0e-12f)) * m0[k]);
             xr[k] = i0;
             float eps = 1.0e-15f * dmk[k];
-            r_src += wk[k] * (is_d ? adk[k] : a18k[k]) * ((i0 + eps) / (m0[k] + eps));
+            // When c_tot < 0 (c_neg > 0), moisture returns to vapor without condensation fractionation
+            // so cold columns cannot amplify heavy isotopologues as alpha^N.
+            r_src += wk[k] * ((i0 + eps) / (m0[k] + eps));
         }
 
         // Implicit upwind transport + condensation for X = R - 1 (diagonally dominant Thomas sweep)
