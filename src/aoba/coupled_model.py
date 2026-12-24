@@ -204,8 +204,8 @@ class AOBAConfig:
     enable_snow_bc_darkening: bool = True    # SNICAR snow & sea-ice visible albedo darkening by BC & dust deposition
     enable_bgc_fe_lnox_coupling: bool = True # Dust Fe ocean fertilization & LNOx marine NO3 deposition into FlexPFT
     enable_bvoc_soa: bool = True             # EEO forest BVOC (isoprene/monoterpene) -> SOA -> CCN feedback
-    enable_aerosol_convective_transport: bool = False  # Aerosols ride the closure's convective plume with in-plume scavenging
-    enable_aerosol_rainout: bool = False     # In-cloud and below-cloud scavenging by the closure's layer precipitation, instead of the bulk washout
+    enable_aerosol_convective_transport: bool = True  # Aerosols ride the closure's convective plume with in-plume scavenging
+    enable_aerosol_rainout: bool = True     # In-cloud and below-cloud scavenging by the closure's layer precipitation, instead of the bulk washout
     enable_aerosol_budget: bool = False      # Accumulate emission, dry and wet deposition of the bulk aerosols and dust each step for monthly budgets
     enable_radionuclide_tracers: bool = False  # Passive 222Rn and 210Pb (Jacob et al., 1997) to test transport and wet removal
     enable_prognostic_ch4_n2o: bool = False  # Prognostic natural CH4 (wetland/fire/OH) & N2O (soil/ocean/UV) cycles
