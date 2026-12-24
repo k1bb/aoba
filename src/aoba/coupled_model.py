@@ -4621,7 +4621,7 @@ def step_aoba_model(
                                         qi_i = inp[4].contiguous()
                                     dz_i, tr_i, avd_i, avf_i, and_i, anf_i = inp[5], inp[6], inp[7], inp[8], inp[9], inp[10]
                                     em_i, mu_i, stoa_i, stype_i, ghg_i = inp[11], inp[12], inp[13], inp[14], inp[15]
-                                    qps_i = _cell_to_sub(inp[16], nc, n_sub) if (n_crm < n_sub and inp[16].shape[1] == nc) else inp[16]
+                                    qps_i = inp[16]
                                     idx_r = 17
                                     qd_i = inp[idx_r] if _has_qd_r else None
                                     if _has_qd_r: idx_r += 1
