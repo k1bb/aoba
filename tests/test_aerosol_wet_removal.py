@@ -17,12 +17,12 @@ import torch
 from aoba.aerosols import (
     PLUME_R_SOLUBLE,
     RAINOUT_K_MIN_S,
-    RAINOUT_L_CLOUD,
     _aerosol_plume_transport_core,
     _aerosol_rainout_core,
     aerosol_plume_transport,
     aerosol_rainout,
     init_natural_aerosol_state,
+    rainout_cloud_water,
     step_natural_aerosols_column,
 )
 from aoba.surface import SURF_LAND
@@ -61,8 +61,8 @@ def _closure_flux(dz: torch.Tensor, rho: torch.Tensor, scale: float = 1.0) -> to
 
 
 def _add_layer_cloud(wf: torch.Tensor, z_c: torch.Tensor, dm: torch.Tensor) -> torch.Tensor:
-    """Layer-cloud precipitation from 1.5 to 8 km through liquid, mixed-phase and ice cloud; none in the first column."""
-    wf[7] = torch.where((z_c > 1500.0) & (z_c < 8000.0), 2.0e-6, 0.0)
+    """Layer-cloud precipitation from 1.5 to 11 km through liquid, mixed-phase and ice cloud; none in the first column."""
+    wf[7] = torch.where((z_c > 1500.0) & (z_c < 11000.0), 2.0e-6, 0.0)
     wf[8] = wf[7] * dm
     wf[7, :, 0] = wf[8, :, 0] = 0.0
     wf[10] = 295.0 - 6.5e-3 * z_c
@@ -119,20 +119,24 @@ def test_rainout_conserves_and_matches_on_gpu() -> None:
 
 
 def test_rainout_in_cloud_rate() -> None:
-    """One precipitating layer loses R f (1 - exp(-k dt)), k = k_min + Q / L, f = Q / (k L)."""
+    """One precipitating layer loses R f (1 - exp(-k dt)), k = k_min + Q / L(T), f = Q / (k L(T))."""
     nz, nc, dt = 40, 1, 720.0
     dz, _, rho = _column(nz, nc, _DEVS[0])
-    wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc))
-    wf[7, 5], wf[10] = 1.0e-5, 290.0
-    wf[8] = wf[7] * rho * dz
-    q_new, _ = _aerosol_rainout_core(
-        torch.ones((1, nz, nc)), rho, dz, wf, torch.full((3, 1, nc), 0.85), torch.zeros((2, 1)), dt
-    )
-    rate = 1.0e-5 * float(rho[5, 0]) / dt
-    k = RAINOUT_K_MIN_S + rate / RAINOUT_L_CLOUD
-    want = 1.0 - 0.85 * rate / (k * RAINOUT_L_CLOUD) * (1.0 - math.exp(-k * dt))
-    assert abs(float(q_new[0, 5, 0]) - want) < 1.0e-6
-    assert float((q_new[0, :5] - 1.0).abs().max()) == 0.0  # No below-cloud coefficient, no loss below
+    # Cloud water L [g m^-3] at 16.85, 0, -10, -20, -35 and -50 C
+    for t_cond, l_want in ((290.0, 1.5), (273.15, 1.5), (263.15, 0.979), (253.15, 0.556), (238.15, 0.106), (223.15, 0.106)):
+        l_cloud = float(rainout_cloud_water(torch.tensor(t_cond, dtype=torch.float64)))
+        assert abs(1.0e3 * l_cloud - l_want) < 1.0e-3, t_cond
+        wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc))
+        wf[7, 5], wf[10] = 1.0e-5, t_cond
+        wf[8] = wf[7] * rho * dz
+        q_new, _ = _aerosol_rainout_core(
+            torch.ones((1, nz, nc)), rho, dz, wf, torch.full((3, 1, nc), 0.85), torch.zeros((2, 1)), dt
+        )
+        rate = 1.0e-5 * float(rho[5, 0]) / dt
+        k = RAINOUT_K_MIN_S + rate / l_cloud
+        want = 1.0 - 0.85 * rate / (k * l_cloud) * (1.0 - math.exp(-k * dt))
+        assert abs(float(q_new[0, 5, 0]) - want) < 2.0e-6, t_cond
+        assert float((q_new[0, :5] - 1.0).abs().max()) == 0.0  # No below-cloud coefficient, no loss below
 
 
 def test_column_step_with_closure_fluxes() -> None:

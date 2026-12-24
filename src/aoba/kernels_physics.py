@@ -13418,8 +13418,8 @@ kernel void aerosol_rainout_col(
     device const float* r_phase    [[buffer(5)]],   // [3, n_tr, nc] scavenged share in liquid, mixed-phase, ice cloud
     device const float* c_wash     [[buffer(6)]],   // [2, n_tr] below-cloud coefficients for rain, snow [m^2 kg^-1]
     constant ulong4& u_dim         [[buffer(7)]],   // [n_tr, nz, nc, 0]
-    constant float4& f_par         [[buffer(8)]],   // [dt, k_min, L_cloud, T_ice]
-    constant float4& f_par2        [[buffer(9)]],   // [T_freeze, 0, 0, 0]
+    constant float4& f_par         [[buffer(8)]],   // [dt, k_min, L_cloud at 0 C, T_ice]
+    constant float4& f_par2        [[buffer(9)]],   // [T_freeze, b1, b2, T_min (C)]: L = L_cloud (1 + b1 T + b2 T^2)
     uint c [[thread_position_in_grid]])
 {
     uint n_tr = uint(u_dim.x);
@@ -13434,13 +13434,15 @@ kernel void aerosol_rainout_col(
     for (int ki = int(nz) - 1; ki >= 0; --ki) {
         ulong idx = ulong(ki) * ulong(nc) + ulong(c);
         float dm = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
-        float q_l = max(flux[7u * plane + idx], 0.0f) * rho_d[idx] / dt / f_par.z;
+        float t_c = flux[10u * plane + idx];
+        float t_l = clamp(t_c - f_par2.x, f_par2.w, 0.0f);
+        float l_cloud = f_par.z * (1.0f + t_l * (f_par2.y + f_par2.z * t_l));
+        float q_l = max(flux[7u * plane + idx], 0.0f) * rho_d[idx] / dt / l_cloud;
         float k_r = f_par.y + q_l;
         float f_in = (q_l / k_r) * _aoba_neg_expm1_neg(k_r * dt);
         float p_in = p + max(flux[8u * plane + idx], 0.0f);
         float e = min(max(flux[9u * plane + idx], 0.0f) * dm, p_in);
         float p_mean = 0.5f * (p + p_in - e);
-        float t_c = flux[10u * plane + idx];
         bool liq = t_c > f_par2.x;
         uint ph = liq ? 0u : ((t_c <= f_par.w) ? 2u : 1u);
         for (uint t = 0u; t < n_tr; ++t) {
@@ -17803,14 +17805,14 @@ def run_aerosol_rainout_metal(
     r_phase: torch.Tensor,
     c_wash: torch.Tensor,
     par: tuple[float, float, float, float],
-    t_freeze: float,
+    par_l: tuple[float, float, float, float],
 ) -> tuple[torch.Tensor, torch.Tensor]:
     n_tr, nz, nc = q.shape
     q_io = q.contiguous().clone()
     wet = torch.empty((n_tr, nc), dtype=q.dtype, device=q.device)
     lib.aerosol_rainout_col(
         q_io, wet, rho_d.contiguous(), dz_c.contiguous(), water_flux.contiguous(), r_phase.contiguous(), c_wash.contiguous(),
-        [n_tr, nz, nc, 0], [float(x) for x in par], [float(t_freeze), 0.0, 0.0, 0.0],
+        [n_tr, nz, nc, 0], [float(x) for x in par], [float(x) for x in par_l],
         threads=nc,
     )
     return q_io, wet
