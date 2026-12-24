@@ -260,3 +260,31 @@ if __name__ == "__main__":
     test_rrtmgp_continuum_cloud_nir_and_gpu_parity()
     test_rrtmgp_speed_and_coupled_smoke()
     print("ALL RRTMGP HITRAN RADIATION TESTS PASSED!")
+
+
+def test_rrtmgp_cloud_lw_inhomog_ratio_is_live() -> None:
+    """Verify constants.CLOUD_LW_INHOMOG_RATIO actively controls RRTMGP cloudy LW OLR."""
+    from aoba import constants as C
+
+    dev = torch.device("cpu")
+    p = _make_standard_44l_profile(2, dev)
+    nz = p["pres_c"].shape[0]
+    zc = (0.5 * (torch.linspace(0.0, 48000.0, nz + 1)[:-1] + torch.linspace(0.0, 48000.0, nz + 1)[1:])).unsqueeze(1).expand(-1, 2)
+    mi = (zc >= 8500.0) & (zc <= 11500.0)
+    qi = torch.zeros_like(zc)
+    qi[mi] = 0.030 / (p["rho_d_c"][:, 0][mi[:, 0]] * p["dz_c"][:, 0][mi[:, 0]]).sum()
+    p["qi_c"] = qi
+    p["cloud_sw_inhomog"] = 0.72
+    p["re_ice_um"] = 45.0
+
+    orig = C.CLOUD_LW_INHOMOG_RATIO
+    try:
+        C.CLOUD_LW_INHOMOG_RATIO = 0.40
+        r_lo = compute_rrtmgp_radiation(**p, do_sw=False, do_lw=True)
+        C.CLOUD_LW_INHOMOG_RATIO = 1.00
+        r_hi = compute_rrtmgp_radiation(**p, do_sw=False, do_lw=True)
+        olr_lo = float(r_lo.toa_olr[0].item())
+        olr_hi = float(r_hi.toa_olr[0].item())
+        assert olr_hi < olr_lo - 1.0, f"Expected higher LW inhomog ratio to trap more OLR: lo={olr_lo:.2f}, hi={olr_hi:.2f}"
+    finally:
+        C.CLOUD_LW_INHOMOG_RATIO = orig

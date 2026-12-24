@@ -175,7 +175,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.8
 re_ice_um = 44.0
-cloud_sw_inhomog = 0.56
+cloud_sw_inhomog = 0.72
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -302,7 +302,7 @@ o3_g2 = 0.83209
 o3_g3 = 11.3515
 par_frac_of_sw1 = 0.88
 umol_per_joule_par = 4.57
-cloud_lw_inhomog_ratio = 0.74
+cloud_lw_inhomog_ratio = 0.90
 rad_snow_opt_frac = 0.05
 rad_re_snow_um = 150.0
 

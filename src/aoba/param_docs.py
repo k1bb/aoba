@@ -695,8 +695,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 60.0 μm).",
     },
     "cloud_sw_inhomog": {
-        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.85）。小さいほど雲アルベド低下。",
-        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.85).",
+        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.72）。小さいほど雲アルベド低下。",
+        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.72).",
     },
     "microphysics_scheme": {
         "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(2M KK00) / six_class_2m(既定: 6種2M Morrison雨雪霰)。",
@@ -1304,7 +1304,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "diff_ratio_hdo": {"ja": "軽水 H₂¹⁶O に対する HDO の空気中分子拡散係数比 D/D' [-]（1.0251）。", "en": "Molecular diffusivity ratio D(H₂¹⁶O)/D(HDO) [-] (1.0251) in air."},
     "iso_ice_supersat_slope": {"ja": "Jouzel & Merlivat (1984) 氷晶過飽和速度論的分別勾配 [K⁻¹]（0.0042）。", "en": "Jouzel & Merlivat (1984) ice-supersaturation kinetic fractionation slope [K⁻¹] (0.0042)."},
     "iso_rain_reevap_kgm2s": {"ja": "雲底下雨滴再蒸発の参照降水強度 [kg m⁻² s⁻¹]（1.5×10⁻⁴、約 13 mm/日）。", "en": "Reference rain intensity [kg m⁻² s⁻¹] (1.5e-4) for below-cloud raindrop re-evaporation."},
-    "cloud_lw_inhomog_ratio": {"ja": "SW 雲光学不均一係数に対する LW 不均一係数の比 [-]（0.74）。", "en": "LW-to-SW cloud optical inhomogeneity ratio [-] (0.74; Shonk & Hogan, 2008)."},
+    "cloud_lw_inhomog_ratio": {"ja": "SW 雲光学不均一係数に対する LW 不均一係数の比 [-]（既定 0.90; Shonk & Hogan, 2008）。", "en": "LW-to-SW cloud optical inhomogeneity ratio [-] (default 0.90; Shonk & Hogan, 2008)."},
     "rad_snow_opt_frac": {"ja": "放射計算に含める降水雪質量の有効割合 [-]（0.05）。", "en": "Radiatively active fraction of prognostic precipitating snow mass [-] (0.05)."},
     "rad_re_snow_um": {"ja": "放射計算に用いる雪片の有効半径 [μm]（150.0）。", "en": "Effective radius [μm] (150.0) of radiatively active snow."},
     "kk00_auto_coef_les": {"ja": "50 m LES 基準の KK00 暖かい雨自動変換係数 [-]（既定 900.0；2M/six_class_2m 用）。", "en": "Baseline 50 m LES KK00 warm-rain autoconversion prefactor [-] (default 900.0) for two_moment/six_class_2m."},

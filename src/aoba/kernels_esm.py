@@ -4961,7 +4961,7 @@ def run_rad_rrtmgp_metal(
         float(C.O2_MIXING_RATIO),
     ]
     f_p1 = [float(re_l_sc), float(re_i_sc), 1.0e-7, 0.78084]
-    chi_lw_val = 0.74 * min(max(float(cloud_sw_inhomog), 0.1), 1.0)
+    chi_lw_val = float(C.CLOUD_LW_INHOMOG_RATIO) * min(max(float(cloud_sw_inhomog), 0.1), 1.0)
     f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, float(chi_lw_val), 0.0, 0.0]
 
     z0 = None if (do_lw and do_sw) else torch.zeros((1,), dtype=torch.float32, device=dev)

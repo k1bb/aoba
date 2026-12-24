@@ -626,7 +626,7 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 28
+    assert LIGHTNING_DISTILL_VERSION == 29
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)
@@ -669,6 +669,83 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
     assert torch.isfinite(loss_out[0])
     assert st.net.closure_raw.grad is not None and torch.isfinite(st.net.closure_raw.grad).all()
     assert float(st.net.closure_raw.grad.abs().sum().item()) > 0.0
+
+
+def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
+    """Verify student_only updates ema_stu_fl_gpu from full-globe mean and teacher_only leaves it untouched."""
+    from aoba.crm import CRMState
+    from aoba.lightning_explicit import init_lightning_self_distill_state, step_ossp_distilled_lightning
+
+    dev = torch.device("cpu")
+    nz, nc, ny, nx, n_t = 12, 8, 1, 4, 2
+    dz_c = torch.full((nz, nc), 800.0, device=dev)
+    z_c = ((torch.arange(nz, device=dev, dtype=torch.float32) + 0.5) * 800.0).view(nz, 1).expand(nz, nc).contiguous()
+    area = torch.full((nc,), 1.0e10, device=dev)
+    temp = torch.clamp(300.0 - 6.5e-3 * z_c, min=210.0)
+    pres = 101325.0 * torch.pow(temp / 300.0, 9.81 / (287.04 * 6.5e-3))
+    rho = pres / (287.04 * temp)
+    ex = torch.pow(pres / 100000.0, 287.04 / 1004.64)
+    thm = temp / ex
+    qv = 8.0e-3 * torch.exp(-z_c / 3000.0)
+    qc = torch.full((nz, nc), 1.0e-4, device=dev)
+    qi = torch.full((nz, nc), 1.0e-4, device=dev)
+    qp = torch.full((nz, nc), 2.0e-4, device=dev)
+    rain = torch.full((nc, ny, nx), 1.0e-4, device=dev)
+    snow = torch.zeros_like(rain)
+    buoy = torch.full((nc,), 0.03, device=dev)
+    t_idx = torch.arange(0, n_t, device=dev, dtype=torch.int64)
+    s_idx = torch.arange(n_t, nc, device=dev, dtype=torch.int64)
+
+    st = init_lightning_self_distill_state(device=dev)
+    st.grad_updates = 60
+    st.steps_seen = 60
+    st.ema_tea_fl_gpu.fill_(1.0e-13)
+    st.ema_stu_fl_gpu.fill_(5.0e-14)
+    # Give student a nonzero strike logit so raw_flash_s > 0
+    with torch.no_grad():
+        st.net.fc_out.bias[0] = 2.0
+    st.act_size_gpu.fill_(4)
+
+    # teacher_only must NOT alter ema_stu_fl_gpu
+    crm_t = CRMState(
+        rho_d=rho[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        theta_m=thm[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        q_n=(qv + qc + qi)[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        q_p=qp[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        q_r=qp[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        q_s=torch.zeros((nz, n_t, ny, nx), device=dev),
+        q_g=torch.zeros((nz, n_t, ny, nx), device=dev),
+        q_v=qv[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        q_c=qc[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        q_i=qi[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
+        qke=torch.full((nz, n_t, ny, nx), 0.1, device=dev),
+        u=torch.zeros((nz, n_t, ny, nx), device=dev),
+        v=torch.zeros((nz, n_t, ny, nx), device=dev),
+        w=torch.zeros((nz + 1, n_t, ny, nx), device=dev),
+        dx=2000.0,
+        dy=2000.0,
+    )
+    stu_before = float(st.ema_stu_fl_gpu.item())
+    step_ossp_distilled_lightning(
+        lightning_scheme="explicit_bulk", explicit_state=None, distill_state=st,
+        teacher_crm=crm_t, t_idx=t_idx, s_idx=s_idx,
+        rho_host=rho, theta_m_host=thm, q_v_host=qv, q_c_host=qc, q_i_host=qi, q_p_host=qp,
+        z_c_host=z_c, dz_c_host=dz_c, area_cell=area, rain_3d=rain, snow_3d=snow, buoy_sfc=buoy,
+        dt=600.0, ny_out=ny, nx_out=nx, dx_crm=2000.0, has_pool=True, teacher_only=True,
+    )
+    assert float(st.ema_stu_fl_gpu.item()) == pytest.approx(stu_before, rel=0.0, abs=1e-24)
+
+    # student_only must move ema_stu_fl_gpu toward global mean (away from 5.0e-14)
+    tea_before = float(st.ema_tea_fl_gpu.item())
+    step_ossp_distilled_lightning(
+        lightning_scheme="explicit_bulk", explicit_state=None, distill_state=st,
+        teacher_crm=None, t_idx=t_idx, s_idx=s_idx,
+        rho_host=rho, theta_m_host=thm, q_v_host=qv, q_c_host=qc, q_i_host=qi, q_p_host=qp,
+        z_c_host=z_c, dz_c_host=dz_c, area_cell=area, rain_3d=rain, snow_3d=snow, buoy_sfc=buoy,
+        dt=600.0, ny_out=ny, nx_out=nx, dx_crm=2000.0, has_pool=True, student_only=True,
+    )
+    assert float(st.ema_tea_fl_gpu.item()) == pytest.approx(tea_before, rel=0.0, abs=1e-24)
+    assert float(st.ema_stu_fl_gpu.item()) != stu_before
 
 
 def main() -> None:
