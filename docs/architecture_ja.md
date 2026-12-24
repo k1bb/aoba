@@ -90,7 +90,7 @@ AOBA は以下の 2 つの地球システム科学上の基本問題を検証し
 
 ---
 
-## 9. 496 パラメータ一元管理・平面六角 `AOBA-ARM` / `AOBA-ORM`・252 カーネル Metal/CUDA バックエンド・標準診断
+## 9. 498 パラメータ一元管理・平面六角 `AOBA-ARM` / `AOBA-ORM`・252 カーネル Metal/CUDA バックエンド・標準診断
 
 - **平面六角ボロノイ `AOBA-ARM` モード（`src/aoba/scvt_mesh.py`, `scripts/run_sp_rm_rce.py`）**: `domain_mode = "planar_hex"` により、60°/120° 二重周期ひし形と等価な正六角形 Wigner–Seitz 領域上に `glevel` 平均セル面積へ自動整合した（`planar_dx <= 0`）AOBA 標準構成の領域モデル版を構築します。平坦直交接ベクトル基底上で標準の TRiSK フリー Helmholtz 結合 A–C ハイブリッド力学コア（`atmos_grid_mode = "ac"`）を実行し、64 層 90 km 大気柱・`24 × 24`（28 km リッド）3D CRM・3D TICA RRTMGP・6 クラス 2M 微物理・非山岳重力波抵抗・`CRMSelfDistillState.pinned_teacher_ids` によるランドマーク連続 3D CRM 実行付き OSSP を維持します。プリセットは一様規定強制の RCE 条件（`o3_mode = "rcemip"`, `CO2 = 348 ppmv`, `SST = 300 K`、エアロゾルなし）の非回転版（`config/presets/sp_rm_rce_32x32.toml`, `f = 0`）、`glevel = 6` `20°N` 回転 TC-world 版（`config/presets/sp_rm_tc_world_32x32.toml`, `119.91 km`）、および `glevel = 8` `20°N` 回転 TC-world 版（`config/presets/sp_rm_tc_world_g8_128x128.toml`, `29.98 km`, `16,384` セル）を提供し、`urban_island` は理想化 LCZ 2 / LCZ 6 都市ヒートアイランド実験を構成します。比較実験用の C-grid 接続・歪対称 TRiSK 重み（Ringler et al., 2010 Eq. 23）も保持します。
 - **2層 `modes × experiments` 構成・ScenarioMIP-CMIP7・都市キャノピー（`src/aoba/cmip7_scenarios.py`, `src/aoba/urban_canopy.py`）**: `config/modes/`（9構成: `AOBA-ESM`, `AOBA-HESM`, `AOBA-AESM`, `AOBA-HR`, `AOBA-EDU`, `AOBA-AGCRM`, `AOBA-ARM`, `AOBA-RCRM`, `AOBA-ORM`）と `config/experiments/`（ScenarioMIP-CMIP7 `vl`〜`h`, `*-ext`, `esm-*`, 古気候, `urban_island` を含む22実験）を直交に合成します。`src/aoba/urban_canopy.py` は WUDAPT LCZ 1–10 形態テーブル、Tier 1 街路キャニオン放射・熱ブレンド、Tier 2 疎 `SLUCM-BEM`（Carnot 低下 `COP(T_can)` 付き第一法則空調排熱）、Macdonald–Kanda 粗度、Kahan 保存型不浸透面水たまり水文を提供します（既定値 `enable_maml_urban = false`）。

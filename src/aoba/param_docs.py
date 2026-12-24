@@ -534,6 +534,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "陸域地形・海岸線・海洋 SST 勾配および未解像沿岸湧昇冷舌を統合した 24×24（AG6 で約 5 km）2D マイクロサーフェスと、デトレンド波数選択 2D フーリエ周期結合（教師 24×24 3D CRM 向け）および非教師 3D CRM の 1×1 スリム化を有効化（既定 true）。",
         "en": "Enable the unified 24x24 (~5 km at AG6) land-topography-coastline-ocean 2D microsurface, detrended wavenumber-aware 2D Fourier periodic projection onto 24x24 teacher CRMs, and 1x1 slimming of non-teacher student 3D CRM columns (default true).",
     },
+    "enable_aerosol_budget": {
+        "ja": "海塩・硫酸塩・BC・有機物・ダスト（と 210Pb）の放出、乾性沈着、湿性沈着を毎ステップ積算し、月平均の収支と気柱量を monthly.zarr に書く（既定 false）。false のとき emis_ss と emis_so4 は出力時刻の値のまま。enable_mam4_aerosols のときは使わない。",
+        "en": "Accumulate emission, dry and wet deposition of sea salt, sulfate, BC, OC and dust (and 210Pb) every step, and write their monthly means and the column loads to monthly.zarr (default false). When false, emis_ss and emis_so4 stay snapshots at the output times. Not used with enable_mam4_aerosols.",
+    },
+    "enable_radionuclide_tracers": {
+        "ja": "受動トレーサーの 222Rn と、その壊変で生じる 210Pb を計算する（既定 false、一括のエアロゾルが有効なとき。enable_mam4_aerosols では使わない）。Rn は Jacob et al. (1997) の放出（陸 60°S–60°N で 1 atom cm⁻² s⁻¹、海洋と 60–70° の陸で 0.005、凍結時は 1/3）、Pb は硫酸塩と同じ沈着を受け、鉛直輸送と湿性除去の評価に使う。",
+        "en": "Compute passive 222Rn and its decay product 210Pb (default false; needs the bulk aerosols, not enable_mam4_aerosols). 222Rn uses the Jacob et al. (1997) source (1 atom cm-2 s-1 on land 60S-60N, 0.005 over oceans and land at 60-70 degrees, a third over frozen ground); 210Pb is removed like sulfate. They test vertical transport and wet removal.",
+    },
     "enable_prognostic_ch4_n2o": {
         "ja": "湿地・山火事・土壌・海洋 OMZ からの CH₄ / N₂O 放出と OH・成層圏 UV 消滅を解く温室効果ガス予報を有効化。",
         "en": "Enable prognostic global CH₄ and N₂O budgets balancing natural sources against OH and stratospheric UV sinks.",

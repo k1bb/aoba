@@ -406,7 +406,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "enable_current_rel_wind", "enable_natural_aerosols", "enable_anthro_aerosols",
     "anthro_aerosol_scenario", "anthro_aerosol_path", "enable_anthro_ndep", "enable_aerosol_rad_forcing",
     "enable_snow_bc_darkening", "enable_bgc_fe_lnox_coupling", "enable_bvoc_soa",
-    "enable_aerosol_convective_transport", "enable_aerosol_rainout",
+    "enable_aerosol_convective_transport", "enable_aerosol_rainout", "enable_aerosol_budget", "enable_radionuclide_tracers",
     "enable_prognostic_ch4_n2o", "enable_silicate_weathering",
     "enable_co2_3d_transport", "co2_anthro_pgc_yr", "co2_emissions_csv_path", "enable_ocean_o2_omz",
     "enable_volcanic_aerosols", "volcanic_mode", "volcanic_csv_path",

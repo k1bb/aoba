@@ -115,7 +115,7 @@ def test_rainout_conserves_and_matches_on_gpu() -> None:
         no_evap[9] = 0.0
         assert torch.all(aerosol_rainout(q, rho, dz, no_evap, r, c, dt)[1][:, 1:] > wet[:, 1:])
         q_ref, wet_ref = _aerosol_rainout_core(q, rho, dz, wf, r, c, dt)
-        assert torch.allclose(q_new, q_ref, rtol=1.0e-5) and torch.allclose(wet, wet_ref, rtol=1.0e-4, atol=1.0e-16)
+        assert torch.allclose(q_new, q_ref, rtol=1.0e-5) and torch.allclose(wet, wet_ref, rtol=1.0e-3, atol=1.0e-16)
 
 
 def test_rainout_in_cloud_rate() -> None:

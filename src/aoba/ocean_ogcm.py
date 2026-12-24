@@ -3497,7 +3497,7 @@ def _step_ogcm_voronoi_impl(
     # cross-jet kinematic suppression before evaluating both GM bolus and Redi isopycnal diffusion.
     if enable_scale_aware_gm:
         update_dynamic_gm_eddy_suppression(
-            ogcm, rho_anom, u_star_raw, mesh, cache, dt,
+            ogcm, rho_anom, u_star, mesh, cache, dt,
             gm_fn10_gamma=gm_fn10_gamma, gm_eddy_tau_days=gm_eddy_tau_days,
         )
     else:

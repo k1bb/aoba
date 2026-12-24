@@ -3739,6 +3739,19 @@ $$
 
 ここで $R_i$ は液相（$T > 0\ {}^\circ\mathrm{C}$）・混相・氷相（$T \le -35\ {}^\circ\mathrm{C}$）の層雲における雲内捕捉率であり、硫酸塩・OC・親水化 BC で $0.85 / 0.75 / 0.10$、海塩で $0.99 / 0.75 / 0.10$、新規疎水性 BC で $0.40 / 0.40 / 0.10$（Stier et al., 2005, Table 3）である。雲下捕捉係数 $c_i$ は雨・雪に対して $10^{-3}$ および $5\times10^{-3}\ \mathrm{m^2\ kg^{-1}}$（海塩の雨中除去のみ $10^{-1}\ \mathrm{m^2\ kg^{-1}}$；Croft et al., 2009, Table 1）とする。捕捉されたエアロゾル量 $A_{i,k}$ は降水とともに落下し、再蒸発割合 $E_k/P_k^{\mathrm{in}}$ に応じて当該層へ再放出されるため、気柱質量収支は丸め誤差内で厳密に閉じる。両オプションは既定で無効であり、OSSP 閉鎖式が動作する場合のみ適用され、モーダルスキーム（`enable_mam4_aerosols`）では使用しない。
 
+`enable_radionuclide_tracers = true` を有効にすると、鉛直輸送および湿性除去を検証するための 2 種の受動トレーサ（土壌起源ガス $^{222}\mathrm{Rn}$ と、サブミクロンエアロゾルに付着して挙動する壊変生成物 $^{210}\mathrm{Pb}$；個数混合比 $n\ [\mathrm{atoms\ kg^{-1}}]$；Jacob et al., 1997）を解く：
+
+$$
+\begin{aligned}
+\frac{\partial n_{\mathrm{Rn}}}{\partial t} &= \mathcal{T}(n_{\mathrm{Rn}}) + \frac{\delta_{k,0}\,F_{\mathrm{Rn}}}{\Delta m_0} - \lambda_{\mathrm{Rn}} n_{\mathrm{Rn}}, \qquad
+\frac{\partial n_{\mathrm{Pb}}}{\partial t} = \mathcal{T}(n_{\mathrm{Pb}}) + \lambda_{\mathrm{Rn}} n_{\mathrm{Rn}} - \lambda_{\mathrm{Pb}} n_{\mathrm{Pb}} - \mathcal{D}_{\mathrm{SO_4}}(n_{\mathrm{Pb}})
+\end{aligned} \tag{10.4i}
+$$
+
+ここで $\mathcal{T}$ はエアロゾルと共通の輸送演算子（SCVT FCT、式 (10.4g) の境界層混合、および有効時は対流プルーム輸送；捕捉率は $^{222}\mathrm{Rn}$ で $R_u = 0$、$^{210}\mathrm{Pb}$ で $R_u = 0.99$）、$\mathcal{D}_{\mathrm{SO_4}}$ は硫酸塩と同一の重力沈降・乾性沈着・湿性除去であり、半減期はそれぞれ $3.8235\ \mathrm{d}$ および $22.2\ \mathrm{yr}$ である。放出フラックス $F_{\mathrm{Rn}}$ は緯度 $60^\circ$ 以内の陸域で $10^4\ \mathrm{atoms\ m^{-2}\ s^{-1}}$、$60$–$70^\circ$ の陸域および $70^\circ$ 以内の開氷海洋で $50\ \mathrm{atoms\ m^{-2}\ s^{-1}}$、それより高緯度および氷床上では $0$ とし、$0\ {}^\circ\mathrm{C}$ 未満の凍結陸域では $1/3$ 倍に減衰させる。
+
+`enable_aerosol_budget = true` 時には、エアロゾル 4 種・ダスト・$^{210}\mathrm{Pb}$ の放出・乾性沈着・湿性沈着フラックスが毎ステップ積算され、月平均値（`emis_*`, `drydep_*`, `wetdep_*`）と気柱量（`load_*`）が `monthly.zarr` へ出力される。乾性沈着には最下層の陰的沈着フラックスを用い、湿性沈着には層別の気柱減少量残差に式 (10.4h) および対流プルーム除去量を加算する。
+
 山火事起源の BC および OC は Byram 火災線強度 $I_B\ [\mathrm{kW\ m^{-1}}]$ に応じた浮力煙プルーム高度 $[0, z_{\mathrm{plume}}]$ へ一様に鉛直注入し（Freitas et al., 2007; Val Martin et al., 2012）、生物起源 SOA は最下層へ注入する：
 
 $$
