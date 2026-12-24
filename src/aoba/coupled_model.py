@@ -252,7 +252,7 @@ class AOBAConfig:
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
     re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 44.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.68           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.72           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 24                         # Embedded CRM x-grid points per SCVT cell (default 3D 24x24 = 30 km)
     crm_ny: int = 24                         # Embedded CRM y-grid points (default 24 -> isotropic 3D CRM; 1 = 2D curtain)

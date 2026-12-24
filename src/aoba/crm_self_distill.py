@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 54  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 55  # Bump whenever closure parameterization/semantics change
 _N_CRM_CLOS_MOD = 6  # Per-column closure modulation channels (eps, trig_off, l_auto, rh_c0, q_crit, k_evap)
 
 # Declarative bounded physical closure parameter registry: (name, default, lo, hi).
@@ -2641,7 +2641,7 @@ def _build_continual_adamw(
         )
     if closure_params:
         param_groups.append(
-            {"params": closure_params, "weight_decay": 0.0, "lr_scale": 0.1, "lr": _make_lr(float(lr) * 0.1)}
+            {"params": closure_params, "weight_decay": 0.0, "lr_scale": 0.2, "lr": _make_lr(float(lr) * 0.2)}
         )
     return torch.optim.AdamW(
         param_groups,
@@ -3368,7 +3368,7 @@ def train_student_online(
             + 1.0e-3 * cm_b.square().mean()
         )
         loss_i = loss_i + loss_gauge
-        loss_i = loss_i + 5.0e-3 * (state.net.closure_raw - state.net.closure_init_raw).pow(2).mean()
+        loss_i = loss_i + 1.5e-2 * (state.net.closure_raw - state.net.closure_init_raw).pow(2).sum()
 
         if len(inp) == 8:
             if amp_dtype is not None:
@@ -5201,7 +5201,7 @@ def train_rad_student_online(
         )
         # Gauge-fix the constant-shift nullspace of column radiative flux-divergence closure
         loss_i = loss_i + 0.005 * (qa_raw.mean(dim=-1).square().mean() + qb_raw.mean(dim=-1).square().mean())
-        loss_i = loss_i + 5.0e-3 * (state.net.closure_raw - state.net.closure_init_raw).pow(2).mean()
+        loss_i = loss_i + 2.0e-2 * (state.net.closure_raw - state.net.closure_init_raw).pow(2).sum()
 
         state.optimizer.zero_grad(set_to_none=False)
         loss_i.backward()

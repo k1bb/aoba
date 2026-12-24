@@ -626,7 +626,7 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 30
+    assert LIGHTNING_DISTILL_VERSION == 31
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)
@@ -634,7 +634,7 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
     clos_groups = [pg for pg in st.opt.param_groups if any(p is st.net.closure_raw for p in pg["params"])]
     assert len(clos_groups) == 1
     assert clos_groups[0]["weight_decay"] == 0.0
-    assert clos_groups[0]["lr_scale"] == pytest.approx(0.1)
+    assert clos_groups[0]["lr_scale"] == pytest.approx(0.2)
 
     # Build a synthetic batch of active mixed-phase storms + clear-sky/cirrus columns
     n_a, n_p = 32, 16
@@ -747,7 +747,7 @@ def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
     assert float(st.ema_tea_fl_gpu.item()) == pytest.approx(tea_before, rel=0.0, abs=1e-24)
     assert float(st.ema_stu_fl_gpu.item()) != stu_before
 
-    # Sparse thunderstorm on teacher cohort (2.0e-12) must NOT be clipped; extreme spike (1.0e-6) must clamp to 1.0e-9.
+    # Sparse thunderstorm on teacher cohort (2.0e-12) must NOT be clipped; extreme spike (1.0e-6) must clamp to tea_cap <= 1.0e-11.
     def _run_with_teacher_flash(val: float) -> float:
         fl = torch.full((n_t,), val, device=dev, dtype=torch.float32)
         z_t = torch.zeros((n_t,), device=dev, dtype=torch.float32)
@@ -761,6 +761,7 @@ def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
             "n_dep_lnox_sub": torch.zeros((n_t, ny, nx), device=dev, dtype=torch.float32),
         })()
         st.ema_tea_fl_gpu.fill_(1.0e-14)
+        st.ema_stu_fl_gpu.fill_(1.0e-14)
         st.grad_updates = 60
         st.steps_seen = 60
         st.slot_dwell_age.fill_(5)
@@ -774,11 +775,12 @@ def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
         )
         return float(st.ema_tea_fl_gpu.item())
 
-    alpha_exp = min(max(1.0 / float(max(60 - 8, 1)), 4.0e-4), 0.12)
+    alpha_exp = min(max(1.0 / float(max(60 - 8, 1)), 2.0e-4), 0.12)
     tea_storm = _run_with_teacher_flash(2.0e-12)
     assert tea_storm == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * 2.0e-12, rel=1e-4)
     tea_spike = _run_with_teacher_flash(1.0e-6)
-    assert tea_spike == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * 1.0e-9, rel=1e-4)
+    tea_cap_exp = min(max(25.0 * 1.0e-14, 2.5e-12), 1.0e-9)
+    assert tea_spike == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * tea_cap_exp, rel=1e-4)
 
 
 def main() -> None:

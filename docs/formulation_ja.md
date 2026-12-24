@@ -73,7 +73,7 @@ q_{i,\mathrm{rad}} &= q_i^+ + s_{\mathrm{snow}}\,q_s^+, \qquad \frac{1}{r_{e,\ma
 \end{aligned} \tag{1.4a}
 $$
 
-ここで $q_i^+ = \max(q_i, 0)$, $q_s^+ = \max(q_s, 0)$ であり、$r_{e,\mathrm{eff}}$ は $q_{i,\mathrm{rad}} > 10^{-9}\ \mathrm{kg\ kg^{-1}}$ のとき $[10, 150]\ \mu\mathrm{m}$ に制限（それ以外は $r_{e,i}$）される。$\chi_0 =$ `cloud_sw_inhomog`（既定 $0.68$）、2D カーテン ($N_y = 1$) の全 CRM 等価解像度は $\Delta x_{\mathrm{rad,full}} = \sqrt{\max(\Delta x_{\mathrm{CRM}}, 1)\max(\overline{d}_e, \Delta x_{\mathrm{CRM}})}$（3D CRM では $\Delta x_{\mathrm{CRM}}$）、MAML サブタイル ($n_{\mathrm{sub}} > 1$) 上では $\Delta x_{\mathrm{rad,sub}} = \overline{d}_e / \sqrt{n_{\mathrm{sub}}}$ である。
+ここで $q_i^+ = \max(q_i, 0)$, $q_s^+ = \max(q_s, 0)$ であり、$r_{e,\mathrm{eff}}$ は $q_{i,\mathrm{rad}} > 10^{-9}\ \mathrm{kg\ kg^{-1}}$ のとき $[10, 150]\ \mu\mathrm{m}$ に制限（それ以外は $r_{e,i}$）される。$\chi_0 =$ `cloud_sw_inhomog`（既定 $0.72$）、2D カーテン ($N_y = 1$) の全 CRM 等価解像度は $\Delta x_{\mathrm{rad,full}} = \sqrt{\max(\Delta x_{\mathrm{CRM}}, 1)\max(\overline{d}_e, \Delta x_{\mathrm{CRM}})}$（3D CRM では $\Delta x_{\mathrm{CRM}}$）、MAML サブタイル ($n_{\mathrm{sub}} > 1$) 上では $\Delta x_{\mathrm{rad,sub}} = \overline{d}_e / \sqrt{n_{\mathrm{sub}}}$ である。
 
 手順 5 では、OGWD と NGWD の合算風速傾向 $\dot{\mathbf{u}}_{\mathrm{GWD}}$ によって $\Delta t_{\mathrm{host}}$ 間に失われる非負の離散運動エネルギー散逸を親力学の前に $\theta_m$ へ変換する：
 
@@ -574,7 +574,7 @@ u_{\mathrm{O_3,above}} &= \frac{\chi_{\mathrm{O_3,top}}\,(48.0 / 28.964)\,(p_{\m
 \end{aligned} \tag{4.10a}
 $$
 
-雲の短波光学特性は Slingo (1989) の液雲および Ebert & Curry (1992) の氷雲パラメータに、放射カラム代表間隔 $\Delta x_{\mathrm{rad}}$ に応じた Cahalan et al. (1994) のスケール対応サブグリッド雲不均一性低減係数 $\chi_{\mathrm{SW}}(\Delta x_{\mathrm{rad}})$（$\chi_0 = \operatorname{clamp}(\chi_{\mathrm{base}}, 0.1, 1.0)$、既定 `cloud_sw_inhomog = 0.68`、長波雲不均一係数 $\chi_{\mathrm{LW}} = r_{\mathrm{LW/SW}}\operatorname{clamp}(\chi_{\mathrm{SW}}, 0.1, 1.0)$、既定 `cloud_lw_inhomog_ratio` $= 0.84$）を乗じて計算する（$W$ は雲水路 $\mathrm{LWP}$ または雲氷路 $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$、$r_e$ は有効半径 $[\mu\mathrm{m}]$）：
+雲の短波光学特性は Slingo (1989) の液雲および Ebert & Curry (1992) の氷雲パラメータに、放射カラム代表間隔 $\Delta x_{\mathrm{rad}}$ に応じた Cahalan et al. (1994) のスケール対応サブグリッド雲不均一性低減係数 $\chi_{\mathrm{SW}}(\Delta x_{\mathrm{rad}})$（$\chi_0 = \operatorname{clamp}(\chi_{\mathrm{base}}, 0.1, 1.0)$、既定 `cloud_sw_inhomog = 0.72`、長波雲不均一係数 $\chi_{\mathrm{LW}} = r_{\mathrm{LW/SW}}\operatorname{clamp}(\chi_{\mathrm{SW}}, 0.1, 1.0)$、既定 `cloud_lw_inhomog_ratio` $= 0.88$）を乗じて計算する（$W$ は雲水路 $\mathrm{LWP}$ または雲氷路 $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$、$r_e$ は有効半径 $[\mu\mathrm{m}]$）：
 
 $$
 \begin{aligned}
