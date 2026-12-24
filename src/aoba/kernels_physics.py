@@ -13191,6 +13191,153 @@ kernel void water_isotopes_conv_col(
     sfc_io[2u * nc + c] = sfc_io[nc + c] - 8.0f * sfc_io[c];
 }
 
+// Aerosol tracers carried by the host closure's convective plume (`WATER_FLUX_PLANES`): updraft, compensating
+// subsidence, in-plume scavenging dC = R * E * C (Stier et al., 2005, ACP 5, 1125, Eq. 6-7; E = share of the
+// updraft condensate that turns into precipitation), and release from evaporating precipitation in proportion to the
+// evaporated share (Stier et al., 2005, Eq. 11-12). PyTorch twin: aerosols._aerosol_plume_transport_core.
+kernel void aerosol_plume_col(
+    device float* q_io             [[buffer(0)]],   // [n_tr, nz, nc] tracer mixing ratios, in/out
+    device float* wet_out          [[buffer(1)]],   // [n_tr, nc] tracer reaching the ground in precipitation per step
+    device const float* rho_d      [[buffer(2)]],   // [nz, nc]
+    device const float* dz_c       [[buffer(3)]],   // [nz, nc]
+    device const float* flux       [[buffer(4)]],   // [11, nz, nc] WATER_FLUX_PLANES
+    device const float* r_scav     [[buffer(5)]],   // [n_tr, nc] in-plume scavenging ratio R
+    constant ulong4& u_dim         [[buffer(6)]],   // [n_tr, nz, nc, max_substeps]
+    uint c [[thread_position_in_grid]])
+{
+    uint n_tr = uint(u_dim.x);
+    uint nz = uint(u_dim.y);
+    uint nc = uint(u_dim.z);
+    if (c >= nc || nz == 0u || nz > 64u || n_tr == 0u || n_tr > 8u) return;
+    ulong plane = ulong(nz) * ulong(nc);
+#define PF(f_idx, k_idx) flux[ulong(f_idx) * plane + ulong(k_idx) * ulong(nc) + ulong(c)]
+#define QI(t_idx, k_idx) q_io[ulong(t_idx) * plane + ulong(k_idx) * ulong(nc) + ulong(c)]
+
+    float dmk[64];
+    float fp[64];
+    float chi[8 * 64];
+    float dlt[8 * 64];
+    float sc[8 * 64];
+
+    // Air leaving each layer per step (entrained into the updraft or sinking to the layer below): sub-steps
+    float rmax = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + c;
+        dmk[k] = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
+        float dqc = PF(3u, k);
+        fp[k] = (dqc > 1.0e-12f) ? clamp(PF(4u, k) / dqc, 0.0f, 1.0f) : 0.0f;
+        for (uint t = 0u; t < n_tr; ++t) {
+            chi[t * 64u + k] = max(QI(t, k), 0.0f);
+            sc[t * 64u + k] = 0.0f;
+        }
+    }
+    for (uint k = 0u; k < nz; ++k) {
+        float lo = 0.0f;
+        if (k + 1u < nz) lo += max(PF(1u, k), 0.0f) * (1.0f - PF(2u, k));
+        if (k > 0u) lo += max(PF(1u, k - 1u), 0.0f);
+        rmax = max(rmax, lo / dmk[k]);
+    }
+    float n_sub = clamp(ceil(rmax / 0.9f), 1.0f, float(uint(u_dim.w)));
+    float act = 1.0f / n_sub;
+    uint n_it = uint(n_sub);
+
+    for (uint j = 0u; j < n_it; ++j) {
+        for (uint t = 0u; t < n_tr; ++t) {
+            float r_t = r_scav[t * nc + c];
+            float chi_u = 0.0f;
+            for (uint k = 0u; k < nz; ++k) dlt[t * 64u + k] = 0.0f;
+            for (uint k = 0u; k + 1u < nz; ++k) {
+                float m = PF(1u, k);
+                if (m <= 0.0f) { chi_u = 0.0f; continue; }
+                float wkp = PF(2u, k);
+                float c_mix = wkp * chi_u + (1.0f - wkp) * chi[t * 64u + k];
+                float s = r_t * fp[k] * c_mix;
+                chi_u = max(c_mix - s, 0.0f);
+                float ma = m * act;
+                float down = chi[t * 64u + k + 1u];
+                dlt[t * 64u + k] -= ma * (c_mix - down);
+                dlt[t * 64u + k + 1u] += ma * (chi_u - down);
+                sc[t * 64u + k + 1u] += ma * s;
+            }
+            for (uint k = 0u; k < nz; ++k) {
+                chi[t * 64u + k] = max(chi[t * 64u + k] + dlt[t * 64u + k] / dmk[k], 0.0f);
+            }
+        }
+    }
+
+    // Scavenged tracer falls with the precipitation; evaporation releases its share
+    for (uint t = 0u; t < n_tr; ++t) {
+        float p = 0.0f;
+        float a = 0.0f;
+        for (int k = int(nz) - 1; k >= 0; --k) {
+            p += max(PF(8u, k), 0.0f);
+            a += sc[t * 64u + uint(k)];
+            float e = min(max(PF(9u, k), 0.0f) * dmk[k], p);
+            if (p > 1.0e-12f && a > 0.0f) {
+                float rel = a * (e / p);
+                chi[t * 64u + uint(k)] += rel / dmk[k];
+                a -= rel;
+            }
+            p -= e;
+        }
+        wet_out[t * nc + c] = max(a, 0.0f);
+        for (uint k = 0u; k < nz; ++k) QI(t, k) = chi[t * 64u + k];
+    }
+#undef PF
+#undef QI
+}
+
+// In-cloud (rainout) and below-cloud (washout) scavenging of aerosol tracers by the host closure's layer precipitation
+// (`WATER_FLUX_PLANES`), with release from evaporating precipitation. PyTorch twin: aerosols._aerosol_rainout_core.
+kernel void aerosol_rainout_col(
+    device float* q_io             [[buffer(0)]],   // [n_tr, nz, nc] tracer mixing ratios, in/out
+    device float* wet_out          [[buffer(1)]],   // [n_tr, nc] tracer reaching the ground in precipitation per step
+    device const float* rho_d      [[buffer(2)]],   // [nz, nc]
+    device const float* dz_c       [[buffer(3)]],   // [nz, nc]
+    device const float* flux       [[buffer(4)]],   // [11, nz, nc] WATER_FLUX_PLANES
+    device const float* r_phase    [[buffer(5)]],   // [3, n_tr, nc] scavenged share in liquid, mixed-phase, ice cloud
+    device const float* c_wash     [[buffer(6)]],   // [2, n_tr] below-cloud coefficients for rain, snow [m^2 kg^-1]
+    constant ulong4& u_dim         [[buffer(7)]],   // [n_tr, nz, nc, 0]
+    constant float4& f_par         [[buffer(8)]],   // [dt, k_min, L_cloud, T_ice]
+    constant float4& f_par2        [[buffer(9)]],   // [T_freeze, 0, 0, 0]
+    uint c [[thread_position_in_grid]])
+{
+    uint n_tr = uint(u_dim.x);
+    uint nz = uint(u_dim.y);
+    uint nc = uint(u_dim.z);
+    if (c >= nc || nz == 0u || n_tr == 0u || n_tr > 8u) return;
+    ulong plane = ulong(nz) * ulong(nc);
+    float dt = f_par.x;
+    float a[8];
+    for (uint t = 0u; t < n_tr; ++t) a[t] = 0.0f;
+    float p = 0.0f;
+    for (int ki = int(nz) - 1; ki >= 0; --ki) {
+        ulong idx = ulong(ki) * ulong(nc) + ulong(c);
+        float dm = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
+        float q_l = max(flux[7u * plane + idx], 0.0f) * rho_d[idx] / dt / f_par.z;
+        float k_r = f_par.y + q_l;
+        float f_in = (q_l / k_r) * (1.0f - exp(-k_r * dt));
+        float p_in = p + max(flux[8u * plane + idx], 0.0f);
+        float e = min(max(flux[9u * plane + idx], 0.0f) * dm, p_in);
+        float p_mean = 0.5f * (p + p_in - e);
+        float t_c = flux[10u * plane + idx];
+        bool liq = t_c > f_par2.x;
+        uint ph = liq ? 0u : ((t_c <= f_par.w) ? 2u : 1u);
+        for (uint t = 0u; t < n_tr; ++t) {
+            float chi = max(q_io[ulong(t) * plane + idx], 0.0f);
+            float r = r_phase[(ph * n_tr + t) * nc + c];
+            float cw = c_wash[(liq ? 0u : n_tr) + t];
+            float lost = chi * (1.0f - (1.0f - r * f_in) * exp(-cw * p_mean));
+            a[t] += lost * dm;
+            float rel = (p_in > 1.0e-12f) ? a[t] * (e / p_in) : 0.0f;
+            q_io[ulong(t) * plane + idx] = chi - lost + rel / dm;
+            a[t] -= rel;
+        }
+        p = p_in - e;
+    }
+    for (uint t = 0u; t < n_tr; ++t) wet_out[t * nc + c] = max(a[t], 0.0f);
+}
+
 // Conservative SCVT Voronoi ocean swell energy & period diffusion step on open-ocean cells
 kernel void ocean_wave_swell_step(
     device const int* ocn_c_idx     [[buffer(0)]],  // [n_ocn_c] ocean cell indices
@@ -17460,6 +17607,48 @@ def run_water_isotopes_conv_metal(
         threads=nc,
     )
     return q18_io, qd_io, sfc_io[0], sfc_io[1], sfc_io[2], sfc_io[3], sfc_io[4], sfc_io[5]
+
+
+def run_aerosol_plume_metal(
+    lib: Any,
+    q: torch.Tensor,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    water_flux: torch.Tensor,
+    r_scav: torch.Tensor,
+    max_substeps: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    n_tr, nz, nc = q.shape
+    q_io = q.contiguous().clone()
+    wet = torch.empty((n_tr, nc), dtype=q.dtype, device=q.device)
+    lib.aerosol_plume_col(
+        q_io, wet, rho_d.contiguous(), dz_c.contiguous(), water_flux.contiguous(), r_scav.contiguous(),
+        [n_tr, nz, nc, int(max_substeps)],
+        threads=nc,
+    )
+    return q_io, wet
+
+
+def run_aerosol_rainout_metal(
+    lib: Any,
+    q: torch.Tensor,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    water_flux: torch.Tensor,
+    r_phase: torch.Tensor,
+    c_wash: torch.Tensor,
+    par: tuple[float, float, float, float],
+    t_freeze: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    n_tr, nz, nc = q.shape
+    q_io = q.contiguous().clone()
+    wet = torch.empty((n_tr, nc), dtype=q.dtype, device=q.device)
+    lib.aerosol_rainout_col(
+        q_io, wet, rho_d.contiguous(), dz_c.contiguous(), water_flux.contiguous(), r_phase.contiguous(), c_wash.contiguous(),
+        [n_tr, nz, nc, 0], [float(x) for x in par], [float(t_freeze), 0.0, 0.0, 0.0],
+        threads=nc,
+    )
+    return q_io, wet
 
 
 _WAVE_SWELL_WS_CACHE: dict[tuple[str, int, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}

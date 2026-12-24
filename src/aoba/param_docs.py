@@ -514,6 +514,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "EEO 森林からの生物起源揮発性有機化合物 (BVOC) 放出と二次有機エアロゾル (SOA)/CCN 生成を有効化。",
         "en": "Enable terrestrial EEO forest BVOC emissions forming hygroscopic secondary organic aerosols (SOA) and CCN.",
     },
+    "enable_aerosol_convective_transport": {
+        "ja": "海塩・硫酸塩・BC・有機物エアロゾルを、閉鎖式の対流プルーム（同位体と同じ上昇流・補償下降流）で運ぶ（既定 false、OSSP の閉鎖式が動くとき）。上昇流中では、凝結水のうち降水になる割合に捕捉率 R（溶けやすい粒子 0.99、溶けにくい BC 0.40、Stier et al., 2005）を掛けた分を除去し、降水の再蒸発に応じて放出する。",
+        "en": "Carry sea salt, sulfate, BC and OC aerosols with the closure's convective plume (the updraft and compensating subsidence that water isotopes follow; default false; works where the OSSP closure runs). In the updraft the share R x E is scavenged, E being the share of the updraft condensate that rains out and R 0.99 for soluble and 0.40 for fresh BC (Stier et al., 2005); evaporating precipitation releases it in proportion.",
+    },
+    "enable_aerosol_rainout": {
+        "ja": "海塩・硫酸塩・BC・有機物エアロゾルの降水による除去を、地上降水に比例する一括の係数ではなく、雲内と雲下に分けて計算する（既定 false）。雲内は閉鎖式が各層で作る降水量と捕捉率（Stier et al., 2005）による一次の除去（Jacob et al., 2000; Liu et al., 2001）、雲下は降水の通過量と衝突係数（Croft et al., 2009）による。降水の再蒸発に応じて放出する。enable_mam4_aerosols のときは使わない。",
+        "en": "Remove sea salt, sulfate, BC and OC aerosols by separate in-cloud and below-cloud scavenging instead of one bulk coefficient times precipitation (default false). In-cloud removal is a first-order loss driven by the precipitation the closure forms in each layer (Jacob et al., 2000; Liu et al., 2001) with the scavenged shares of Stier et al. (2005); below cloud the falling precipitation collects particles with the coefficients of Croft et al. (2009). Evaporating precipitation releases them. Not used with enable_mam4_aerosols.",
+    },
     "enable_prognostic_ch4_n2o": {
         "ja": "湿地・山火事・土壌・海洋 OMZ からの CH₄ / N₂O 放出と OH・成層圏 UV 消滅を解く温室効果ガス予報を有効化。",
         "en": "Enable prognostic global CH₄ and N₂O budgets balancing natural sources against OH and stratospheric UV sinks.",
