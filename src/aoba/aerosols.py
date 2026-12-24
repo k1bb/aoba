@@ -934,6 +934,7 @@ def step_natural_aerosols_column(
     dust_budget_kgm2s: torch.Tensor | None = None,
     water_flux: torch.Tensor | None = None,
     rainout_flux: torch.Tensor | None = None,
+    use_ccn_loft: bool = True,
 ) -> None:
     """Advance natural + optional anthropogenic aerosol columns (emission, plume, PBL mixing, settling, washout) & AOD/CCN.
 
@@ -1221,6 +1222,7 @@ def step_natural_aerosols_column(
             temp_3d=temp_3d,
             pres_3d=pres_3d,
             w_eff=w_eff,
+            use_ccn_loft=use_ccn_loft,
         )
         aero.f_bc_phil = f_phil_out
         aero.dep_bc_kgm2s = dep_bc_out
@@ -1298,13 +1300,18 @@ def step_natural_aerosols_column(
             pres_3d=(pres_3d[sl_c] if pres_3d is not None else None),
             w_eff=w_eff_sl,
         )
-        z_rel_lo = z_rel[sl_c]
-        pbl_w = (z_rel_lo <= 1200.0).to(ccn_lo.dtype)
-        ccn_pbl = (ccn_lo * pbl_w).sum(dim=0, keepdim=True) / torch.clamp(pbl_w.sum(dim=0, keepdim=True), min=1.0)
-        ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 6500.0, min=0.0, max=20.0))
-        ccn_3d_eff = torch.empty_like(rho_d)
-        ccn_3d_eff[sl_c] = torch.clamp(torch.maximum(ccn_lo, ccn_loft[sl_c]) + 6.0e6, min=1.2e7, max=5.0e9)
-        ccn_3d_eff[k_ccn_top:] = torch.clamp(ccn_loft[k_ccn_top:] + 6.0e6, min=1.2e7, max=5.0e9)
+        if use_ccn_loft:
+            z_rel_lo = z_rel[sl_c]
+            pbl_w = (z_rel_lo <= 1200.0).to(ccn_lo.dtype)
+            ccn_pbl = (ccn_lo * pbl_w).sum(dim=0, keepdim=True) / torch.clamp(pbl_w.sum(dim=0, keepdim=True), min=1.0)
+            ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 6500.0, min=0.0, max=20.0))
+            ccn_3d_eff = torch.empty_like(rho_d)
+            ccn_3d_eff[sl_c] = torch.clamp(torch.maximum(ccn_lo, ccn_loft[sl_c]) + 6.0e6, min=1.2e7, max=5.0e9)
+            ccn_3d_eff[k_ccn_top:] = torch.clamp(ccn_loft[k_ccn_top:] + 6.0e6, min=1.2e7, max=5.0e9)
+        else:
+            ccn_3d_eff = torch.empty_like(rho_d)
+            ccn_3d_eff[sl_c] = torch.clamp(ccn_lo + 6.0e6, min=1.2e7, max=5.0e9)
+            ccn_3d_eff[k_ccn_top:] = 1.2e7
     else:
         ccn_3d = compute_arg00_ccn_m3(
             rho_d=rho_d,
@@ -1318,10 +1325,13 @@ def step_natural_aerosols_column(
             pres_3d=pres_3d,
             w_eff=w_eff,
         )
-        pbl_w = (z_rel <= 1200.0).to(ccn_3d.dtype)
-        ccn_pbl = (ccn_3d * pbl_w).sum(dim=0, keepdim=True) / torch.clamp(pbl_w.sum(dim=0, keepdim=True), min=1.0)
-        ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 6500.0, min=0.0, max=20.0))
-        ccn_3d_eff = torch.clamp(torch.maximum(ccn_3d, ccn_loft) + 6.0e6, min=1.2e7, max=5.0e9)
+        if use_ccn_loft:
+            pbl_w = (z_rel <= 1200.0).to(ccn_3d.dtype)
+            ccn_pbl = (ccn_3d * pbl_w).sum(dim=0, keepdim=True) / torch.clamp(pbl_w.sum(dim=0, keepdim=True), min=1.0)
+            ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 6500.0, min=0.0, max=20.0))
+            ccn_3d_eff = torch.clamp(torch.maximum(ccn_3d, ccn_loft) + 6.0e6, min=1.2e7, max=5.0e9)
+        else:
+            ccn_3d_eff = torch.clamp(ccn_3d + 6.0e6, min=1.2e7, max=5.0e9)
     aero.ccn_aero_3d_m3 = ccn_3d_eff
     aero.ccn_aero_m3 = ccn_3d_eff[0]
     aero.inp_bc_3d = torch.clamp(aero.q_bc * 5.0e8, min=0.0, max=2.0)

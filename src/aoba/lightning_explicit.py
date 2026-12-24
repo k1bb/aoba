@@ -785,6 +785,7 @@ class LightningSelfDistillState:
     act_fcg: torch.Tensor      # [cap_act] f_cg in [0, 1]
     act_valid: torch.Tensor    # [cap_act] float active-storm mask in {0, 1}
     act_ccd: torch.Tensor | None = None  # [cap_act] normalized cold-cloud depth in [0, 1] for active storms
+    act_gate: torch.Tensor | None = None # [cap_act] conv_gate factor used at inference for exact train/eval alignment
     all_ptr: int = 0
     all_size: int = 0
     act_ptr: int = 0
@@ -857,6 +858,7 @@ def init_lightning_self_distill_state(
         act_fcg=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
         act_valid=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
         act_ccd=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
+        act_gate=torch.ones((cap_act,), device=dev, dtype=torch.float32),
         act_ptr_gpu=torch.zeros((), device=dev, dtype=torch.int64),
         act_size_gpu=torch.zeros((), device=dev, dtype=torch.int64),
         ema_tea_fl_gpu=torch.zeros((), device=dev, dtype=torch.float32),
@@ -1033,6 +1035,7 @@ def _ring_push_masked_active(
     top_fcg: torch.Tensor,
     top_valid: torch.Tensor,
     top_ccd: torch.Tensor,
+    top_gate: torch.Tensor | None = None,
 ) -> None:
     """Append only valid (`top_valid > 0.5`) active storms into `act_*` without CPU-GPU sync."""
     cap = int(distill_state.act_x.shape[0])
@@ -1070,6 +1073,10 @@ def _ring_push_masked_active(
     if distill_state.act_ccd is not None:
         distill_state.act_ccd.index_copy_(
             0, dst_idx, torch.where(m_1d, top_ccd.index_select(0, perm), distill_state.act_ccd.index_select(0, dst_idx))
+        )
+    if distill_state.act_gate is not None and top_gate is not None:
+        distill_state.act_gate.index_copy_(
+            0, dst_idx, torch.where(m_1d, top_gate.index_select(0, perm), distill_state.act_gate.index_select(0, dst_idx))
         )
     n_add = v_s.sum().to(torch.int64)
     distill_state.act_ptr_gpu.copy_((distill_state.act_ptr_gpu + n_add) % cap)
@@ -1410,8 +1417,8 @@ def step_ossp_distilled_lightning(
                             gain_ready > 0.5,
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                                min=0.50,
-                                max=2.5,
+                                min=0.60,
+                                max=1.8,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1479,8 +1486,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.50,
-                            max=2.5,
+                            min=0.60,
+                            max=1.8,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -1650,10 +1657,13 @@ def step_ossp_distilled_lightning(
         top_y = torch.log1p(torch.clamp(top_fl, min=0.0) / LIGHTNING_FLASH_LOG_SCALE)
         top_fcg = torch.clamp(cg_t[top_idx] / torch.clamp(top_fl, min=1.0e-18), 0.0, 1.0)
         top_ccd = ccd_norm_t[top_idx]
+        top_gate = torch.clamp(conv_gate_t.detach()[top_idx].to(torch.float32), min=0.065, max=1.0)
 
         if distill_state.act_ccd is None:
             distill_state.act_ccd = torch.zeros_like(distill_state.act_y)
-        _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd)
+        if distill_state.act_gate is None:
+            distill_state.act_gate = torch.ones_like(distill_state.act_y)
+        _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd, top_gate)
         distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
 
         if distill_state.grad_updates >= 1:
@@ -1725,13 +1735,15 @@ def step_ossp_distilled_lightning(
                         ((torch.sigmoid(pred_a[:, 3]) - ca) ** 2) * wa
                     ).sum() / w_m_sum
                     loss = loss_hit + 0.25 * loss_ccd
-                    if len(inp) == 9:
-                        xp, yp, fp, wp, cp = inp[4], inp[5], inp[6], inp[7], inp[8]
+                    if len(inp) == 10:
+                        xp, yp, fp, wp, cp, gp = inp[4], inp[5], inp[6], inp[7], inp[8], inp[9]
                         pred_p = distill_state.net(xp)
                         w_p_sum = torch.clamp(wp.sum(), min=1.0)
                         has_p = (wp.sum() > 0.5).to(torch.float32)
+                        raw_rate_p = torch.clamp(F.softplus(pred_p[:, 1]), max=9.0)
+                        pred_y_p = torch.log1p(torch.clamp(gp, min=0.065, max=1.0) * torch.expm1(raw_rate_p))
                         loss_rate = (
-                            F.smooth_l1_loss(F.softplus(pred_p[:, 1]), yp, reduction="none") * wp
+                            F.smooth_l1_loss(pred_y_p, yp, reduction="none") * wp
                         ).sum() / w_p_sum
                         loss_fcg = (
                             F.binary_cross_entropy_with_logits(pred_p[:, 2], fp, reduction="none") * wp
@@ -1763,12 +1775,14 @@ def step_ossp_distilled_lightning(
                         ]
                         idx_p, wp_p = _sample_active_lightning_indices(distill_state, b_act, dev)
                         assert distill_state.act_ccd is not None
+                        assert distill_state.act_gate is not None
                         step_in.extend([
                             distill_state.act_x.index_select(0, idx_p),
                             distill_state.act_y.index_select(0, idx_p),
                             distill_state.act_fcg.index_select(0, idx_p),
                             wp_p,
                             distill_state.act_ccd.index_select(0, idx_p),
+                            distill_state.act_gate.index_select(0, idx_p),
                         ])
                         if use_cg_lt:
                             g_key = ("lt_ml_train", get_obj_cuda_graph_uid(distill_state.net), b_all, b_act)
@@ -2193,9 +2207,12 @@ def step_ossp_distilled_lightning(
         top_fcg = torch.clamp(cg_t[top_idx] / torch.clamp(top_fl, min=1.0e-18), 0.0, 1.0)
         top_ccd = ccd_norm_t[top_idx]
 
+    top_gate = torch.clamp(conv_gate_t.detach()[top_idx].to(torch.float32), min=0.065, max=1.0)
     if distill_state.act_ccd is None:
         distill_state.act_ccd = torch.zeros_like(distill_state.act_y)
-    _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd)
+    if distill_state.act_gate is None:
+        distill_state.act_gate = torch.ones_like(distill_state.act_y)
+    _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd, top_gate)
 
     distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
     if distill_state.ema_loss_gpu is None or distill_state.ema_loss_valid_gpu is None:
@@ -2261,13 +2278,15 @@ def step_ossp_distilled_lightning(
                     ((torch.sigmoid(pred_a[:, 3]) - ca) ** 2) * wa
                 ).sum() / w_m_sum
                 loss = loss_hit + 0.25 * loss_ccd
-                if len(inp) == 9:
-                    xp, yp, fp, wp, cp = inp[4], inp[5], inp[6], inp[7], inp[8]
+                if len(inp) == 10:
+                    xp, yp, fp, wp, cp, gp = inp[4], inp[5], inp[6], inp[7], inp[8], inp[9]
                     pred_p = distill_state.net(xp)
                     w_p_sum = torch.clamp(wp.sum(), min=1.0)
                     has_p = (wp.sum() > 0.5).to(torch.float32)
+                    raw_rate_p = torch.clamp(F.softplus(pred_p[:, 1]), max=9.0)
+                    pred_y_p = torch.log1p(torch.clamp(gp, min=0.065, max=1.0) * torch.expm1(raw_rate_p))
                     loss_rate = (
-                        F.smooth_l1_loss(F.softplus(pred_p[:, 1]), yp, reduction="none") * wp
+                        F.smooth_l1_loss(pred_y_p, yp, reduction="none") * wp
                     ).sum() / w_p_sum
                     loss_fcg = (
                         F.binary_cross_entropy_with_logits(pred_p[:, 2], fp, reduction="none") * wp
@@ -2300,12 +2319,14 @@ def step_ossp_distilled_lightning(
                     ]
                     idx_p, wp_p = _sample_active_lightning_indices(distill_state, b_act, dev)
                     assert distill_state.act_ccd is not None
+                    assert distill_state.act_gate is not None
                     step_in.extend([
                         distill_state.act_x.index_select(0, idx_p),
                         distill_state.act_y.index_select(0, idx_p),
                         distill_state.act_fcg.index_select(0, idx_p),
                         wp_p,
                         distill_state.act_ccd.index_select(0, idx_p),
+                        distill_state.act_gate.index_select(0, idx_p),
                     ])
                     if use_cg_lt:
                         g_key = ("lt_ml_train", get_obj_cuda_graph_uid(distill_state.net), b_all, b_act)
@@ -2390,8 +2411,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.50,
-                            max=2.5,
+                            min=0.60,
+                            max=1.8,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2515,8 +2536,8 @@ def step_ossp_distilled_lightning(
                     gain_ready > 0.5,
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                        min=0.50,
-                        max=2.5,
+                        min=0.60,
+                        max=1.8,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )

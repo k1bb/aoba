@@ -337,3 +337,45 @@ def test_pillar4_mynn_inversion_shield_parity_and_sc_weis() -> None:
     w_eis = max(0.0, min(1.0, (2.0 - eis_thr) / 2.55)) * max(0.0, min(1.0, (t0 - 267.15) / 3.5))
     assert w_cold > 0.5
     assert w_eis > 0.5
+
+
+def test_pentagon_divergence_damping_cap_and_stability() -> None:
+    """Verify stage-0 frozen divergence damping keeps pentagon damping < 0.20 and damps cleanly on AG4."""
+    from aoba.scvt_dynamics import (
+        compute_scalar_laplacian_cell,
+        compute_scvt_divergence,
+        compute_vector_laplacian_edge,
+        resolve_c_div_coeff,
+    )
+
+    dt_dyn = 360.0
+    inv_dt = 1.0 / dt_dyn
+    c0_cell = 0
+    for dev in [torch.device("cpu")] + _available_gpu_devices():
+        mesh = build_scvt_mesh(glevel=4, device=dev)
+        dx_min = float(mesh.dc_edge.min().item())
+        dx2 = dx_min * dx_min
+        c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor=1.0e9)
+        c4_div = 0.0028 * inv_dt
+        assert c_div * dt_dyn <= 0.015 + 1.0e-7
+
+        pents = (mesh.n_edges_on_cell == 5).nonzero(as_tuple=False).squeeze(-1)
+        cid = int(pents[c0_cell].item())
+        u = torch.zeros((1, mesh.n_edges), device=dev)
+        eoc_c = mesh.edges_on_cell[cid].tolist()
+        esgn_c = mesh.edge_sign_on_cell[cid].tolist()
+        for e, s in zip(eoc_c, esgn_c):
+            if s != 0.0:
+                u[0, e] = s
+        div0 = compute_scvt_divergence(mesh, u)
+        _, grad_div, _ = compute_vector_laplacian_edge(mesh, u, return_div=True)
+        c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
+        dc_e = mesh.dc_edge.unsqueeze(0)
+        lap2_div_nd = dx2 * compute_scalar_laplacian_cell(mesh, div0)
+        grad_lap2_div_nd = dx2 * ((lap2_div_nd[:, c1] - lap2_div_nd[:, c0]) / dc_e)
+        d_gd = compute_scvt_divergence(mesh, dx2 * grad_div)
+        d_g4 = compute_scvt_divergence(mesh, grad_lap2_div_nd)
+        lam2 = float((-d_gd[0, cid] / div0[0, cid]).item())
+        lam4 = float((d_g4[0, cid] / div0[0, cid]).item())
+        damp_pent = (c_div * dt_dyn) * lam2 + (c4_div * dt_dyn) * lam4
+        assert 0.0 < damp_pent < 0.20, (dev, lam2, lam4, damp_pent)

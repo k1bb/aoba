@@ -312,12 +312,15 @@ def compute_scalar_laplacian_cell(
 def resolve_c_div_coeff(dx2: float, inv_dt: float, nu_div_floor: float = 0.0) -> float:
     """Compute horizontal divergence damping coefficient `c_div` [s^-1] with optional physical floor.
 
-    Note: `visc_div_c` is evaluated at stage-0 velocity and held fixed across RK3 stages,
-    so stability on shortest Voronoi pentagon edges requires `c_div * dt_dyn <= 0.055`.
+    Note: `visc_div_c` is evaluated at stage-0 velocity and held fixed across RK3 stages.
+    Discrete divergence-damping eigenvalues are larger on spherical pentagons (`lam2 ≈ 4.71`,
+    `lam4 ≈ 23.60`) than hexagons (`lam2 ≈ 3.45`, `lam4 ≈ 12.69`), so keeping the stage-0 frozen
+    cap at `0.015 * inv_dt` (paired with `c4_div <= 0.0028 * inv_dt`) keeps pentagon frozen
+    damping `<= 0.137` and prevents `2*dt_dyn` acoustic/divergence flipping across all `glevel`s.
     """
     c_div = 0.002 * inv_dt
     if nu_div_floor > 0.0:
-        c_div = min(0.055 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
+        c_div = min(0.015 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
     return c_div
 
 
@@ -1446,7 +1449,7 @@ def _step_scvt_rk3_hevi_impl(
     # while scale-selective 4th-order `c4_div` filters 2-dx acoustic/gravity-wave grid noise.
     c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
-    c4_div = (0.0095 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
+    c4_div = (0.0028 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
     c4_s = 0.0010 * inv_dt
 
     # Scale-normalized O(1) biharmonic operators (dx2 * del^2) prevent float32 underflow/overflow

@@ -12695,6 +12695,7 @@ def step_aoba_model(
                     q_dust_3d=(qdt_o if _do_dust else None),
                     water_flux=(flux_iso_i if bool(cfg.enable_aerosol_convective_transport) else None),
                     rainout_flux=(flux_iso_i if bool(cfg.enable_aerosol_rainout) else None),
+                    use_ccn_loft=(not bool(cfg.enable_aerosol_convective_transport)),
                     dust_budget_kgm2s=du_budget_o,
                 )
             if _do_snow_bc:
@@ -13538,6 +13539,7 @@ def step_aoba_model(
                 enable_mam4_aerosols=bool(getattr(cfg, "enable_mam4_aerosols", False)),
                 water_flux=(flux_iso if bool(cfg.enable_aerosol_convective_transport) else None),
                 rainout_flux=(flux_iso if bool(cfg.enable_aerosol_rainout) else None),
+                use_ccn_loft=(not bool(cfg.enable_aerosol_convective_transport)),
                 dust_budget_kgm2s=dust_budget_cell,
             )
         # 8b-2. SNICAR Snow/Sea-Ice BC + Dust Albedo Darkening (Flanner et al., 2007, 2009)

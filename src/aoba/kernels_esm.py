@@ -4656,7 +4656,10 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
         float z_top = z_bot + dz_k;
         float z_rel = z_top - 0.5f * dz_k;
         float ccn_loft = ccn_pbl * exp(-clamp(z_rel / 6500.0f, 0.0f, 20.0f));
-        float ccn_base = (z_bot < 22000.0f) ? max(ccn_3d_out[idx], ccn_loft) : ccn_loft;
+        bool use_loft = ((flags & 32u) == 0u);
+        float ccn_base = use_loft
+            ? ((z_bot < 22000.0f) ? max(ccn_3d_out[idx], ccn_loft) : ccn_loft)
+            : ((z_bot < 22000.0f) ? ccn_3d_out[idx] : 0.0f);
         float ccn_eff = clamp(ccn_base + 6.0e6f, 1.2e7f, 5.0e9f);
         ccn_3d_out[idx] = ccn_eff;
         if (k == 0u) {
@@ -6095,6 +6098,7 @@ def run_aerosol_bc_aging_arg00_ccn_metal(
     pres_3d: torch.Tensor | None = None,
     w_eff: float | torch.Tensor = 0.4,
     max_ccn_m3: float = 5.0e9,
+    use_ccn_loft: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute fused BC hydrophilic aging, BC deposition, and 5/6-mode ARG00 CCN activation on Metal/CUDA."""
     nz, nc = int(rho_d.shape[0]), int(rho_d.shape[1])
@@ -6125,7 +6129,7 @@ def run_aerosol_bc_aging_arg00_ccn_metal(
         w_buf = dummy
         w_scalar = float(w_eff)
 
-    flags = (1 if has_dust else 0) | (2 if has_temp else 0) | (4 if has_pres else 0) | (w_mode << 3)
+    flags = (1 if has_dust else 0) | (2 if has_temp else 0) | (4 if has_pres else 0) | (w_mode << 3) | (0 if use_ccn_loft else 32)
     f_phil_out = torch.empty_like(rho_d)
     ccn_3d_out = torch.empty_like(rho_d)
     ccn_0_out = torch.empty((nc,), dtype=rho_d.dtype, device=dev)

@@ -828,7 +828,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
     c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
     c6_u_a = float(C6_U_AGRID) * inv_dt
-    c4_div = (0.0095 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
+    c4_div = (0.0028 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
     c4_s = 0.0010 * inv_dt
 
     m0 = state.rho_d * dz_c
@@ -1329,7 +1329,7 @@ def _step_scvt_ac_rk3_hevi_impl(
     c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
     c6_u_a = float(C6_U_AGRID) * inv_dt
-    c4_div = (0.0095 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
+    c4_div = (0.0028 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
     c4_s = 0.0010 * inv_dt
 
     u0_c = state.u_edge

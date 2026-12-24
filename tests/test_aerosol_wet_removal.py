@@ -208,3 +208,76 @@ def test_coupled_step_uses_the_closure_fluxes_without_isotopes(monkeypatch) -> N
             assert torch.isfinite(q).all() and float(q.min()) >= 0.0, name
         assert set(wet) == ({"_plume_four_species", "_rainout_four_species"} if on else set())
     assert all(float(w.sum()) > 0.0 for w in wet.values()), wet
+
+
+def test_use_ccn_loft_false_preserves_aloft_depletion_cpu_gpu_parity() -> None:
+    """`use_ccn_loft=False` leaves aloft rainout depletion intact rather than overwriting with PBL exp."""
+    devs = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devs.append(torch.device("cuda"))
+    elif torch.backends.mps.is_available():
+        devs.append(torch.device("mps"))
+
+    nz, nc, dt = 8, 4, 600.0
+    out_true: dict[str, torch.Tensor] = {}
+    out_false: dict[str, torch.Tensor] = {}
+    for dev in devs:
+        rho = torch.linspace(1.2, 0.2, nz, device=dev).unsqueeze(1).expand(nz, nc).contiguous()
+        dz = torch.full((nz, nc), 1000.0, device=dev)
+        one = torch.ones((nc,), device=dev)
+        surf = torch.full((nc,), SURF_LAND, device=dev)
+        for flag, store in ((True, out_true), (False, out_false)):
+            aero = init_natural_aerosol_state(nz, nc, device=dev)
+            # High PBL sulfate + depleted aloft sulfate (simulating active convective rainout aloft)
+            aero.q_so4[:] = 1.0e-11
+            aero.q_so4[0] = 5.0e-9
+            aero.q_oc[:] = 1.0e-11
+            aero.q_oc[0] = 5.0e-9
+            aero.q_ss[:] = 0.0
+            aero.q_bc[:] = 0.0
+            step_natural_aerosols_column(
+                aero, rho, dz, surf, 295.0 * one, 4.0 * one, 0.0 * one, 0.0 * one,
+                dt=dt, u_star_cell=0.3 * one, enable_natural_sources=False,
+                use_ccn_loft=flag,
+            )
+            store[dev.type] = aero.ccn_aero_3d_m3.detach().cpu()
+
+        # Aloft (k=5, ~5.5 km) must be far lower when `use_ccn_loft=False`
+        assert float(out_false[dev.type][5].mean().item()) < 0.25 * float(out_true[dev.type][5].mean().item()), dev
+    if "cuda" in out_false:
+        assert torch.allclose(out_false["cuda"], out_false["cpu"], rtol=1.0e-3, atol=1.0e5)
+    if "mps" in out_false:
+        assert torch.allclose(out_false["mps"], out_false["cpu"], rtol=1.0e-3, atol=1.0e5)
+
+
+def test_lightning_student_act_gate_aligns_train_and_eval() -> None:
+    """Training `log1p(act_gate * expm1(softplus(pred)))` matches teacher target across gate regimes."""
+    import torch.nn.functional as F
+    from aoba.lightning_explicit import _ring_push_masked_active, init_lightning_self_distill_state
+
+    torch.manual_seed(0)
+    ds = init_lightning_self_distill_state(device="cpu", hidden_dim=16, cap_all=32, cap_act=32, lr=1.0e-2)
+    # Two identical storm environments with different conv_gate factors (0.15 vs 0.85)
+    x = torch.zeros((2, 15), dtype=torch.float32)
+    x[0, 14] = 0.5
+    x[1, 14] = 2.0
+    y = torch.tensor([3.0, 3.0], dtype=torch.float32)
+    fcg = torch.tensor([0.3, 0.3], dtype=torch.float32)
+    valid = torch.ones((2,), dtype=torch.float32)
+    ccd = torch.tensor([0.5, 0.5], dtype=torch.float32)
+    gate = torch.tensor([0.15, 0.85], dtype=torch.float32)
+    _ring_push_masked_active(ds, x, y, fcg, valid, ccd, gate)
+
+    for _ in range(250):
+        pred = ds.net(ds.act_x[:2])
+        raw_r = torch.clamp(F.softplus(pred[:, 1]), max=9.0)
+        pred_y = torch.log1p(torch.clamp(ds.act_gate[:2], min=0.065, max=1.0) * torch.expm1(raw_r))
+        loss = F.smooth_l1_loss(pred_y, ds.act_y[:2])
+        ds.opt.zero_grad()
+        loss.backward()
+        ds.opt.step()
+
+    with torch.no_grad():
+        pred = ds.net(x)
+        eff = torch.log1p(gate * torch.expm1(torch.clamp(F.softplus(pred[:, 1]), max=9.0)))
+    assert float((eff - y).abs().max().item()) < 0.15, eff
