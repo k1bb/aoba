@@ -346,6 +346,10 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "bc_age_tau_days": (_aero, "BC_AGE_TAU_DAYS"),
         "bvoc_soa_base_kgm2s": (_aero, "BVOC_SOA_BASE_KGM2S"),
         "mam4_aging_n_crit": (_aero, "MAM4_AGING_N_CRIT"),
+        "rainout_l_min_kgm3": (_aero, "RAINOUT_L_MIN"),
+        "rainout_l_max_kgm3": (_aero, "RAINOUT_L_MAX"),
+        "rainout_k_min_s": (_aero, "RAINOUT_K_MIN_S"),
+        "rainout_fcld_min": (_aero, "RAINOUT_FCLD_MIN"),
     },
     "land_carbon": {
         "tau_leaf_yr": (_lc, "TAU_LEAF_YR"),

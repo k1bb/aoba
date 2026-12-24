@@ -2812,7 +2812,7 @@ $$
 
 ここで $b \in \{1, 2\}$ は可視・近赤外バンド、$\tau_b^* = \operatorname{softplus}(z_{b,\mathrm{raw}} - 1.0)$ は学習される光学的厚さ、$\bar{\alpha}$ はフラックス重み付き地表面アルベド、$Q_{\mathrm{rad},k}$ は気柱エネルギー閉合後の大気放射加熱率である。
 
-発雷蒸留（`step_ossp_distilled_lightning`）では、`LightningSelfDistillNet` が混相存在物理ガード（$\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}$ かつ $\mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$）に滑らかな端から端まで微分可能な対流ゲート $G_{\mathrm{conv},\theta}(x)$ および連続 Hill 型エアロゾル・ライミング係数 $f_{\mathrm{rim},\theta}(x)$（各閾値・Hill 指数・サブグリッド降水配分重みは 15 次元特徴ベクトル $x$ から直接学習）を乗じ、二値交差エントロピーおよび滑らか $L_1$ 損失で学習する 2 段階ハードル発雷率、ゼロ同期 GPU EMA イェンセン積率整合係数 $\alpha_{\mathrm{Jensen}} \in [0.50, 2.50]$（`ema_tea_fl / ema_stu_fl`）、およびセル平均保存型のサブグリッド降水重み付け（$(1 - w_p) + w_p\,P_{\mathrm{tile}}/\bar{P}$）を適用する：
+発雷蒸留（`step_ossp_distilled_lightning`）では、`LightningSelfDistillNet` が混相存在物理ガード（$\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}$ かつ $\mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$）に滑らかな端から端まで微分可能な対流ゲート $G_{\mathrm{conv},\theta}(x)$ および連続 Hill 型エアロゾル・ライミング係数 $f_{\mathrm{rim},\theta}(x)$（各閾値・Hill 指数・サブグリッド降水配分重みは初期物理境界への弱い二次事前正則化のもとで 15 次元特徴ベクトル $x$ から学習）を乗じ、二値交差エントロピーおよび滑らか $L_1$ 損失で学習する 2 段階ハードル発雷率、ゼロ同期 GPU EMA イェンセン積率整合係数 $\alpha_{\mathrm{Jensen}} \in [0.10, 4.00]$（`ema_tea_fl / ema_stu_fl`；共変量シフトを防ぐため `ema_stu_fl` は活性教師セルのホスト／学生特徴分布上で評価）、およびセル平均保存型のサブグリッド降水重み付け（$(1 - w_p) + w_p\,P_{\mathrm{tile}}/\bar{P}$）を適用する：
 
 $$
 F_{\mathrm{cell}} = G_{\mathrm{conv},\theta}(x)\,\sigma(\ell_p)\,f_{\mathrm{rim},\theta}(x)\,\Big(F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 10.5)\big)\Big)\,w_{\mathrm{warm}}\,\alpha_{\mathrm{Jensen}}, \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}} \tag{8.16b}
@@ -3749,7 +3749,7 @@ $$
 $$
 \begin{aligned}
 L_k &= \begin{cases}
-\operatorname{clamp}\!\left(\dfrac{\rho_{d,k}\,q_{\mathrm{cond},k}}{\max(f_{\mathrm{cld},k},\,0.05)},\ 0.05,\ 2.0\right)\ \mathrm{g\ m^{-3}}, & q_{\mathrm{cond},k} > 10^{-12}\ \text{かつ}\ f_{\mathrm{cld},k} > 10^{-4}, \\
+\operatorname{clamp}\!\left(\dfrac{\rho_{d,k}\,q_{\mathrm{cond},k}}{\max(f_{\mathrm{cld},k},\,0.05)},\ 0.50,\ 2.0\right)\ \mathrm{g\ m^{-3}}, & q_{\mathrm{cond},k} > 10^{-12}\ \text{かつ}\ f_{\mathrm{cld},k} > 10^{-4}, \\
 L_{\mathrm{fit}}(T_k) = 1.5\ \mathrm{g\ m^{-3}}\,\dfrac{0.1525 + 0.0058\,T_c + 5\times10^{-5}\,T_c^2}{0.1525}, & \text{それ以外},
 \end{cases} \\
 k_k &= 10^{-4}\ \mathrm{s^{-1}} + \frac{Q_k}{L_k}, \qquad f_k = \min\!\left(\frac{Q_k}{k_k L_k},\ f_{\mathrm{prec,cap},k}\right), \qquad f_{\mathrm{ice}}(T_k) = \operatorname{clamp}\!\left(\frac{273.15 - T_k}{35},\ 0,\ 1\right), \\
@@ -3973,7 +3973,7 @@ $$
 X_{v,k} = \frac{A_k - (\alpha_k-1)\,W_{c,k}}{W_{v,k} + \alpha_k W_{c,k}}, \qquad X_{c,k} = \alpha_k(1+X_{v,k}) - 1 \tag{10.16}
 $$
 
-$\tilde q$, $c^{\mathrm{u}}$, $o$ は上昇流の全水量・凝結量・落下量 [kg kg⁻¹] で、凝結物は上昇流の温度で閉鎖系平衡にあるとする。(10.14) は陽的に解き、どの層も 1 回に失う水が 90% を超えないように細分する（最大 16 回）。(10.16) では、親格子の層内凝結量 $W_c$ が残りの水蒸気 $W_v$ と平衡で生じる。各層が放出する降水 $p$ の比は、その層の凝結物と上昇流からの落下物の質量加重平均とする。降水は下の層を順に通り、親格子の蒸発量 $e$ が水蒸気 $W_v$ に加わる：
+$\tilde q$, $c^{\mathrm{u}}$, $o$ は上昇流の全水量・凝結量・落下量 [kg kg⁻¹] で、凝結物は上昇流の温度で閉鎖系平衡にあるとする。(10.14) は陽的に解き、どの層も 1 回に失う水が 90% を超えないように細分する（最大 32 回）。(10.16) では、親格子の層内凝結量 $W_c$ が残りの水蒸気 $W_v$ と平衡で生じる。各層で新たに生じた落下量 $w_{o,k} = q_{\mathrm{out},k}\Delta m_k + w_{\mathrm{pl},k}$ はその層の凝結物と上昇流からの落下物の質量加重アノマリを運び（$\min(p_{\mathrm{fall},k}/w_{o,k}, 1)$ の割合で放出）、これを上回る既存の懸濁降水 $q_p$ 由来の放出量 $\max(p_{\mathrm{fall},k} - w_{o,k}, 0)$ には低温上層での無分別昇華による人工的な同位体増幅を防ぐためその層の水蒸気比 $R_{v,k}$ を与える。降水は下の層を順に通り、親格子の蒸発量 $e$ が水蒸気 $W_v$ に加わる：
 
 $$
 \begin{aligned}

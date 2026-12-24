@@ -738,25 +738,25 @@ def step_explicit_bulk_lightning_and_lnox(
 LIGHTNING_DISTILL_N_FEAT: int = 15
 LIGHTNING_DISTILL_FEAT_VERSION: int = 2
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
-LIGHTNING_DISTILL_VERSION: int = 26
+LIGHTNING_DISTILL_VERSION: int = 27
 
 # Declarative bounded learnable gate/riming parameters for LightningSelfDistillNet.
 _LGT_GATE_PARAM_SPECS: tuple[tuple[str, float, float, float], ...] = (
     ("thr_mix_lwc", 0.010, 0.0005, 0.06),      # 0 [kg m^-2]
     ("thr_mix_iwp", 0.025, 0.001, 0.12),       # 1 [kg m^-2]
-    ("thr_cape", 0.12, 0.0, 0.60),             # 2 [-]
+    ("thr_cape", 0.12, 0.05, 0.45),            # 2 [-]
     ("thr_wstar", 0.60, 0.05, 1.80),           # 3 [m s^-1]
-    ("thr_zfrz", 1.20, 0.0, 2.50),             # 4 [km]
-    ("thr_ccd", 3.00, 0.50, 6.50),             # 5 [km]
-    ("thr_rim_prod", 0.0625, 0.002, 0.80),     # 6 [mm/d * kg m^-2]
+    ("thr_zfrz", 1.20, 0.80, 2.20),            # 4 [km]
+    ("thr_ccd", 3.00, 2.00, 6.00),             # 5 [km]
+    ("thr_rim_prod", 0.0625, 0.025, 0.50),     # 6 [mm/d * kg m^-2]
     ("w_drive_wstar", 0.50, 0.05, 2.00),       # 7 [-]
     ("ccn_half_5e7", 3.80, 0.50, 12.0),        # 8 [x 5e7 m^-3]
     ("p_ccn", 4.0, 1.0, 6.0),                  # 9 Hill exponent
-    ("z_lcl_0", 0.72, 0.10, 2.00),             # 10 [km]
+    ("z_lcl_0", 0.72, 0.35, 1.25),             # 10 [km]
     ("z_lcl_w", 0.85, 0.20, 2.50),             # 11 [km]
     ("wstar_cbl_0", 0.75, 0.10, 2.00),         # 12 [m s^-1]
     ("wstar_cbl_w", 0.85, 0.20, 2.50),         # 13 [m s^-1]
-    ("f_rim_min", 0.065, 0.01, 0.40),          # 14 [-]
+    ("f_rim_min", 0.065, 0.02, 0.12),          # 14 [-]
     ("w_prec_tile", 0.50, 0.0, 1.0),           # 15 subgrid precip weight
 )
 
@@ -781,6 +781,7 @@ class LightningSelfDistillNet(nn.Module):
         self.ln2 = nn.LayerNorm(hidden_dim)
         self.fc_out = nn.Linear(hidden_dim, 4)
         _init_bounded_closure_params(self, _LGT_GATE_PARAM_SPECS)
+        self.register_buffer("closure_init_raw", self.closure_raw.detach().clone())
         # Initialize strike probability strongly negative so untrained warmup never hallucinates storms
         nn.init.zeros_(self.fc_out.weight)
         with torch.no_grad():
@@ -1083,6 +1084,7 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
             ((torch.sigmoid(pred_a[:, 3].float()) - ca.float()) ** 2) * wa.float()
         ).sum() / w_m_sum
         loss = loss_hit + 0.25 * loss_ccd
+        loss = loss + 1.0e-3 * (distill_state.net.closure_raw - distill_state.net.closure_init_raw).pow(2).mean()
         if len(inp) >= 9:
             xp, yp, fp, wp, cp = inp[4], inp[5], inp[6], inp[7], inp[8]
             pred_p = distill_state.net(xp.float())
@@ -1523,8 +1525,8 @@ def step_ossp_distilled_lightning(
                             gain_ready > 0.5,
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                                min=0.50,
-                                max=2.50,
+                                min=0.10,
+                                max=4.00,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1590,8 +1592,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.50,
-                            max=2.50,
+                            min=0.10,
+                            max=4.00,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -1802,7 +1804,31 @@ def step_ossp_distilled_lightning(
                     w_tea = mature_tea * area_f32.index_select(0, t_idx)
                     w_tea_sum = torch.clamp(w_tea.sum(), min=1.0e-12)
                     tea_mean_cur = (fl_t * w_tea).sum() / w_tea_sum
-                    stu_tea_mean_cur = (stu_val_t.to(torch.float32) * w_tea).sum() / w_tea_sum
+                    # Evaluate student on host/student feature distribution (NOT teacher post-means x_t)
+                    # so ema_stu_fl_gpu matches the inference feature distribution without covariate shift.
+                    if has_pool:
+                        ccn_h_t = ccn_cell.index_select(0, t_idx) if ccn_cell is not None else None
+                        x_h_t, conv_gate_h_t = extract_lightning_distill_features(
+                            rho_host.index_select(1, t_idx),
+                            theta_m_host.index_select(1, t_idx),
+                            q_v_host.index_select(1, t_idx),
+                            q_c_host.index_select(1, t_idx),
+                            q_i_host.index_select(1, t_idx),
+                            q_p_host.index_select(1, t_idx),
+                            z_c_t,
+                            dz_c_t,
+                            rain_3d.index_select(0, t_idx),
+                            snow_3d.index_select(0, t_idx),
+                            buoy_sfc.index_select(0, t_idx),
+                            k_top_trop=k_top_trop,
+                            ccn_cell=ccn_h_t,
+                        )
+                        stu_val_h_t, _, _, _ = distill_state.net.predict_flash_components(
+                            x_h_t, phys_gate=conv_gate_h_t
+                        )
+                    else:
+                        stu_val_h_t = stu_val_t
+                    stu_tea_mean_cur = (stu_val_h_t.to(torch.float32) * w_tea).sum() / w_tea_sum
                     has_mat = (mature_tea.sum() > 0.5).to(torch.float32)
                     alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 4.0e-4)
                     alpha_m = min(alpha_base, 0.12) * has_mat
@@ -2426,8 +2452,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.50,
-                            max=2.50,
+                            min=0.10,
+                            max=4.00,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )

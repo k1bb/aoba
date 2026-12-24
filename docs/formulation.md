@@ -2814,7 +2814,7 @@ $$
 
 where $b \in \{1, 2\}$ indexes visible and near-infrared bands, $\tau_b^* = \operatorname{softplus}(z_{b,\mathrm{raw}} - 1.0)$ is the learned optical depth, $\bar{\alpha}$ is the flux-weighted surface albedo, and $Q_{\mathrm{rad},k}$ is the column-closed atmospheric heating rate.
 
-For lightning distillation (`step_ossp_distilled_lightning`), `LightningSelfDistillNet` applies a hard mixed-phase presence guard ($\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}$ and $\mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$) multiplied by a smooth end-to-end differentiable convective gate $G_{\mathrm{conv},\theta}(x)$ and continuous-Hill aerosol-riming factor $f_{\mathrm{rim},\theta}(x)$ (with thresholds, Hill exponent, and subgrid precipitation weight learned directly from the 15-feature column vector $x$), a two-part Hurdle flash rate trained with binary cross-entropy and smooth $L_1$ losses, zero-sync GPU EMA Jensen moment matching $\alpha_{\mathrm{Jensen}} \in [0.50, 2.50]$ (`ema_tea_fl / ema_stu_fl`), and cell-mean-preserving subgrid precipitation weighting ($(1 - w_p) + w_p\,P_{\mathrm{tile}}/\bar{P}$):
+For lightning distillation (`step_ossp_distilled_lightning`), `LightningSelfDistillNet` applies a hard mixed-phase presence guard ($\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}$ and $\mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$) multiplied by a smooth end-to-end differentiable convective gate $G_{\mathrm{conv},\theta}(x)$ and continuous-Hill aerosol-riming factor $f_{\mathrm{rim},\theta}(x)$ (with thresholds, Hill exponent, and subgrid precipitation weight learned from the 15-feature column vector $x$ under weak quadratic prior anchoring to initial physical bounds), a two-part Hurdle flash rate trained with binary cross-entropy and smooth $L_1$ losses, zero-sync GPU EMA Jensen moment matching $\alpha_{\mathrm{Jensen}} \in [0.10, 4.00]$ (`ema_tea_fl / ema_stu_fl`, with `ema_stu_fl` evaluated on the host/student feature distribution of active teacher columns to prevent covariate shift), and cell-mean-preserving subgrid precipitation weighting ($(1 - w_p) + w_p\,P_{\mathrm{tile}}/\bar{P}$):
 
 $$
 F_{\mathrm{cell}} = G_{\mathrm{conv},\theta}(x)\,\sigma(\ell_p)\,f_{\mathrm{rim},\theta}(x)\,\Big(F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 10.5)\big)\Big)\,w_{\mathrm{warm}}\,\alpha_{\mathrm{Jensen}}, \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}} \tag{8.16b}
@@ -3751,7 +3751,7 @@ When `enable_aerosol_convective_transport = true`, the four species first ride t
 $$
 \begin{aligned}
 L_k &= \begin{cases}
-\operatorname{clamp}\!\left(\dfrac{\rho_{d,k}\,q_{\mathrm{cond},k}}{\max(f_{\mathrm{cld},k},\,0.05)},\ 0.05,\ 2.0\right)\ \mathrm{g\ m^{-3}}, & q_{\mathrm{cond},k} > 10^{-12}\ \text{and}\ f_{\mathrm{cld},k} > 10^{-4}, \\
+\operatorname{clamp}\!\left(\dfrac{\rho_{d,k}\,q_{\mathrm{cond},k}}{\max(f_{\mathrm{cld},k},\,0.05)},\ 0.50,\ 2.0\right)\ \mathrm{g\ m^{-3}}, & q_{\mathrm{cond},k} > 10^{-12}\ \text{and}\ f_{\mathrm{cld},k} > 10^{-4}, \\
 L_{\mathrm{fit}}(T_k) = 1.5\ \mathrm{g\ m^{-3}}\,\dfrac{0.1525 + 0.0058\,T_c + 5\times10^{-5}\,T_c^2}{0.1525}, & \text{otherwise},
 \end{cases} \\
 k_k &= 10^{-4}\ \mathrm{s^{-1}} + \frac{Q_k}{L_k}, \qquad f_k = \min\!\left(\frac{Q_k}{k_k L_k},\ f_{\mathrm{prec,cap},k}\right), \qquad f_{\mathrm{ice}}(T_k) = \operatorname{clamp}\!\left(\frac{273.15 - T_k}{35},\ 0,\ 1\right), \\
@@ -3975,7 +3975,7 @@ $$
 X_{v,k} = \frac{A_k - (\alpha_k-1)\,W_{c,k}}{W_{v,k} + \alpha_k W_{c,k}}, \qquad X_{c,k} = \alpha_k(1+X_{v,k}) - 1 \tag{10.16}
 $$
 
-$\tilde q$, $c^{\mathrm{u}}$ and $o$ are the total water, condensate and fallout of the updraft [kg kg⁻¹]; its condensate is in closed-system equilibrium at the updraft temperature. (10.14) is explicit and is split into enough sub-steps (at most 16) that no layer loses more than 90% of its water per sub-step. In (10.16) the layer condensate $W_c$ of the host forms in equilibrium with the remaining vapor $W_v$. The precipitation $p$ released by each layer has the mass-weighted ratio of its own condensate and of the updraft fallout, and falls through the layers below, where the host evaporates $e$ of it into vapor $W_v$:
+$\tilde q$, $c^{\mathrm{u}}$ and $o$ are the total water, condensate and fallout of the updraft [kg kg⁻¹]; its condensate is in closed-system equilibrium at the updraft temperature. (10.14) is explicit and is split into enough sub-steps (at most 32) that no layer loses more than 90% of its water per sub-step. In (10.16) the layer condensate $W_c$ of the host forms in equilibrium with the remaining vapor $W_v$. The fresh fallout $w_{o,k} = q_{\mathrm{out},k}\Delta m_k + w_{\mathrm{pl},k}$ released by each layer carries the mass-weighted anomaly of its own condensate and of the updraft fallout (entering in fraction $\min(p_{\mathrm{fall},k}/w_{o,k}, 1)$), while any excess $\max(p_{\mathrm{fall},k} - w_{o,k}, 0)$ released from pre-existing suspended precipitation $q_p$ carries the layer vapor ratio $R_{v,k}$ so that unfractionated sublimation in cold upper layers cannot generate isotopes. The precipitation falls through the layers below, where the host evaporates $e$ of it into vapor $W_v$:
 
 $$
 \begin{aligned}

@@ -13251,12 +13251,14 @@ kernel void water_isotopes_conv_col(
             uint idx = k * nc + c;
             float w_s = WF(7u, k) * dmk[k];
             float w_o = w_s + w_pl_k[k];
-            float x_p = (w_o > 1.0e-12f) ? ((w_s * xc_out[k] + a_pl[k]) / w_o) : xc_out[k];
             float pf = WF(8u, k);
+            // Fresh fallout already paid its fractionation cost; excess p_fall > w_o is pre-existing q_p at vapor ratio xk[k].
+            float f_rel = (w_o > 1.0e-12f) ? clamp(pf / w_o, 0.0f, 1.0f) : 0.0f;
+            float p_old = max(pf - w_o, 0.0f);
             float cld = max(WF(6u, k) - WF(7u, k), 0.0f);  // cloud that stays in the layer
             float q_vn = max(q_n[idx] - cld, 0.0f);
             p += pf;
-            ap += pf * x_p;
+            ap += f_rel * (w_s * xc_out[k] + a_pl[k]) + p_old * xk[k];
             float x_n = xk[k];
             if (p > 1.0e-12f) {
                 float t = WF(10u, k);

@@ -1221,3 +1221,49 @@ def test_dry_top_soil_and_desiccating_lake_float32_long_stability() -> None:
         x_lake, x_riv, x_land = wi._inland_isotope_update(x_lake, x_riv, x_land, lw, iw, lk, x_0, z0, ds)
         assert torch.isfinite(x_land).all() and torch.isfinite(x_lake).all() and torch.isfinite(x_riv).all()
         assert x_land.abs().max() < 0.15 and x_lake[0].abs().max() < 0.15
+
+
+def test_suspended_precip_sublimation_cannot_pump_cold_hdo() -> None:
+    """Releasing pre-existing q_p (p_fall > w_o) in cold air must not pump HDO/18O via unfractionated sublimation."""
+    from aoba.kernels import can_use_crm_metal, dispatch_water_isotopes_conv_metal
+
+    nz, nc = 16, 2  # col 0: pure q_p (q_out=0); col 1: tiny q_out=1e-10 + huge q_p
+    devs = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devs.append(torch.device("cuda"))
+    elif torch.backends.mps.is_available():
+        devs.append(torch.device("mps"))
+
+    for dev in devs:
+        rho = torch.full((nz, nc), 0.15, device=dev, dtype=torch.float32)
+        dz = torch.full((nz, nc), 1000.0, device=dev, dtype=torch.float32)
+        qt = torch.full((nz, nc), 4.6e-7, device=dev, dtype=torch.float32)
+        t_c = torch.full((nz, nc), 192.8, device=dev, dtype=torch.float32)
+        wf = torch.zeros((len(wi.WATER_FLUX_PLANES), nz, nc), device=dev, dtype=torch.float32)
+        wf[0] = qt
+        wf[5] = t_c
+        wf[6, 8, 1] = 1.0e-10
+        wf[7, 8, 1] = 1.0e-10
+        wf[8, 8, :] = 4.0e-5  # p_fall released from pre-existing q_p
+        wf[9, 8, :] = 1.0e-7  # partial sublimation in the same cold layer
+        wf[10] = t_c
+        q_n = qt + wf[9]
+        q18 = qt * 0.988
+        qd = qt * 0.914
+        z0 = torch.zeros(nc, device=dev, dtype=torch.float32)
+        d18p, ddp, d18s, dds, sw = z0 - 5.0, z0 - 30.0, z0 - 20.0, z0 - 150.0, z0.clone()
+
+        use_gpu = dev.type in ("cuda", "mps") and can_use_crm_metal(q_n)
+        fn = dispatch_water_isotopes_conv_metal if use_gpu else wi._step_convective_isotopes_core
+        for _ in range(100):
+            q18, qd, d18p, ddp, _, d18s, dds, sw = fn(
+                q18, qd, d18p, ddp, d18s, dds, sw, q_n, rho, dz, z0, z0, wf, 720.0,
+            )
+            r18 = q18 / q_n
+            rd = qd / q_n
+            assert torch.isfinite(r18).all() and torch.isfinite(rd).all()
+            assert float(r18.max()) < 1.00 and float(r18.min()) > 0.97
+            assert float(rd.max()) < 0.93 and float(rd.min()) > 0.90
+            # Re-scale back to qt for the next step so the cold-layer ratio repeats identically
+            q18 = r18 * qt
+            qd = rd * qt

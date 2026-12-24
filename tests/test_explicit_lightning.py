@@ -625,7 +625,7 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 26
+    assert LIGHTNING_DISTILL_VERSION == 27
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)

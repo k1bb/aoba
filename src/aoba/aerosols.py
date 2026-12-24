@@ -60,7 +60,7 @@ DMS_SC_C: float = 6.0438
 DMS_SC_D: float = -0.11645
 DMS_SC_E: float = 0.00094743
 DMS_KW_COEFF: float = 6.97e-7      # Wanninkhof (2014) transfer prefactor [m s^-1 / (m/s)^2]
-DMS_TO_SO4_YIELD: float = 0.75     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
+DMS_TO_SO4_YIELD: float = 0.42     # Effective fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Fung et al., 2022) [-]
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 2.0e-5       # Fine-mode sulfate gravitational settling speed (accumulation mode) [m s^-1]
 SO4_V_DRY: float = 0.0004          # Sulfate dry deposition velocity [m s^-1]
@@ -93,7 +93,7 @@ MAX_AEROSOL_PLUME_SUBSTEPS: int = 32
 # Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; as written in Luo et al., 2019, GMD 12, 3439, Eq. 1-2, 5-6)
 RAINOUT_K_MIN_S: float = 1.0e-4      # Minimum conversion rate of cloud water to precipitation [s^-1]
 RAINOUT_L_CLOUD: float = 1.5e-3      # Fallback condensed water inside precipitating cloud at 0 C and above (Liu et al., 2001) [kg m^-3]
-RAINOUT_L_MIN: float = 5.0e-5        # Lower bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3]
+RAINOUT_L_MIN: float = 5.0e-4        # Lower bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3] (Liu et al., 2001; Luo et al., 2019)
 RAINOUT_L_MAX: float = 2.0e-3        # Upper bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3]
 RAINOUT_FCLD_MIN: float = 0.05       # Minimum cloud fraction denominator for prognostic L [ - ]
 # Its decrease with temperature follows the cloud water in aircraft data, LWC = 5e-5 T^2 + 0.0058 T + 0.1525 g m^-3 with

@@ -981,12 +981,17 @@ def _step_convective_isotopes_core(
             dqo_pl = torch.minimum(dq_out_u[k], torch.minimum(dq_cond_u[k], qm_pl))
             q_u_pl = torch.where(act_m, torch.clamp(qm_pl - dqo_pl, min=0.0), z0)
             w_pl[k + 1] = m_up[k] * dqo_pl
+        # Fresh fallout (q_out * dm + w_pl) already paid its fractionation cost in condensation/updraft.
+        # Any excess p_fall > w_o comes from untracked pre-existing suspended precipitation q_p; assign it
+        # the layer vapor ratio x_v so sublimation of q_p in cold upper layers cannot pump heavy isotopes.
         w_o = q_out * dm + w_pl
-        x_p = torch.where(w_o > 1.0e-12, (q_out * dm * x_c + a_pl) / torch.clamp(w_o, min=1.0e-12), x_c)
+        f_rel = torch.where(w_o > 1.0e-12, torch.clamp(p_fall / torch.clamp(w_o, min=1.0e-12), 0.0, 1.0), z0)
+        p_old = torch.clamp(p_fall - w_o, min=0.0)
+        ap_fall = f_rel * (q_out * dm * x_c + a_pl) + p_old * x_v
         p, ap = z0, z0
         x_new = x_v.clone()
         for k in range(nz - 1, -1, -1):
-            p, ap = p + p_fall[k], ap + p_fall[k] * x_p[k]
+            p, ap = p + p_fall[k], ap + ap_fall[k]
             e = torch.minimum(dq_evap[k] * dm[k], p)
             pr = p - e
             rate = p / float(dt)

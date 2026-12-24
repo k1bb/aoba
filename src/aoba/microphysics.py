@@ -92,7 +92,7 @@ QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water 
 QI_AGGREG_THRESH: float = 8.0e-6  # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
 RATE_ICE_AGGREG: float = 3.0e-3    # Ice aggregation rate beta [s^-1]
-VT_CLOUD_ICE: float = 1.15         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
+VT_CLOUD_ICE: float = 0.80         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
 CLOUD_DROPLET_CONC_CM3: float = 60.0 # Cloud droplet number conc. N_d [cm^-3] (Tomita 2008 / Berry 1968; <=0 -> KR03)
 
 # Precipitating phase-partition temperature thresholds (KR03 Appendix B, p. 624)
@@ -499,7 +499,7 @@ CCN_OCEAN_BASE_CM3: float = 45.0     # Clean pre-industrial marine CCN baseline 
 CCN_LAND_BASE_CM3: float = 140.0     # Clean pre-industrial continental biogenic CCN [cm^-3] (Andreae, 2009)
 CCN_DUST_SCALE_CM3: float = 120.0    # Additional CCN per 10 ug m^-3 mineral dust [cm^-3]
 INP_DUST_ENHANCE: float = 4.0        # DeMott et al. (2010) dust immersion INP enhancement factor [-]
-KK00_AUTO_COEF_LES: float = 1350.0   # Khairoutdinov & Kogan (2000, Eq. 29) 50 m LES warm-rain autoconversion
+KK00_AUTO_COEF_LES: float = 750.0    # Khairoutdinov & Kogan (2000, Eq. 29) warm-rain autoconversion prefactor
 KK00_AUTO_COEF: float = 42000.0      # Reference 4 km CRM subgrid LWC-variance-enhanced KK00 (MG08 / Boutle et al., 2014)
 KK00_DX_LES_M: float = 50.0          # Reference LES grid spacing [m]
 KK00_SCALE_EXP: float = 0.784486     # Scale-aware power-law exponent bridging 50 m LES (1350) -> 4 km CRM (42000)
@@ -521,7 +521,7 @@ RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effectiv
 RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effective radius [um]
 RE_ICE_MIN_UM: float = 24.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]
-INP_MIN_HET_M3: float = 3.0e4        # Secondary ice multiplication floor in mixed-phase clouds [m^-3] (Field et al., 2017)
+INP_MIN_HET_M3: float = 1500.0       # Background heterogeneous INP floor [m^-3] (DeMott et al., 2016; McCluskey et al., 2018)17)
 
 
 def diagnose_cloud_effective_radii(
