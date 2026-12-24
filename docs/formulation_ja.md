@@ -2576,6 +2576,18 @@ k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mat
 \end{aligned} \tag{8.9}
 $$
 
+サブグリッド地形分散が非等方な尾根軸を横切る SCVT エッジ（`compute_cross_ridge_edge_barrier`, `src/aoba/orography.py`）では、分流高度 $Z_{b,e}$ 以下の法線エッジ風 $u_e$ に対して、グレーゾーン減衰係数 $f_{\mathrm{gz,og}}(d_{c,e})$ と地形主勾配軸 $\psi_e$ に整列した方向係数 $\chi_{\perp,e}$ を乗じた陰的ブロッキング層抵抗を作用させる：
+
+$$
+\begin{aligned}
+f_{\mathrm{gz,og}}(d_{c,e}) &= \frac{(d_{c,e}/L_{0,\mathrm{og}})^2}{1 + (d_{c,e}/L_{0,\mathrm{og}})^2}, \qquad \chi_{\perp,e} = (1 - \gamma_e) + \gamma_e\cos^2(\theta_{n,e} - \psi_e), \\
+r_{\mathrm{bar},k,e} &= f_{\mathrm{gz,og}}(d_{c,e})\,C_{d,\mathrm{bar}}\,\frac{\sigma_e}{2\mu_e}\,\chi_{\perp,e}\,\sqrt{\frac{\max(Z_{b,e} - z_{\mathrm{rel},k,e},\,0)}{z_{\mathrm{rel},k,e} + \mu_e}}\,|u_{k,e}|, \\
+\left(\frac{\partial u}{\partial t}\right)_{\mathrm{bar},k,e} &= -\frac{r_{\mathrm{bar},k,e}}{1 + \Delta t\,r_{\mathrm{bar},k,e}}\,u_{k,e}
+\end{aligned} \tag{8.9a}
+$$
+
+ここで $\gamma_e$ はエッジ平均サブグリッド地形非等方度、$\theta_{n,e}$ はエッジ $e$ の単位法線方位角、$\sigma_e$ と $\mu_e$ はエッジ平均の標高標準偏差と半山高、$C_{d,\mathrm{bar}}$ はブロッキング層抵抗係数である。
+
 ### 8.5 地図不要の非地形性重力波抵抗 (`src/aoba/gravity_wave.py`)
 
 `enable_nonoro_gwd = true` 時、グレーゾーン減衰係数 $f_{\mathrm{gz,ng}}(\Delta x) = (\Delta x / L_{0,\mathrm{ng}})^2 / [1 + (\Delta x / L_{0,\mathrm{ng}})^2]$（$L_{0,\mathrm{ng}} = 50\ \mathrm{km}$）を適用し、緯度依存テーブルを一切用いず 2 種の物理波源（Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010）から $N_{\mathrm{bins}} = 17$ 位相速度ビン（$c_m \in [-60, +60]\ \mathrm{m\ s^{-1}}$、刻み $\Delta c = 7.5\ \mathrm{m\ s^{-1}}$、代表水平波数 $k_h = 1.8\times 10^{-5}\ \mathrm{m^{-1}}$）の重力波スペクトルを発射する：
@@ -2728,6 +2740,22 @@ f_{\mathrm{cld,inv},k} &= 0.78\,\operatorname{clamp}(2\,\mathrm{inv\_fac}_k,\ 0,
 \end{aligned} \tag{8.14b}
 $$
 
+伸長鉛直格子上で海洋層積雲のシャープな雲頂逆転層を維持するため（`step_mynn_level25`, `src/aoba/turbulence.py`, `src/aoba/kernels_extra.py`）、高度 $2600\ \mathrm{m}$ AGL 以下で雲水が温暖・乾燥した逆転界面の直下に存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる。また、亜熱帯層積雲レジーム重み $w_{\mathrm{eis,col}}$（`src/aoba/crm_self_distill.py`, `src/aoba/kernels_physics.py`）は低温沿岸湧昇域・東岸境界海域における逆転強度閾値を連続的に調整する：
+
+$$
+\begin{aligned}
+f_{\mathrm{inv},k+1/2} &= \begin{cases}
+\operatorname{clamp}\!\left(\exp\!\Big(-0.55\,\frac{\Delta z_{k+1/2}}{350}\,\max\!\big(\Delta\theta_{l,k+1/2} - 1.2,\,0\big)\Big),\,0.20,\,1.0\right), & z_{w,k+1/2} \le 2600\ \mathrm{m},\ q_{c,k} > 10^{-5},\ \Delta\theta_l > 1.2\ \mathrm{K},\ \Delta q_n < -3\times 10^{-4}, \\
+1, & \text{その他},
+\end{cases} \\
+K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}, \\
+w_{\mathrm{cold,MBL}} &= \operatorname{clamp}\!\left(\frac{T_0 - 267.15}{3.5},\,0,\,1\right)\operatorname{clamp}\!\left(\frac{291.15 - T_{0}}{7.0},\,0,\,1\right), \qquad \mathrm{EIS}_{\mathrm{thr}} = 1.08 - 0.98\,w_{\mathrm{cold,MBL}}, \\
+w_{\mathrm{eis,col}} &= \operatorname{clamp}\!\left(\frac{\mathrm{EIS} - \mathrm{EIS}_{\mathrm{thr}}}{2.55},\,0,\,1\right)\operatorname{clamp}\!\left(\frac{T_0 - 267.15}{3.5},\,0,\,1\right)
+\end{aligned} \tag{8.14c}
+$$
+
+ここで $\Delta z_{k+1/2}$ は界面 $k+1/2$ を挟む層中心間隔、$\Delta\theta_{l,k+1/2}$ および $\Delta q_{n,k+1/2}$ は界面を挟む液水温位と全水量の鉛直差、$T_0$ は最下層気温である。
+
 顕熱エンタルピーは真気温空間 $T = \Pi\theta_m / (1 + (R_v/R_d) q_v)$ で閉じ、係数 $4.5\times 10^{-6}(1 - f_{\mathrm{cld,evap},k})$ による上層から下層への雲底降水蒸発・降雪昇華 $\Delta q_{\mathrm{evap},k}$（$f_{\mathrm{cld,evap}} = f_{\mathrm{cld,pred}}\,\operatorname{clamp}[(q_v/q_{\mathrm{sat}} - 0.85)/0.15, 0, 1]$ により高湿度雲層内のみ蒸発遮蔽; Sundqvist, 1988; Klemp & Wilhelmson, 1978）、各層での正味凝結・蒸発・凍結・昇華潜熱 $\Delta T_{\mathrm{lat},k}$、$\Delta H_{\mathrm{net}} < 0$ かつ融解層気柱質量が十分な場合（$\sum_k c_{pd}\Delta m_k w_{\mathrm{melt},k} > 100\,c_{pd}$）における $0\,^\circ\mathrm{C}$ 融解帯重み $w_{\mathrm{melt},k} = s_{\mathrm{conv},k}\max(0, 1 - |T_{\mathrm{eq},k} - 277.0| / 8.0)$ への正味融解エンタルピー $\Delta H_{\mathrm{net}} = L_{f0}(P_{\mathrm{snow}}\Delta t - \sum_k \Delta m_k q_{\mathrm{ice,out},k})$ の配置（それ以外は $w_{h,k}$ へ射影）、および 2 パス赤黒法によるエンタルピー厳密保存型の乾燥対流調節で静的超断熱不安定対（$\theta_{d,k} > \theta_{d,k+1}$）を除去したうえで $\theta_m^{n+1}$ を再構成する：
 
 $$
@@ -2795,6 +2823,42 @@ r_{\mathrm{land,anom}}(P) &= \operatorname{corr}_{\mathbb{I}_{\mathrm{land}}=1}\
 $$
 
 ここで $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mathrm{SW}_\downarrow, \mathrm{PAR}, \mathrm{LW}_\downarrow\}$ であり、上線はホストセル内のタイル平均を表す。
+
+### 8.9 統一 $24\times 24$ 陸面・地形・海岸線・海洋マイクロサーフェスとフーリエ周期結合 (`src/aoba/microsurface_24.py`, `src/aoba/ocean_coupler.py`)
+
+`enable_microsurface_24 = true` 時、各ホスト SCVT セルは Earth2014 サブグリッド標高・局所斜面勾配・海岸線・沖向き法線を保持する静的な $24\times 24$ 接平面マイクロサーフェスを持ち、生徒 CRM 配列の水平次元を $1\times 1$ に圧縮する（陸面と放射では MAML タイルを保持）。幅 $W_i = \sqrt{A_i}$ のホスト $24\times 24$ パッチを領域幅 $L_{\mathrm{CRM}}$ の二重周期 $24\times 24$ 教師 CRM へ急峻な海岸斜面でのギブス振動なしに射影するため、各物理量 $X$ を厳密セル平均 $\bar{X}$、$C^\infty$ 周期基本余弦モードへ滑らかに写像される非周期一次傾斜 $(g_x\xi + g_y\eta)$、およびスケール比パラメータ $\alpha_i = \operatorname{clamp}(L_{\mathrm{CRM}}/W_i, 0.05, 1.0)$ により 2 次元実フーリエ空間で等方フィルタリングされる周期残差 $X_{\mathrm{per}}$ に分解する：
+
+$$
+\begin{aligned}
+\hat{X}_{\mathrm{per}}(\mathbf{k}) &= \mathcal{F}_{2\mathrm{D}}\big(X - \bar{X} - g_x\xi - g_y\eta\big), \qquad H(|\mathbf{k}|; \alpha_i) = \alpha_i + (1 - \alpha_i)\,\frac{1}{2}\left[1 + \cos\!\left(\pi\operatorname{clamp}\!\left(\frac{|\mathbf{k}| - 6}{6},\,0,\,1\right)\right)\right], \\
+\widetilde{X}_{\mathrm{CRM}} &= \bar{X} - \frac{\alpha_i}{2\sqrt{2}}\big(g_x\cos(2\pi u) + g_y\cos(2\pi v)\big) + \mathcal{F}_{2\mathrm{D}}^{-1}\!\Big(H(|\mathbf{k}|; \alpha_i)\,\hat{X}_{\mathrm{per}}(\mathbf{k})\Big)
+\end{aligned} \tag{8.19}
+$$
+
+ここで $(\xi, \eta) \in (-0.5, 0.5)^2$ は中心化接平面座標、$(u, v) = (\xi + 0.5, \eta + 0.5)$ であり、一次傾斜除去は周期境界ジャンプが最大内部差分を $1.5$ 倍以上超える場合のみ滑らかに有効化され、$\alpha_i \to 1$ では厳密な恒等写像へ収束する。
+
+海洋サブピクセル上のサブグリッド海面水温偏差 $\Delta T_{24}$ は、ホスト SST 勾配、未解像ロスビー変形半径の沿岸エクマン湧昇冷水フィラメント（海洋風応力 $\boldsymbol{\tau}_{\mathrm{ocn}} = -\boldsymbol{\tau}_{\mathrm{sfc}}$ および未解像渦率 $1 - R_{\mathrm{Hallberg}}$）、および $\sqrt{E_{\mathrm{eddy}}}$ に比例する零平均中規模渦 SST 分散を合成し、沿岸下部対流圏安定度ブースト $\Delta\mathrm{EIS}$ と同一親大気セル $p$ 内の高解像度海洋子セル $j\in\mathcal{V}_p$ 間の零和熱フラックス差分配分を伴う：
+
+$$
+\begin{aligned}
+\mathbf{M}_{\mathrm{Ek}} &= \frac{\boldsymbol{\tau}_{\mathrm{ocn}} \times \hat{\mathbf{z}}}{\rho_0 f}, \qquad \Delta T_{\mathrm{up}} = -1.65\,(1 - R_{\mathrm{GM}})\,\max(\mathbf{M}_{\mathrm{Ek}}\cdot\hat{\mathbf{n}}_{\mathrm{off}},\,0)\,\exp\!\left(-\frac{d_{\mathrm{coast}}}{28\ \mathrm{km}}\right), \\
+\Delta T_{24}' &= \Delta T_{\mathrm{grad}} + \Delta T_{\mathrm{up}} + \min\!\left(2.2\sqrt{E_{\mathrm{eddy}}}\,(1 - R_{\mathrm{GM}}),\,1.5\right)\eta_{\mathrm{eddy}}, \qquad \Delta T_{24} = \Delta T_{24}' - \overline{\Delta T_{24}'}^{\,\mathrm{wet}}, \\
+\Delta\mathrm{EIS} &= \operatorname{clamp}\!\big(0.55\max(-\Delta T_{\mathrm{up}}),\,0,\,2.2\big), \qquad \Delta Q_j = \lambda_{QT}(T_j - \bar{T}_p) - \overline{\lambda_{QT}(T - \bar{T}_p)}^{\,\mathcal{V}_p}
+\end{aligned} \tag{8.20}
+$$
+
+ここで $\hat{\mathbf{n}}_{\mathrm{off}}$ は沖向き単位法線、$d_{\mathrm{coast}}$ は海岸からの距離、$\eta_{\mathrm{eddy}}$ は決定論的零平均単位分散パターン、$\lambda_{QT} = -35\ \mathrm{W\ m^{-2}\ K^{-1}}$ である。
+
+陸上サブピクセルでは、周期射影された標高偏差 $h_{\mathrm{per}}$ に沿う風上上昇が地上高度とともに指数減衰（$H_{\mathrm{oro}} = 1500\ \mathrm{m}$）する水平平均零の鉛直流強制 $w_{\mathrm{oro}}$ を生成し、地形勾配 $(\partial_x h, \partial_y h)$ がセル平均水平ビームフラックスを保存しつつ直達短波放射を変調する：
+
+$$
+\begin{aligned}
+w_{\mathrm{sfc}} &= \mathbf{u}_{\mathrm{low}}\cdot\nabla_h h_{\mathrm{per}} - \overline{\mathbf{u}_{\mathrm{low}}\cdot\nabla_h h_{\mathrm{per}}}, \qquad w_{\mathrm{oro}}(z_{\mathrm{rel}}) = w_{\mathrm{sfc}}\exp\!\left(-\frac{\max(z_{\mathrm{rel}},\,0)}{H_{\mathrm{oro}}}\right), \\
+f_{\mathrm{SW},24} &= \frac{\max(\mu_0 - s_E\partial_x h - s_N\partial_y h,\,0)}{\overline{\max(\mu_0 - s_E\partial_x h - s_N\partial_y h,\,0)}}
+\end{aligned} \tag{8.21}
+$$
+
+ここで $\mathbf{u}_{\mathrm{low}}$ は最下層ホスト風、$\mu_0$ は太陽天頂角余弦、$(s_E, s_N)$ は局所太陽単位ベクトルの東西・南北成分である。
 
 ---
 
@@ -3157,6 +3221,18 @@ u_{\mathrm{GM},k,e} &= -\frac{\Psi_{\mathrm{tot},k+1/2,e} - \Psi_{\mathrm{tot},k
 $$
 
 ここで $\xi = 2 z_{w,k+1}/\max(h_{\mathrm{BL},e}, 10) - 1$、$\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$ であり、$(I + \Delta t\,\mathcal{L}_v)\Delta q = -\Delta t\,\mathcal{L}_v q'$ は厳密テレスコーピング流束再構成による float32 安全な増分形式陰的鉛直拡散ソルバである。
+
+偏西風強化に対する南大洋中規模渦エネルギーの遅延応答とジェット横断渦混合抑制を表現するため（`update_dynamic_gm_eddy_suppression`, `src/aoba/ocean_ogcm.py`; Ferrari & Nikurashin, 2010）、各海洋セルは平衡渦エネルギー $E_{\mathrm{eq}}$ へ向けて時定数 $\tau_{\mathrm{eddy}}$（`gm_eddy_tau_days`、既定値 $540\ \mathrm{d}$）の厳密指数緩和で積分される予報渦エネルギー $E_{\mathrm{eddy}}$ を保持し、`gm_fn10_gamma` で制御される係数 $f_{\mathrm{FN10},e}$ により GM・Redi 双方のエッジ拡散係数を変調する：
+
+$$
+\begin{aligned}
+E_{\mathrm{eddy}}^{n+1} &= E_{\mathrm{eddy}}^n + \big(1 - e^{-\Delta t / \tau_{\mathrm{eddy}}}\big)\big(E_{\mathrm{eq}} - E_{\mathrm{eddy}}^n\big), \\
+f_{\mathrm{FN10},e} &= \operatorname{clamp}\!\left(\frac{\sqrt{E_{\mathrm{eddy},e} / \max(E_{\mathrm{eq},e},\,10^{-4})}}{1 + \gamma_{\mathrm{FN10}}\,R_{\mathrm{GM},e}\left(\frac{\max(|\bar{u}_e| - c_{w,e},\,0)}{u_{\mathrm{rms},e}}\right)^2},\,0.18,\,1.40\right), \\
+R_{\mathrm{GM},e}^{\mathrm{eff}} &= R_{\mathrm{GM},e}\,f_{\mathrm{FN10},e}, \qquad K_{\mathrm{Redi},e}^{\mathrm{eff}} = K_{\mathrm{Redi},e}\,f_{\mathrm{FN10},e}
+\end{aligned} \tag{9.7a}
+$$
+
+ここで $c_{w,e}$ は傾圧ロスビー波位相速度、$\bar{u}_e$ はエッジ $e$ における上層 $1000\ \mathrm{m}$ 層厚重み平均流速、$u_{\mathrm{rms},e} = \sqrt{\max(E_{\mathrm{eddy},e},\,10^{-3})}$、$\gamma_{\mathrm{FN10}}$ は Ferrari–Nikurashin ジェット横断抑制パラメータである。
 
 等密度面拡散はトレーサ偏差 $q' = q - q_{\mathrm{ref}}$ に対して完全 3 次元回転 Redi (1982) テンソルを適用し、水平エッジ流束 $F_{\mathrm{Redi},h}$（鉛直交差微分項を含む）、ボロノイ重み $w_{\mathrm{vor},e} = \frac{1}{2} d_{c,e} d_{v,e}$ 上の CFL 制限付き陽的鉛直交差流束 $F_{\mathrm{Redi},v}^{\mathrm{cross}}$、および有効鉛直拡散係数 $K_{v,\mathrm{eff}} = K_{v,\mathrm{tot}} + K_{v,\mathrm{Redi}}$ へ統合される陰的対角成分 $K_{v,\mathrm{Redi}}$ に分解する：
 
@@ -3651,6 +3727,17 @@ f_{\mathrm{BC,phil},k}^{n+1} &= f_{\mathrm{BC,dil},k} + (1 - f_{\mathrm{BC,dil},
 \alpha_{\mathrm{wet,BC,eff}} &= \alpha_{\mathrm{wet,BC}}\big(0.35 + 1.30\,\operatorname{clamp}(\bar{f}_{\mathrm{BC,phil}}, 0, 1)\big), \qquad \bar{f}_{\mathrm{BC,phil}} = \frac{\sum_k \Delta m_k q_{\mathrm{BC},k} f_{\mathrm{BC,phil},k}}{\sum_k \Delta m_k q_{\mathrm{BC},k}}
 \end{aligned} \tag{10.4a}
 $$
+
+`enable_aerosol_convective_transport = true` を有効にすると、これら 4 種は水同位体と同一の OSSP 閉鎖式対流プルーム（上昇流および補償下降流、`WATER_FLUX_PLANES`；交換率が $90\%$ を超える層は自動サブステップ分割）によって輸送される。上昇流内部では凝結水のうち降水化する割合 $\Delta q_{\mathrm{out},u}/\Delta q_{\mathrm{cond},u}$ に捕捉率 $R_u$（海塩・硫酸塩・OC・エイジング済 BC で $R_u = 0.99$、新規 BC で $R_u = 0.40$；Stier et al., 2005）を乗じた分が降水へ移行する。さらに `enable_aerosol_rainout = true` では、一括洗浄係数 $\alpha_{\mathrm{wet}}$ に代えて層別の雲内除去（レインアウト）および雲下除去（ウォッシュアウト）を解く。プルーム外の各層 $k$ における降水生成率 $Q_k\ [\mathrm{kg\ m^{-3}\ s^{-1}}]$、降水雲内凝結水密度 $L = 1\ \mathrm{g\ m^{-3}}$、および層平均降水フラックス $P_k\ [\mathrm{kg\ m^{-2}\ s^{-1}}]$（Giorgi & Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; Luo et al., 2019）を用いて、除去後の混合比は次式で与えられる：
+
+$$
+\begin{aligned}
+k_k &= 10^{-4}\ \mathrm{s^{-1}} + \frac{Q_k}{L}, \qquad f_k = \frac{Q_k}{k_k L}, \\
+q_{i,k}^{n+1} &= q_{i,k}\Big[1 - R_i(T_k)\,f_k\big(1 - e^{-k_k\Delta t}\big)\Big]\,e^{-c_i(T_k)\,P_k\Delta t} + \frac{A_{i,k}}{\Delta m_k}\,\frac{E_k}{P_k^{\mathrm{in}}}
+\end{aligned} \tag{10.4h}
+$$
+
+ここで $R_i$ は液相（$T > 0\ {}^\circ\mathrm{C}$）・混相・氷相（$T \le -35\ {}^\circ\mathrm{C}$）の層雲における雲内捕捉率であり、硫酸塩・OC・親水化 BC で $0.85 / 0.75 / 0.10$、海塩で $0.99 / 0.75 / 0.10$、新規疎水性 BC で $0.40 / 0.40 / 0.10$（Stier et al., 2005, Table 3）である。雲下捕捉係数 $c_i$ は雨・雪に対して $10^{-3}$ および $5\times10^{-3}\ \mathrm{m^2\ kg^{-1}}$（海塩の雨中除去のみ $10^{-1}\ \mathrm{m^2\ kg^{-1}}$；Croft et al., 2009, Table 1）とする。捕捉されたエアロゾル量 $A_{i,k}$ は降水とともに落下し、再蒸発割合 $E_k/P_k^{\mathrm{in}}$ に応じて当該層へ再放出されるため、気柱質量収支は丸め誤差内で厳密に閉じる。両オプションは既定で無効であり、OSSP 閉鎖式が動作する場合のみ適用され、モーダルスキーム（`enable_mam4_aerosols`）では使用しない。
 
 山火事起源の BC および OC は Byram 火災線強度 $I_B\ [\mathrm{kW\ m^{-1}}]$ に応じた浮力煙プルーム高度 $[0, z_{\mathrm{plume}}]$ へ一様に鉛直注入し（Freitas et al., 2007; Val Martin et al., 2012）、生物起源 SOA は最下層へ注入する：
 

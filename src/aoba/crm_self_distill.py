@@ -1064,10 +1064,10 @@ def apply_exact_conservation_closure(
         min=0.0, max=4000.0,
     )
     eis_col = torch.where(den_700 > 1.0e-5, lts_col - gamma_m_850 * torch.clamp(z_700_tr - z_lcl_tr, min=0.0), torch.zeros_like(lts_col))
-    w_cold_mbl = torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0) * torch.clamp((284.15 - t_0_tr) / 6.0, min=0.0, max=1.0)
-    w_warm_col = torch.clamp((t_0_tr - 284.15) / 6.0, min=0.0, max=1.0)
-    eis_thr_col = 1.15 - 1.15 * w_cold_mbl
-    w_eis_col = torch.clamp((eis_col - eis_thr_col) / 3.2, min=0.0, max=1.0) * torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0)
+    w_cold_mbl = torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0) * torch.clamp((291.15 - t_0_tr) / 7.0, min=0.0, max=1.0)
+    w_warm_col = torch.clamp((t_0_tr - 291.15) / 7.0, min=0.0, max=1.0)
+    eis_thr_col = 1.08 - 0.98 * w_cold_mbl
+    w_eis_col = torch.clamp((eis_col - eis_thr_col) / 2.55, min=0.0, max=1.0) * torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0)
     dz01_tr = torch.clamp(0.5 * (dz_c[1] + dz_c[0]), min=20.0) if nz_tr >= 2 else torch.full_like(thl_tr[0], 100.0)
     dth01_dz = ((thl_tr[1] - thl_tr[0]) / dz01_tr) if nz_tr >= 2 else torch.zeros_like(thl_tr[0])
     dz13_tr = torch.clamp(0.5 * dz_c[1] + dz_c[2] + 0.5 * dz_c[3], min=40.0) if nz_tr >= 4 else dz01_tr
@@ -5244,7 +5244,9 @@ def sync_sparse_crm_pool(
         nz = int(tile_crm.rho_d.shape[0])
 
         def _exp4(field: torch.Tensor) -> torch.Tensor:
-            return block_expand_2d(field[:, new_cells], ny_t, nx_t, ny_f, nx_f)
+            return block_expand_2d(
+                field[:, new_cells], int(field.shape[-2]), int(field.shape[-1]), ny_f, nx_f
+            )
 
         rho_exp = _exp4(tile_crm.rho_d)
         drho = (atmos_rho[:, new_cells] - mean_2d(rho_exp)).unsqueeze(-1).unsqueeze(-1)

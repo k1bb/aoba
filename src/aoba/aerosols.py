@@ -633,7 +633,7 @@ def aerosol_plume_transport(
     q: torch.Tensor, rho_d: torch.Tensor, dz_c: torch.Tensor, water_flux: torch.Tensor, r_scav: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`_aerosol_plume_transport_core` on the fused GPU kernel when available."""
-    if q.device.type == "cuda" and q.dtype == torch.float32:
+    if get_active_gpu_backend(q.device) in ("mps", "cuda") and q.dtype == torch.float32:
         return dispatch_aerosol_plume_metal(q, rho_d, dz_c, water_flux.to(q.dtype), r_scav, MAX_AEROSOL_PLUME_SUBSTEPS)
     return _aerosol_plume_transport_core(q, rho_d, dz_c, water_flux.to(q.dtype), r_scav)
 
@@ -660,7 +660,7 @@ def _aerosol_rainout_core(
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     q_l = torch.clamp(q_out, min=0.0) * rho_d / float(dt) / RAINOUT_L_CLOUD  # Q / L [s^-1]
     k_r = RAINOUT_K_MIN_S + q_l
-    f_in = (q_l / k_r) * (1.0 - torch.exp(-k_r * float(dt)))
+    f_in = (q_l / k_r) * (-torch.expm1(-k_r * float(dt)))
     liquid, ice = t_cond > C.T_FREEZE, t_cond <= RAINOUT_T_ICE_K
     chi = torch.clamp(q, min=0.0).clone()
     p = torch.zeros_like(dm[0])
@@ -671,7 +671,9 @@ def _aerosol_rainout_core(
         p_mean = 0.5 * (p + p_in - e)
         r = torch.where(liquid[k], r_phase[0], torch.where(ice[k], r_phase[2], r_phase[1]))
         c = torch.where(liquid[k], c_wash[0].unsqueeze(1), c_wash[1].unsqueeze(1))
-        lost = chi[:, k] * (1.0 - (1.0 - r * f_in[k]) * torch.exp(-c * p_mean))
+        ew = torch.exp(-c * p_mean)
+        om_ew = -torch.expm1(-c * p_mean)
+        lost = chi[:, k] * (r * f_in[k] * ew + om_ew)
         a = a + lost * dm[k]
         rel = torch.where(p_in > 1.0e-12, a * e / torch.clamp(p_in, min=1.0e-12), torch.zeros_like(a))
         chi[:, k] = chi[:, k] - lost + rel / dm[k]
@@ -685,7 +687,7 @@ def aerosol_rainout(
     c_wash: torch.Tensor, dt: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`_aerosol_rainout_core` on the fused GPU kernel when available."""
-    if q.device.type == "cuda" and q.dtype == torch.float32:
+    if get_active_gpu_backend(q.device) in ("mps", "cuda") and q.dtype == torch.float32:
         return dispatch_aerosol_rainout_metal(
             q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash,
             (float(dt), RAINOUT_K_MIN_S, RAINOUT_L_CLOUD, RAINOUT_T_ICE_K), float(C.T_FREEZE),
@@ -977,6 +979,19 @@ def step_natural_aerosols_column(
         _rainout_four_species(aero, rho_d, dz_c, rainout_flux, bc_phil_mean, float(dt))
     if water_flux is not None:
         _plume_four_species(aero, rho_d, dz_c, water_flux, bc_phil_mean)
+    if rainout_flux is not None or water_flux is not None:
+        mass_c_post = rho_d * dz_c
+        if rh_3d is not None:
+            f_ss_p, f_so4_p, _, f_oc_p = compute_hygroscopic_growth(rh_3d)
+            aero.aod_ss = MEE_SS_550 * (mass_c_post * aero.q_ss * f_ss_p).sum(dim=0)
+            aero.aod_so4 = MEE_SO4_550 * (mass_c_post * aero.q_so4 * f_so4_p).sum(dim=0)
+            aero.aod_bc = MEE_BC_550 * (mass_c_post * aero.q_bc).sum(dim=0)
+            aero.aod_oc = MEE_OC_550 * (mass_c_post * aero.q_oc * f_oc_p).sum(dim=0)
+        else:
+            aero.aod_ss = MEE_SS_550 * (mass_c_post * aero.q_ss).sum(dim=0)
+            aero.aod_so4 = MEE_SO4_550 * (mass_c_post * aero.q_so4).sum(dim=0)
+            aero.aod_bc = MEE_BC_550 * (mass_c_post * aero.q_bc).sum(dim=0)
+            aero.aod_oc = MEE_OC_550 * (mass_c_post * aero.q_oc).sum(dim=0)
 
     # Prognostic hydrophobic -> hydrophilic BC aging (tau ~ 1.5 d), BC deposition, & ARG00 CCN activation
     import math as _math

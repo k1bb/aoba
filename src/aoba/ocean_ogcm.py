@@ -363,6 +363,7 @@ class OceanOGCMState:
     rho_anom_thermo_init_mean: float = 0.0           # Initial float64 volume-mean density anomaly [kg m^-3]
     grid_mode: str = "c"                             # Horizontal velocity grid mode: 'c' (default), 'b', or 'bc'
     u_vert_xyz: torch.Tensor | None = None           # Dual-vertex 3D tangent velocity [3, N_zo, N_verts] [m s^-1] ('b'/'bc')
+    e_eddy: torch.Tensor | None = None               # Prognostic subgrid mesoscale eddy kinetic energy [N_cells] [m^2 s^-2]
 
 
 def _compute_bathymetric_slope(h_col: torch.Tensor, wet_c0: torch.Tensor, mesh: SCVTMesh) -> torch.Tensor:
@@ -516,6 +517,12 @@ def init_ogcm_state(
     rho_anom_thermo_init_mean = float((vol_c64 * rho_anom_64).sum().item()) / v_sum64
     rho_mean_init = float(C.RHO_SEAWATER) + rho_anom_thermo_init_mean
 
+    # Initialize prognostic subgrid mesoscale eddy energy to thermal-wind equilibrium (E_eddy / E_eq == 1.0)
+    rho_anom_init = compute_seawater_density_anomaly(t_init, sal_init, z_c.unsqueeze(1))
+    e_eddy_init = diagnose_equilibrium_eddy_energy(
+        rho_anom_init, z_c, h_c, wet_c.to(dtype), wet_e.to(dtype), mesh,
+    )
+
     return OceanOGCMState(
         nz_ocn=nzo,
         dz_nom=dz_nom,
@@ -552,6 +559,7 @@ def init_ogcm_state(
             if normalize_ocean_grid_mode(grid_mode) in ("b", "bc")
             else None
         ),
+        e_eddy=e_eddy_init,
     )
 
 
@@ -748,7 +756,10 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(2.0 * beta_e * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
     shelf_gm_taper = torch.clamp((h_col_e_safe - 50.0) / 200.0, min=0.10, max=1.0)
-    gm_scale_e = (1.0 / (1.0 + (ld_edge / torch.clamp(mesh.dc_edge.to(dtype), min=1.0e3)) ** 2)) * shelf_gm_taper
+    gm_scale_static_e = ((1.0 / (1.0 + (ld_edge / torch.clamp(mesh.dc_edge.to(dtype), min=1.0e3)) ** 2)) * shelf_gm_taper).contiguous()
+    gm_scale_e = gm_scale_static_e.clone()
+    lat_edge = 0.5 * (mesh.lat_cell[mesh.cells_on_edge[:, 0]] + mesh.lat_cell[mesh.cells_on_edge[:, 1]]).to(dtype)
+    gm_cw_e = (beta_e * torch.clamp(torch.cos(lat_edge), min=0.0) * (ld_edge * ld_edge)).contiguous()
     # Fox-Kemper et al. (2008, 2011) submesoscale scaling smoothly vanishing at f -> 0 on the equator:
     # L_f = clamp(0.25 / max(|f|, 1e-6), 1000, 15000), Coriolis factor |f| / (f^2 + tau^-2).
     tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
@@ -827,7 +838,9 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
         "frac_out_0": frac_out_0,
         "kv_bg": kv_bg,
         "kv_tide_num": kv_tide_num,
+        "gm_scale_static_e": gm_scale_static_e,
         "gm_scale_e": gm_scale_e,
+        "gm_cw_e": gm_cw_e,
         "fk_coef_e": fk_coef_e,
         "w_vor_edge": w_vor_edge,
         "active_eoc": active_eoc,
@@ -1379,14 +1392,107 @@ def _ogcm_gm_and_w_core(
     return u_new, sx_int, h_u_edge, w_vel, eta_new, h0_new, dh0_eff, kv_redi
 
 
+def diagnose_equilibrium_eddy_energy(
+    rho_anom: torch.Tensor,
+    z_c: torch.Tensor,
+    h_c: torch.Tensor,
+    wet_cf: torch.Tensor,
+    wet_ef: torch.Tensor,
+    mesh: SCVTMesh,
+    cache: dict | None = None,
+) -> torch.Tensor:
+    """Diagnose upper-pycnocline (`z <= 1000 m`) baroclinic equilibrium eddy energy `E_eq [N_cells]` [m^2 s^-2].
+
+    AOBA Formulation Eq. (9.7a):
+        u_bc = (g / (rho_0 * max(|f|, 2.5e-5))) * sum_{z <= 1000 m} h_c * |grad_h rho|_c,
+        E_eq = clamp(0.35 * u_bc^2 + 1.5e-3, 1.0e-3, 0.25) * wet_c0.
+    """
+    dtype = rho_anom.dtype
+    dev = rho_anom.device
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    inv_dc = (
+        cache["inv_dc_edge"]
+        if (cache is not None and "inv_dc_edge" in cache)
+        else (1.0 / torch.clamp(mesh.dc_edge.to(device=dev, dtype=dtype), min=1.0))
+    )
+    eoc = mesh.edges_on_cell
+    w_pyc = torch.clamp((1100.0 - z_c.to(device=dev, dtype=dtype)) / 200.0, 0.0, 1.0).unsqueeze(1) * wet_cf
+    drho_e = torch.abs(rho_anom[:, c1] - rho_anom[:, c0]) * inv_dc.unsqueeze(0) * wet_ef
+    int_drho_e = (drho_e * (0.5 * (h_c[:, c0] + h_c[:, c1]) * (0.5 * (w_pyc[:, c0] + w_pyc[:, c1])))).sum(dim=0)
+    act_eoc = (
+        cache["active_eoc"]
+        if (cache is not None and "active_eoc" in cache)
+        else (mesh.edge_sign_on_cell.to(device=dev, dtype=dtype) != 0.0).to(dtype)
+    )
+    n_act = torch.clamp(act_eoc.sum(dim=-1), min=1.0)
+    int_drho_c = (int_drho_e[eoc] * act_eoc).sum(dim=-1) / n_act
+    f_eff = torch.clamp(torch.abs(mesh.f_cell.to(device=dev, dtype=dtype)), min=2.5e-5)
+    u_bc = (C.GRAVITY / (C.RHO_SEAWATER * f_eff)) * int_drho_c
+    return torch.clamp(0.35 * (u_bc * u_bc) + 1.5e-3, min=1.0e-3, max=0.25) * wet_cf[0]
+
+
+def update_dynamic_gm_eddy_suppression(
+    ogcm: OceanOGCMState,
+    rho_anom: torch.Tensor,
+    u_vel: torch.Tensor,
+    mesh: SCVTMesh,
+    cache: dict,
+    dt: float,
+    gm_fn10_gamma: float = 1.6,
+    gm_eddy_tau_days: float = 540.0,
+) -> torch.Tensor:
+    """Advance prognostic `e_eddy` via exact `expm1` lag & compute FN10 cross-jet `R_GM,dyn` [N_edges].
+
+    References: Ferrari & Nikurashin (2010, JPO, 40, 1501-1519, Eq. 14);
+    Hallberg (2013, Ocean Modelling, 72, 92-103). AOBA Formulation Eq. (9.7a).
+    """
+    r_static = cache.get("gm_scale_static_e", cache["gm_scale_e"])
+    if gm_fn10_gamma <= 0.0:
+        cache["gm_scale_e"].copy_(r_static)
+        cache["gm_dynamic_on"] = False
+        return cache["gm_scale_e"]
+    dtype = rho_anom.dtype
+    dev = rho_anom.device
+    wet_cf = cache["wet_cf"]
+    wet_ef = cache["wet_ef"]
+    e_eq = diagnose_equilibrium_eddy_energy(rho_anom, ogcm.z_c, ogcm.h_c, wet_cf, wet_ef, mesh, cache=cache)
+    if ogcm.e_eddy is None or ogcm.e_eddy.shape != e_eq.shape or ogcm.e_eddy.device != dev:
+        ogcm.e_eddy = e_eq.clone()
+    else:
+        alpha_eddy = -math.expm1(-max(float(dt), 0.0) / max(float(gm_eddy_tau_days) * C.SECONDS_PER_DAY, 1.0))
+        ogcm.e_eddy = ogcm.e_eddy + alpha_eddy * (e_eq - ogcm.e_eddy)
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    e_eddy_e = 0.5 * (ogcm.e_eddy[c0] + ogcm.e_eddy[c1])
+    e_eq_e = 0.5 * (e_eq[c0] + e_eq[c1])
+    u_rms_e = torch.sqrt(torch.clamp(e_eddy_e, min=1.0e-3))
+
+    # Upper-1000 m depth-weighted mean flow speed on edges (normal + neighbor KE proxy)
+    w_pyc = torch.clamp((1100.0 - ogcm.z_c.to(device=dev, dtype=dtype)) / 200.0, 0.0, 1.0).unsqueeze(1)
+    he_pyc = ogcm.h_e * w_pyc * wet_ef
+    he_sum = torch.clamp(he_pyc.sum(dim=0), min=1.0)
+    u_bar_e = (torch.abs(u_vel) * he_pyc).sum(dim=0) / he_sum
+    cw_e = cache.get("gm_cw_e")
+    if cw_e is None:
+        cw_e = torch.zeros_like(u_bar_e)
+    u_rel_e = torch.clamp(u_bar_e - cw_e, min=0.0) / u_rms_e
+    f_fn10 = 1.0 / (1.0 + float(gm_fn10_gamma) * (u_rel_e * u_rel_e) * r_static)
+    e_rat_sqrt = torch.sqrt(torch.clamp(e_eddy_e, min=1.0e-4) / torch.clamp(e_eq_e, min=1.0e-4))
+    mod_e = torch.clamp(f_fn10 * e_rat_sqrt, min=0.18, max=1.40)
+    cache["gm_scale_e"].copy_(r_static * mod_e)
+    cache["gm_dynamic_on"] = True
+    return cache["gm_scale_e"]
+
+
 def redi_edge_fields(cache: dict, h_e: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Edge fields carrying the (optionally resolution-aware) Redi isopycnal diffusivity.
 
     The Redi tensor enters every tracer step through ``K_redi * h_e`` (horizontal flux),
     ``K_redi * w_vor_edge`` (vertical cross flux) and ``K_redi * S^2 * w_vor_edge`` (``kv_redi``).
     Multiplying ``h_e`` and ``w_vor_edge`` by the Hallberg (2013) factor
-    ``R(L_d/dx) = 1 / (1 + (L_d/dx)^2)`` therefore rescales ``K_redi`` edge by edge without touching
-    the fused kernels. AOBA Formulation Eq. (9.7).
+    ``R(L_d/dx) = 1 / (1 + (L_d/dx)^2)`` (and dynamic FN10/eddy-lag factor when active) therefore
+    rescales ``K_redi`` edge by edge without touching the fused kernels. AOBA Formulation Eqs. (9.7)-(9.7a).
 
     Returns ``(h_e_redi [nzo, ne], w_vor_edge_redi [ne])``; both are the unscaled fields when
     ``cache["redi_scale_on"]`` is false.
@@ -1394,10 +1500,13 @@ def redi_edge_fields(cache: dict, h_e: torch.Tensor) -> tuple[torch.Tensor, torc
     if not cache.get("redi_scale_on", False) or "gm_scale_e" not in cache:
         return h_e, cache["w_vor_edge"]
     r_e = cache["gm_scale_e"]
-    w_redi = cache.get("w_vor_edge_redi")
-    if w_redi is None:
+    if cache.get("gm_dynamic_on", False):
         w_redi = (cache["w_vor_edge"] * r_e).contiguous()
-        cache["w_vor_edge_redi"] = w_redi
+    else:
+        w_redi = cache.get("w_vor_edge_redi")
+        if w_redi is None:
+            w_redi = (cache["w_vor_edge"] * r_e).contiguous()
+            cache["w_vor_edge_redi"] = w_redi
     return (h_e * r_e.unsqueeze(0)).contiguous(), w_redi
 
 
@@ -2130,6 +2239,8 @@ def step_ogcm_voronoi(
     dt_bgc_scale: float = 1.0,
     bgc_stride: int = 1,
     allow_cuda_graph: bool = True,
+    gm_fn10_gamma: float = 1.6,
+    gm_eddy_tau_days: float = 540.0,
 ) -> None:
     """Advance 3D SCVT Voronoi OGCM (`temp`, `sal`, `u_edge`, `eta`) & dynamic sea ice by `dt` [s].
 
@@ -2306,6 +2417,12 @@ def step_ogcm_voronoi(
                 ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, ogcm.u_edge, cache["wet_ef"])
         if ogcm.swe_seaice_prev is None:
             ogcm.swe_seaice_prev = sfc.swe_seaice.clone()
+        has_eddy_cg = float(gm_fn10_gamma) > 0.0
+        if has_eddy_cg and ogcm.e_eddy is None:
+            rho_a0 = compute_seawater_density_anomaly(ogcm.temp, ogcm.sal, ogcm.z_c.unsqueeze(1))
+            ogcm.e_eddy = diagnose_equilibrium_eddy_energy(
+                rho_a0, ogcm.z_c, ogcm.h_c, cache["wet_cf"], cache["wet_ef"], mesh, cache=cache,
+            )
 
         live_in: list[torch.Tensor] = [
             ogcm.temp, ogcm.sal, ogcm.t_comp, ogcm.s_comp,
@@ -2384,6 +2501,9 @@ def step_ogcm_voronoi(
         if has_u_vert:
             assert ogcm.u_vert_xyz is not None
             live_in.append(ogcm.u_vert_xyz)
+        if has_eddy_cg:
+            assert ogcm.e_eddy is not None
+            live_in.append(ogcm.e_eddy)
         live_in.extend([ogcm.w_vel, ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t, ogcm.swe_seaice_prev])
 
         g_key = (
@@ -2401,6 +2521,7 @@ def step_ogcm_voronoi(
             round(float(dt), 6), round(float(deep_tracer_accel), 4),
             round(float(dt_bgc_scale), 4) if has_bgc else 0.0,
             int(bgc_acc_mode), int(bgc_stride_k),
+            round(float(gm_fn10_gamma), 4), round(float(gm_eddy_tau_days), 2),
         )
 
         def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -2495,6 +2616,9 @@ def step_ogcm_voronoi(
             u_vert_i = inp[idx] if has_u_vert else None
             if has_u_vert:
                 idx += 1
+            e_eddy_i = inp[idx] if has_eddy_cg else None
+            if has_eddy_cg:
+                idx += 1
 
             ogcm_d = dict(ogcm.__dict__)
             ogcm_d["temp"] = inp[0]
@@ -2507,6 +2631,7 @@ def step_ogcm_voronoi(
             ogcm_d["m_seaice_prev"] = inp[7]
             ogcm_d["grid_mode"] = ocn_gmode
             ogcm_d["u_vert_xyz"] = u_vert_i
+            ogcm_d["e_eddy"] = e_eddy_i
             ogcm_d["w_vel"] = inp[-4]
             ogcm_d["seaice_evp"] = evp_v
             ogcm_d["bgc"] = bgc_v
@@ -2543,6 +2668,8 @@ def step_ogcm_voronoi(
                 bgc_acc_in=acc_i,
                 bgc_acc_mode=bgc_acc_mode,
                 bgc_stride_k=bgc_stride_k,
+                gm_fn10_gamma=gm_fn10_gamma,
+                gm_eddy_tau_days=gm_eddy_tau_days,
             )
             res = [
                 ogcm_v.temp, ogcm_v.sal, ogcm_v.t_comp, ogcm_v.s_comp,
@@ -2600,6 +2727,8 @@ def step_ogcm_voronoi(
                 res.extend(acc_out_cg)
             if has_u_vert and ogcm_v.u_vert_xyz is not None:
                 res.append(ogcm_v.u_vert_xyz)
+            if has_eddy_cg and ogcm_v.e_eddy is not None:
+                res.append(ogcm_v.e_eddy)
             assert ogcm_v.eta_eustatic_m_t is not None and ogcm_v.eta_eustatic_comp_t is not None
             assert ogcm_v.swe_seaice_prev is not None
             res.extend([ogcm_v.eta_eustatic_m_t, ogcm_v.eta_eustatic_comp_t, ogcm_v.swe_seaice_prev])
@@ -2710,6 +2839,9 @@ def step_ogcm_voronoi(
         if has_u_vert and ogcm.u_vert_xyz is not None:
             ogcm.u_vert_xyz = out[o_idx]
             o_idx += 1
+        if has_eddy_cg and ogcm.e_eddy is not None:
+            ogcm.e_eddy = out[o_idx]
+            o_idx += 1
         _foreach_copy_grouped(cp_dst, cp_src)
         if has_bgc and ogcm.bgc is not None and has_bgc_fe and ogcm.bgc.fe is not None:
             ogcm.bgc.fe_sfc = ogcm.bgc.fe[0]
@@ -2741,6 +2873,8 @@ def step_ogcm_voronoi(
         bgc_acc_in=bgc_acc_in,
         bgc_acc_mode=bgc_acc_mode,
         bgc_stride_k=bgc_stride_k,
+        gm_fn10_gamma=gm_fn10_gamma,
+        gm_eddy_tau_days=gm_eddy_tau_days,
     )
     if acc_out is not None and acc_store is not None:
         torch._foreach_copy_(list(acc_store), list(acc_out[:10]))
@@ -2783,6 +2917,8 @@ def _step_ogcm_voronoi_impl(
     bgc_acc_in: tuple[torch.Tensor, ...] | None = None,
     bgc_acc_mode: int = 0,
     bgc_stride_k: int = 1,
+    gm_fn10_gamma: float = 1.6,
+    gm_eddy_tau_days: float = 540.0,
 ) -> tuple[torch.Tensor, ...] | None:
     """Core 3D Voronoi OGCM + sea-ice advancement body (shared across CUDA Graph & MPS/CPU)."""
     dev = ogcm.temp.device
@@ -3357,6 +3493,15 @@ def _step_ogcm_voronoi_impl(
     ogcm.u_baro = u_bt_mean
 
     # 6-7. GM90 Eddy Bolus, Mass-Conserving Vertical Velocity `w`, Free Surface `eta` & Redi Kv
+    # Update prognostic subgrid mesoscale eddy energy E_eddy (exact expm1 lag) and Ferrari & Nikurashin (2010)
+    # cross-jet kinematic suppression before evaluating both GM bolus and Redi isopycnal diffusion.
+    if enable_scale_aware_gm:
+        update_dynamic_gm_eddy_suppression(
+            ogcm, rho_anom, u_star_raw, mesh, cache, dt,
+            gm_fn10_gamma=gm_fn10_gamma, gm_eddy_tau_days=gm_eddy_tau_days,
+        )
+    else:
+        cache["gm_dynamic_on"] = False
     # Resolution-aware Redi (optional): the isopycnal tracer diffusivity follows the same Hallberg (2013)
     # eddy-resolution factor R(L_d/dx) as the GM bolus so both eddy closures vanish together where the
     # first baroclinic deformation radius is resolved (AOBA Formulation Eq. (9.7)).

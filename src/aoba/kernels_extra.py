@@ -1705,11 +1705,11 @@ kernel void scvt_pack_fast_edge_fp16(
         float ps0 = cell_c4[cbase + uint(c0_arr[e])].x;
         float ps1 = cell_c4[cbase + uint(c1_arr[e])].x;
         float au0 = tend_u_sl[egid] - fma(ec.x, (ps1 - ps0), ec.y * (0.5f * (ps1 + ps0)));
-        mx_x = max(mx_x, fabs(ec.x));
-        mx_y = max(mx_y, fabs(ec.y));
-        mx_z = max(mx_z, fabs(ec.z));
-        mx_w = max(mx_w, fabs(ec.w));
-        mx_au = max(mx_au, fabs(au0));
+        mx_x = max(mx_x, isfinite(ec.x) ? min(fabs(ec.x), 1.0e30f) : 0.0f);
+        mx_y = max(mx_y, isfinite(ec.y) ? min(fabs(ec.y), 1.0e30f) : 0.0f);
+        mx_z = max(mx_z, isfinite(ec.z) ? min(fabs(ec.z), 1.0e30f) : 0.0f);
+        mx_w = max(mx_w, isfinite(ec.w) ? min(fabs(ec.w), 1.0e30f) : 0.0f);
+        mx_au = max(mx_au, isfinite(au0) ? min(fabs(au0), 1.0e30f) : 0.0f);
     }
 
     threadgroup float sm_mx[1280];
@@ -1735,7 +1735,7 @@ kernel void scvt_pack_fast_edge_fp16(
     float sc_z = max(sm_mx[512] * (1.0f / 16384.0f), 1.0e-20f);
     float sc_w = max(sm_mx[768] * (1.0f / 16384.0f), 1.0e-20f);
     float sc_au = max(sm_mx[1024] * (1.0f / 16384.0f), 1.0e-12f);
-    float dp_sc = max(cell_c4[cbase].x * 1.0e-3f, 0.05f);
+    float dp_sc = max(cell_c4[cbase].x * 1.0e-3f, 1.0e-5f);
     if (lid == 0u) {
         uint sc_off = k * 8u;
         edge_sc_buf[sc_off + 0u] = sc_x;
@@ -1987,7 +1987,7 @@ kernel void scvt_fast_edge_k8_fp16(
             float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f; \
             float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f; \
             float w_rel = w_c[cidx] - uz_old; \
-            w_n[cidx] = uz_nxt + fma(dom_dn, hb.w, w_rel); \
+            w_n[cidx] = clamp(uz_nxt + fma(dom_dn, hb.w, w_rel), -120.0f, 120.0f); \
             if (accum != 0u) { \
                 float om_old_m = hevi_a4[midx].x * w_rel; \
                 om_accum[cidx] += om_old_m + beta * dom_dn; \
@@ -1997,17 +1997,19 @@ kernel void scvt_fast_edge_k8_fp16(
         float Td_k = HEVI_TD(k, cidx); \
         float m_raw = md_k - b_dt * (dom_up - dom_dn); \
         float T_fin = Td_k - b_dt * (thw_up * dom_up - thw_dn * dom_dn); \
-        if (m_raw < 1.0e-5f) { \
-            float th_safe = clamp(Thm_c[cidx] / max(m_c[cidx], 1.0e-5f), 100.0f, 30000.0f); \
+        if (!(m_raw >= 1.0e-5f)) { \
+            float th_safe = clamp(Thm_c[cidx] / max(m_c[cidx], 1.0e-5f), 100.0f, 50000.0f); \
             m_raw = 1.0e-5f; \
             T_fin = th_safe * 1.0e-5f; \
+        } else { \
+            T_fin = clamp(T_fin, 100.0f * m_raw, 50000.0f * m_raw); \
         } \
         m_n[cidx]   = m_raw; \
         Thm_n[cidx] = T_fin; \
         if (write_p) { \
             float4 cc = cell_c4[cidx]; \
             if (write_dp_fp16) { \
-                float inv_dp = 1.0f / max(cell_c4[k * n_cells].x * 1.0e-3f, 0.05f); \
+                float inv_dp = 1.0f / max(cell_c4[k * n_cells].x * 1.0e-3f, 1.0e-5f); \
                 ((device half*)p_cell_n)[cidx] = f2h((cc.y * (T_fin - cc.z)) * inv_dp); \
             } else { \
                 p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
@@ -2502,7 +2504,7 @@ kernel void scvt_fast_cell_hevi_l2(
                 float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f; \
                 float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f; \
                 float w_rel = w_c[cidx] - uz_old; \
-                w_n[cidx] = uz_nxt + (w_rel + dom_dn / max(rdw_m, 1.0e-8f)); \
+                w_n[cidx] = clamp(uz_nxt + (w_rel + dom_dn / max(rdw_m, 1.0e-8f)), -120.0f, 120.0f); \
                 if (accum != 0u) { \
                     float om_old_m = rdw_m * w_rel; \
                     om_accum[cidx] += om_old_m + beta * dom_dn; \
@@ -2512,17 +2514,19 @@ kernel void scvt_fast_cell_hevi_l2(
             float Td_k = _SCVT_HEVI_LOAD_TDAG(s, k, tx); \
             float m_raw = md_k - b_dt * (dom_up - dom_dn); \
             float T_fin = Td_k - b_dt * (thw_up * dom_up - thw_dn_v * dom_dn); \
-            if (m_raw < 1.0e-5f) { \
-                float th_safe = clamp(Thm_c[cidx] / max(m_c[cidx], 1.0e-5f), 100.0f, 30000.0f); \
+            if (!(m_raw >= 1.0e-5f)) { \
+                float th_safe = clamp(Thm_c[cidx] / max(m_c[cidx], 1.0e-5f), 100.0f, 50000.0f); \
                 m_raw = 1.0e-5f; \
                 T_fin = th_safe * 1.0e-5f; \
+            } else { \
+                T_fin = clamp(T_fin, 100.0f * m_raw, 50000.0f * m_raw); \
             } \
             m_n[cidx] = m_raw; \
             Thm_n[cidx] = T_fin; \
             if (write_p) { \
                 float4 cc = cell_c4[cidx]; \
                 if (write_dp_fp16) { \
-                    float inv_dp = 1.0f / max(cell_c4[k * n_cells].x * 1.0e-3f, 0.05f); \
+                    float inv_dp = 1.0f / max(cell_c4[k * n_cells].x * 1.0e-3f, 1.0e-5f); \
                     ((device half*)p_cell_n)[cidx] = f2h((cc.y * (T_fin - cc.z)) * inv_dp); \
                 } else { \
                     p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
@@ -2916,6 +2920,16 @@ kernel void crm_mynn_col(
 
             float km = clamp(l_master * q_int * s_m, 0.0f, 500.0f);
             float kh = clamp(l_master * q_int * s_h, 0.0f, 500.0f);
+            // Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.13d)
+            float dthl_inv = theta_l - thl_p;
+            float dqn_inv = qn - qn_p;
+            if (z_int <= 2600.0f && qci_p > 1.0e-5f && dthl_inv > 1.2f && dqn_inv < -3.0e-4f) {
+                float dz_excess = max(dz_int * (1.0f / 35.0f) - 1.0f, 0.0f);
+                float inv_str = clamp((dthl_inv - 1.2f) * (1.0f / 3.5f), 0.0f, 1.0f);
+                float f_inv = 1.0f / (1.0f + 0.55f * dz_excess * inv_str);
+                kh *= f_inv;
+                km *= (0.5f + 0.5f * f_inv);
+            }
             km_out[i * M + m] = km;
             kh_out[i * M + m] = kh;
 
@@ -9701,6 +9715,16 @@ kernel void crm_mynn_col_128(
 
             float km = clamp(l_master * q_int * s_m, 0.0f, 500.0f);
             float kh = clamp(l_master * q_int * s_h, 0.0f, 500.0f);
+            // Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.13d)
+            float dthl_inv = theta_l - thl_p;
+            float dqn_inv = qn - qn_p;
+            if (z_int <= 2600.0f && qci_p > 1.0e-5f && dthl_inv > 1.2f && dqn_inv < -3.0e-4f) {
+                float dz_excess = max(dz_int * (1.0f / 35.0f) - 1.0f, 0.0f);
+                float inv_str = clamp((dthl_inv - 1.2f) * (1.0f / 3.5f), 0.0f, 1.0f);
+                float f_inv = 1.0f / (1.0f + 0.55f * dz_excess * inv_str);
+                kh *= f_inv;
+                km *= (0.5f + 0.5f * f_inv);
+            }
             km_out[i * M + m] = km;
             kh_out[i * M + m] = kh;
 

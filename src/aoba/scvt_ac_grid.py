@@ -1039,12 +1039,12 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 Thm_raw = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
                 low_m = m_raw < 1.0e-5
                 m_next = torch.clamp(m_raw, min=1.0e-5)
-                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=30000.0)
-                Thm_next = torch.where(low_m, th_safe * 1.0e-5, Thm_raw)
+                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=50000.0)
+                Thm_next = torch.where(low_m, th_safe * 1.0e-5, torch.clamp(Thm_raw, min=100.0 * m_next, max=50000.0 * m_next))
 
                 w_next = torch.zeros_like(w_k)
                 w_next[0] = (((area_e * u_rc_next[0:1] * z0_slope_e)[:, mesh.edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]
-                w_next[1:-1] = udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8)
+                w_next[1:-1] = torch.clamp(udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8), min=-120.0, max=120.0)
 
                 if stage_idx == 2:
                     uh_accum = uh_accum + uh_k
@@ -1586,12 +1586,12 @@ def _step_scvt_ac_rk3_hevi_impl(
                 Thm_raw = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
                 low_m = m_raw < 1.0e-5
                 m_next = torch.clamp(m_raw, min=1.0e-5)
-                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=30000.0)
-                Thm_next = torch.where(low_m, th_safe * 1.0e-5, Thm_raw)
+                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=50000.0)
+                Thm_next = torch.where(low_m, th_safe * 1.0e-5, torch.clamp(Thm_raw, min=100.0 * m_next, max=50000.0 * m_next))
 
                 w_next = torch.zeros_like(w_k)
                 w_next[0] = (((area_e * u_c_next[0:1] * z0_slope_e)[:, mesh.edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]
-                w_next[1:-1] = udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8)
+                w_next[1:-1] = torch.clamp(udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8), min=-120.0, max=120.0)
 
                 if stage_idx == 2:
                     uh_accum = uh_accum + uh_k

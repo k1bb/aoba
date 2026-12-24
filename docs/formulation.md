@@ -2578,6 +2578,18 @@ k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mat
 \end{aligned} \tag{8.9}
 $$
 
+When subgrid elevation variance crosses an anisotropic ridge axis on the SCVT edge network (`compute_cross_ridge_edge_barrier`, `src/aoba/orography.py`), an implicit blocked-layer cross-ridge form drag acts on the normal edge wind $u_e$ below the dividing-streamline height $Z_{b,e}$ with gray-zone scaling $f_{\mathrm{gz,og}}(d_{c,e})$ and directional projection $\chi_{\perp,e}$ aligned with the principal terrain gradient axis $\psi_e$:
+
+$$
+\begin{aligned}
+f_{\mathrm{gz,og}}(d_{c,e}) &= \frac{(d_{c,e}/L_{0,\mathrm{og}})^2}{1 + (d_{c,e}/L_{0,\mathrm{og}})^2}, \qquad \chi_{\perp,e} = (1 - \gamma_e) + \gamma_e\cos^2(\theta_{n,e} - \psi_e), \\
+r_{\mathrm{bar},k,e} &= f_{\mathrm{gz,og}}(d_{c,e})\,C_{d,\mathrm{bar}}\,\frac{\sigma_e}{2\mu_e}\,\chi_{\perp,e}\,\sqrt{\frac{\max(Z_{b,e} - z_{\mathrm{rel},k,e},\,0)}{z_{\mathrm{rel},k,e} + \mu_e}}\,|u_{k,e}|, \\
+\left(\frac{\partial u}{\partial t}\right)_{\mathrm{bar},k,e} &= -\frac{r_{\mathrm{bar},k,e}}{1 + \Delta t\,r_{\mathrm{bar},k,e}}\,u_{k,e}
+\end{aligned} \tag{8.9a}
+$$
+
+where $\gamma_e$ is the edge-averaged subgrid topographic anisotropy, $\theta_{n,e}$ is the unit normal azimuth across edge $e$, $\sigma_e$ and $\mu_e$ are the edge-averaged subgrid elevation standard deviation and mean half-peak height, and $C_{d,\mathrm{bar}}$ is the blocked-layer drag coefficient.
+
 ### 8.5 Map-Free Non-Orographic Gravity-Wave Drag (`src/aoba/gravity_wave.py`)
 
 When `enable_nonoro_gwd = true`, a $N_{\mathrm{bins}} = 17$ phase-speed spectrum ($c_m \in [-60, +60]\ \mathrm{m\ s^{-1}}$, spacing $\Delta c = 7.5\ \mathrm{m\ s^{-1}}$, characteristic horizontal wavenumber $k_h = 1.8\times 10^{-5}\ \mathrm{m^{-1}}$) is launched with gray-zone scaling $f_{\mathrm{gz,ng}}(\Delta x) = (\Delta x / L_{0,\mathrm{ng}})^2 / [1 + (\Delta x / L_{0,\mathrm{ng}})^2]$ ($L_{0,\mathrm{ng}} = 50\ \mathrm{km}$) from two purely physical sources without latitude-tuned source tables (Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010):
@@ -2730,6 +2742,22 @@ f_{\mathrm{cld,inv},k} &= 0.78\,\operatorname{clamp}(2\,\mathrm{inv\_fac}_k,\ 0,
 \end{aligned} \tag{8.14b}
 $$
 
+To preserve sharp marine stratocumulus capping inversions on stretched vertical meshes (`step_mynn_level25`, `src/aoba/turbulence.py`, `src/aoba/kernels_extra.py`), interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever liquid condensate sits directly beneath a warm, dry inversion interface below $2600\ \mathrm{m}$ AGL, while the subtropical stratocumulus cold-MBL regime weight $w_{\mathrm{eis,col}}$ (`src/aoba/crm_self_distill.py`, `src/aoba/kernels_physics.py`) scales the inversion-strength threshold across cool coastal upwelling and eastern-boundary ocean columns:
+
+$$
+\begin{aligned}
+f_{\mathrm{inv},k+1/2} &= \begin{cases}
+\operatorname{clamp}\!\left(\exp\!\Big(-0.55\,\frac{\Delta z_{k+1/2}}{350}\,\max\!\big(\Delta\theta_{l,k+1/2} - 1.2,\,0\big)\Big),\,0.20,\,1.0\right), & z_{w,k+1/2} \le 2600\ \mathrm{m},\ q_{c,k} > 10^{-5},\ \Delta\theta_l > 1.2\ \mathrm{K},\ \Delta q_n < -3\times 10^{-4}, \\
+1, & \text{otherwise},
+\end{cases} \\
+K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}, \\
+w_{\mathrm{cold,MBL}} &= \operatorname{clamp}\!\left(\frac{T_0 - 267.15}{3.5},\,0,\,1\right)\operatorname{clamp}\!\left(\frac{291.15 - T_{0}}{7.0},\,0,\,1\right), \qquad \mathrm{EIS}_{\mathrm{thr}} = 1.08 - 0.98\,w_{\mathrm{cold,MBL}}, \\
+w_{\mathrm{eis,col}} &= \operatorname{clamp}\!\left(\frac{\mathrm{EIS} - \mathrm{EIS}_{\mathrm{thr}}}{2.55},\,0,\,1\right)\operatorname{clamp}\!\left(\frac{T_0 - 267.15}{3.5},\,0,\,1\right)
+\end{aligned} \tag{8.14c}
+$$
+
+where $\Delta z_{k+1/2}$ is the local cell-center spacing across interface $k+1/2$, $\Delta\theta_{l,k+1/2}$ and $\Delta q_{n,k+1/2}$ are the vertical jumps in liquid-water potential temperature and total water across the interface, and $T_0$ is the lowest-layer air temperature.
+
 Sensible enthalpy is closed in true temperature space $T = \Pi\theta_m / (1 + (R_v/R_d) q_v)$ by applying top-down clear-sky sub-cloud precipitation evaporation and snow sublimation $\Delta q_{\mathrm{evap},k}$ scaled by $4.5\times 10^{-6}(1 - f_{\mathrm{cld,evap},k})$ (where $f_{\mathrm{cld,evap}} = f_{\mathrm{cld,pred}}\,\operatorname{clamp}[(q_v/q_{\mathrm{sat}} - 0.85)/0.15, 0, 1]$ acts solely inside nearly saturated clouds; Sundqvist, 1988; Klemp & Wilhelmson, 1978), depositing exact in-situ net condensation, evaporation, freezing, and sublimation latent heating (including $q_{\mathrm{ice,out},k}$) directly in each layer, applying compensating net melting enthalpy $\Delta H_{\mathrm{net}} = L_{f0}(P_{\mathrm{snow}}\Delta t - \sum_k \Delta m_k q_{\mathrm{ice,out},k})$ within the $0\,^\circ\mathrm{C}$ melting layer weight $w_{\mathrm{melt},k} = s_{\mathrm{conv},k}\max(0, 1 - |T_{\mathrm{eq},k} - 277.0| / 8.0)$ when $\Delta H_{\mathrm{net}} < 0$ and sufficient melting-layer air mass is present ($\sum_k c_{pd}\Delta m_k w_{\mathrm{melt},k} > 100\,c_{pd}$, otherwise projecting $\Delta H_{\mathrm{net}}$ onto $w_{h,k}$), and executing a two-pass enthalpy-conserving red–black dry-convective adjustment to remove any super-adiabatic pairs ($\theta_{d,k} > \theta_{d,k+1}$) before reconstructing $\theta_m^{n+1}$:
 
 $$
@@ -2797,6 +2825,42 @@ r_{\mathrm{land,anom}}(P) &= \operatorname{corr}_{\mathbb{I}_{\mathrm{land}}=1}\
 $$
 
 where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mathrm{SW}_\downarrow, \mathrm{PAR}, \mathrm{LW}_\downarrow\}$ and overbars denote host-cell tile means.
+
+### 8.9 Unified $24\times 24$ Land–Topography–Coastline–Ocean Microsurface & Fourier Periodic Coupling (`src/aoba/microsurface_24.py`, `src/aoba/ocean_coupler.py`)
+
+When `enable_microsurface_24 = true`, each host SCVT cell carries a static $24\times 24$ tangent-plane microsurface encoding Earth2014 subgrid elevation, local terrain slopes, coastlines, and offshore normals while slimming student CRM storage to $1\times 1$ horizontal shape (retaining MAML surface tiles for land and radiation). To couple a $24\times 24$ host patch of width $W_i = \sqrt{A_i}$ onto a doubly-periodic $24\times 24$ teacher CRM of domain length $L_{\mathrm{CRM}}$ without Gibbs ringing across steep coastal escarpments, each field $X$ is decomposed into its exact cell mean $\bar{X}$, a non-periodic linear planar ramp $(g_x\xi + g_y\eta)$ mapped smoothly onto the $C^\infty$ periodic fundamental cosine modes, and a periodic residual $X_{\mathrm{per}}$ filtered isotropically in 2D real Fourier space via the scale-ratio parameter $\alpha_i = \operatorname{clamp}(L_{\mathrm{CRM}}/W_i, 0.05, 1.0)$:
+
+$$
+\begin{aligned}
+\hat{X}_{\mathrm{per}}(\mathbf{k}) &= \mathcal{F}_{2\mathrm{D}}\big(X - \bar{X} - g_x\xi - g_y\eta\big), \qquad H(|\mathbf{k}|; \alpha_i) = \alpha_i + (1 - \alpha_i)\,\frac{1}{2}\left[1 + \cos\!\left(\pi\operatorname{clamp}\!\left(\frac{|\mathbf{k}| - 6}{6},\,0,\,1\right)\right)\right], \\
+\widetilde{X}_{\mathrm{CRM}} &= \bar{X} - \frac{\alpha_i}{2\sqrt{2}}\big(g_x\cos(2\pi u) + g_y\cos(2\pi v)\big) + \mathcal{F}_{2\mathrm{D}}^{-1}\!\Big(H(|\mathbf{k}|; \alpha_i)\,\hat{X}_{\mathrm{per}}(\mathbf{k})\Big)
+\end{aligned} \tag{8.19}
+$$
+
+where $(\xi, \eta) \in (-0.5, 0.5)^2$ are centered tangent coordinates, $(u, v) = (\xi + 0.5, \eta + 0.5)$, and linear detrending activates smoothly only when the wrap-around boundary jump exceeds $1.5\times$ the maximum interior step, yielding the exact identity mapping as $\alpha_i \to 1$.
+
+Over wet sub-pixels, subgrid sea-surface temperature anomaly $\Delta T_{24}$ combines the host SST gradient, unresolved Rossby-radius coastal Ekman upwelling cold filaments (with ocean wind stress $\boldsymbol{\tau}_{\mathrm{ocn}} = -\boldsymbol{\tau}_{\mathrm{sfc}}$ and unresolved ocean eddy fraction $1 - R_{\mathrm{Hallberg}}$), and zero-mean mesoscale eddy SST variance scaled by $\sqrt{E_{\mathrm{eddy}}}$, paired with a coastal lower-tropospheric stability boost $\Delta\mathrm{EIS}$ and zero-sum child ocean heat-flux differentiation across fine ocean cells $j\in\mathcal{V}_p$ sharing parent atmosphere cell $p$:
+
+$$
+\begin{aligned}
+\mathbf{M}_{\mathrm{Ek}} &= \frac{\boldsymbol{\tau}_{\mathrm{ocn}} \times \hat{\mathbf{z}}}{\rho_0 f}, \qquad \Delta T_{\mathrm{up}} = -1.65\,(1 - R_{\mathrm{GM}})\,\max(\mathbf{M}_{\mathrm{Ek}}\cdot\hat{\mathbf{n}}_{\mathrm{off}},\,0)\,\exp\!\left(-\frac{d_{\mathrm{coast}}}{28\ \mathrm{km}}\right), \\
+\Delta T_{24}' &= \Delta T_{\mathrm{grad}} + \Delta T_{\mathrm{up}} + \min\!\left(2.2\sqrt{E_{\mathrm{eddy}}}\,(1 - R_{\mathrm{GM}}),\,1.5\right)\eta_{\mathrm{eddy}}, \qquad \Delta T_{24} = \Delta T_{24}' - \overline{\Delta T_{24}'}^{\,\mathrm{wet}}, \\
+\Delta\mathrm{EIS} &= \operatorname{clamp}\!\big(0.55\max(-\Delta T_{\mathrm{up}}),\,0,\,2.2\big), \qquad \Delta Q_j = \lambda_{QT}(T_j - \bar{T}_p) - \overline{\lambda_{QT}(T - \bar{T}_p)}^{\,\mathcal{V}_p}
+\end{aligned} \tag{8.20}
+$$
+
+where $\hat{\mathbf{n}}_{\mathrm{off}}$ is the offshore unit normal, $d_{\mathrm{coast}}$ is the distance from the coastline, $\eta_{\mathrm{eddy}}$ is a deterministic zero-mean unit-variance pattern, and $\lambda_{QT} = -35\ \mathrm{W\ m^{-2}\ K^{-1}}$.
+
+On land sub-pixels, windward ascent over the periodic-projected terrain height anomaly $h_{\mathrm{per}}$ generates zero-horizontal-mean vertical velocity forcing $w_{\mathrm{oro}}$ decaying exponentially with height AGL ($H_{\mathrm{oro}} = 1500\ \mathrm{m}$), while terrain slopes $(\partial_x h, \partial_y h)$ modulate direct shortwave irradiance while conserving the cell-mean horizontal-beam flux:
+
+$$
+\begin{aligned}
+w_{\mathrm{sfc}} &= \mathbf{u}_{\mathrm{low}}\cdot\nabla_h h_{\mathrm{per}} - \overline{\mathbf{u}_{\mathrm{low}}\cdot\nabla_h h_{\mathrm{per}}}, \qquad w_{\mathrm{oro}}(z_{\mathrm{rel}}) = w_{\mathrm{sfc}}\exp\!\left(-\frac{\max(z_{\mathrm{rel}},\,0)}{H_{\mathrm{oro}}}\right), \\
+f_{\mathrm{SW},24} &= \frac{\max(\mu_0 - s_E\partial_x h - s_N\partial_y h,\,0)}{\overline{\max(\mu_0 - s_E\partial_x h - s_N\partial_y h,\,0)}}
+\end{aligned} \tag{8.21}
+$$
+
+where $\mathbf{u}_{\mathrm{low}}$ is the lowest-layer host wind, $\mu_0$ is the cosine of the solar zenith angle, and $(s_E, s_N)$ are the east and north components of the local solar unit vector.
 
 ---
 
@@ -3159,6 +3223,18 @@ u_{\mathrm{GM},k,e} &= -\frac{\Psi_{\mathrm{tot},k+1/2,e} - \Psi_{\mathrm{tot},k
 $$
 
 where $\xi = 2 z_{w,k+1}/\max(h_{\mathrm{BL},e}, 10) - 1$, $\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$, and $(I + \Delta t\,\mathcal{L}_v)\Delta q = -\Delta t\,\mathcal{L}_v q'$ is the float32-safe increment-form implicit vertical diffusion operator (with telescoping flux reconstruction ensuring exact column conservation even when $\Delta t K_v/(h^*\Delta z) < 10^{-7}$).
+
+To capture the lagged spin-up of Southern Ocean mesoscale eddy energy and cross-jet eddy suppression under intensifying westerlies (`update_dynamic_gm_eddy_suppression`, `src/aoba/ocean_ogcm.py`; Ferrari & Nikurashin, 2010), each wet ocean cell tracks a prognostic eddy kinetic energy reservoir $E_{\mathrm{eddy}}$ integrated with exact exponential relaxation toward equilibrium energy $E_{\mathrm{eq}}$ over timescale $\tau_{\mathrm{eddy}}$ (`gm_eddy_tau_days`, default $540\ \mathrm{d}$), modulating both GM and Redi edge diffusivities by the factor $f_{\mathrm{FN10},e}$ controlled by `gm_fn10_gamma`:
+
+$$
+\begin{aligned}
+E_{\mathrm{eddy}}^{n+1} &= E_{\mathrm{eddy}}^n + \big(1 - e^{-\Delta t / \tau_{\mathrm{eddy}}}\big)\big(E_{\mathrm{eq}} - E_{\mathrm{eddy}}^n\big), \\
+f_{\mathrm{FN10},e} &= \operatorname{clamp}\!\left(\frac{\sqrt{E_{\mathrm{eddy},e} / \max(E_{\mathrm{eq},e},\,10^{-4})}}{1 + \gamma_{\mathrm{FN10}}\,R_{\mathrm{GM},e}\left(\frac{\max(|\bar{u}_e| - c_{w,e},\,0)}{u_{\mathrm{rms},e}}\right)^2},\,0.18,\,1.40\right), \\
+R_{\mathrm{GM},e}^{\mathrm{eff}} &= R_{\mathrm{GM},e}\,f_{\mathrm{FN10},e}, \qquad K_{\mathrm{Redi},e}^{\mathrm{eff}} = K_{\mathrm{Redi},e}\,f_{\mathrm{FN10},e}
+\end{aligned} \tag{9.7a}
+$$
+
+where $c_{w,e}$ is the baroclinic Rossby wave phase speed, $\bar{u}_e$ is the upper-$1000\ \mathrm{m}$ depth-weighted mean edge flow speed, $u_{\mathrm{rms},e} = \sqrt{\max(E_{\mathrm{eddy},e},\,10^{-3})}$, and $\gamma_{\mathrm{FN10}}$ is the Ferrari–Nikurashin cross-jet suppression parameter.
 
 Isopycnal mixing applies the full 3D rotated Redi (1982) tensor on tracer anomalies $q' = q - q_{\mathrm{ref}}$, decomposed into horizontal edge fluxes $F_{\mathrm{Redi},h}$ (with vertical cross-derivative), CFL-capped explicit vertical cross-fluxes $F_{\mathrm{Redi},v}^{\mathrm{cross}}$ (using Voronoi edge partition weights $w_{\mathrm{vor},e} = \frac{1}{2} d_{c,e} d_{v,e}$), and an implicit diagonal vertical diffusivity $K_{v,\mathrm{Redi}}$ folded directly into $K_{v,\mathrm{eff}} = K_{v,\mathrm{tot}} + K_{v,\mathrm{Redi}}$:
 

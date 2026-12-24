@@ -796,3 +796,41 @@ def apply_atm_surface_increments_to_ocn_sfc(
         ocn_sfc.t_ocean_ml_comp = comp_next
     ocn_sfc.m_seaice = torch.where(is_wet, m_next, ocn_sfc.m_seaice)
     ocn_sfc.swe_seaice = torch.where(is_wet, swe_next, ocn_sfc.swe_seaice)
+
+
+def differentiate_child_flux_by_sst(
+    coupler: OceanAtmosCoupler,
+    t_ocn: torch.Tensor,
+    dq_dt_wm2k: float = -35.0,
+) -> torch.Tensor:
+    """Zero-sum subgrid SST-gradient heat-flux differentiation `[N_ocn]` [W m^-2].
+
+    For every coarse parent atmosphere cell containing multiple wet fine ocean children
+    (e.g., `AG6 -> OG7`), computes a linear radiative/turbulent damping adjustment
+    `dQ_j = dq_dt_wm2k * (T_j - T_bar_p)` and subtracts the exact area-weighted parent
+    mean so `sum_{j in V_p} A_wet_j * dQ_j == 0` identically to machine precision.
+    Warm anomalies lose extra heat and cold upwelling child filaments receive reduced
+    heat loss without changing the parent atmosphere's integrated heat budget.
+
+    # AOBA Formulation Reference: Sec. 8.9, Eq. (8.20).
+    """
+    dtype = t_ocn.dtype
+    dev = t_ocn.device
+    p_idx = coupler.ocn_to_atm_idx
+    a_wet = coupler.ocn_wet_area.to(device=dev, dtype=dtype)
+    inv_aw = (
+        coupler.atm_wet_inv_area.to(device=dev, dtype=dtype)
+        if coupler.atm_wet_inv_area is not None
+        else (1.0 / torch.clamp(coupler.atm_wet_area_sum.to(device=dev, dtype=dtype), min=1.0))
+    )
+    t_wet_sum = torch.zeros(coupler.n_atm, device=dev, dtype=dtype)
+    t_wet_sum.scatter_add_(0, p_idx, t_ocn * a_wet)
+    t_bar_p = t_wet_sum * inv_aw
+    dt_anom = t_ocn - t_bar_p.index_select(0, p_idx)
+    dq_raw = torch.clamp(float(dq_dt_wm2k) * dt_anom, min=-120.0, max=120.0) * coupler.ocn_wet_mask.to(dtype)
+    # Re-center strictly per parent cell so clipped values still conserve exact parent integral
+    dq_sum = torch.zeros(coupler.n_atm, device=dev, dtype=dtype)
+    dq_sum.scatter_add_(0, p_idx, dq_raw * a_wet)
+    dq_mean_p = dq_sum * inv_aw
+    return (dq_raw - dq_mean_p.index_select(0, p_idx)) * coupler.ocn_wet_mask.to(dtype)
+

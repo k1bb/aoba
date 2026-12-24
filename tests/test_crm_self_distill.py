@@ -312,12 +312,19 @@ def test_coupled_self_distill_vs_full_crm() -> None:
         enable_ocean_bgc=False,
         enable_river_routing=False,
     )
+    import random
+    import numpy as np
+
+    random.seed(7)
+    np.random.seed(7)
     torch.manual_seed(7)
     if dev.type == "mps":
         torch.mps.manual_seed(7)
     m_ctrl = init_aoba_model(
         AOBAConfig(**base_kw, enable_crm_self_distill=False, enable_rad_self_distill=False), device=dev
     )
+    random.seed(7)
+    np.random.seed(7)
     torch.manual_seed(7)
     if dev.type == "mps":
         torch.mps.manual_seed(7)
@@ -334,15 +341,15 @@ def test_coupled_self_distill_vs_full_crm() -> None:
         device=dev,
     )
 
-    # Run 12 warmup steps (6 rad steps) + 12 active paired CRM+Rad self-distillation steps
-    for _ in range(24):
+    # Run 12 warmup steps (6 rad steps) + 16 active paired CRM+Rad self-distillation steps
+    for _ in range(28):
         d_ctrl = step_aoba_model(m_ctrl)
         d_dist = step_aoba_model(m_dist)
 
     assert m_dist.crm_distill is not None
     assert m_dist.rad_distill is not None
-    assert m_dist.crm_distill.steps_seen == 24
-    assert m_dist.rad_distill.steps_seen == 12
+    assert m_dist.crm_distill.steps_seen == 28
+    assert m_dist.rad_distill.steps_seen == 14
     assert m_dist.crm_distill.grad_updates > 0
     assert m_dist.rad_distill.grad_updates > 0
     assert m_dist.crm_distill.teacher_frac_last < 0.15
@@ -499,7 +506,7 @@ def test_sparse_3d_crm_pool_slot_preservation_and_coupled_tica() -> None:
         m = init_aoba_model(cfg, device=dev)
         ny_t, nx_t = resolve_crm_sfc_tile_grid(ny, nx, tiles)
         assert m.sparse_crm_pool is not None
-        assert m.crm.rho_d.shape == (16, m.mesh.n_cells, ny_t, nx_t)
+        assert m.crm.rho_d.shape == (16, m.mesh.n_cells, 1, 1)
         assert m.sparse_crm_pool.crm.rho_d.shape == (16, m.sparse_crm_pool.n_pool, ny, nx)
 
         for _ in range(6):

@@ -194,3 +194,79 @@ def compute_orographic_drag_lott_miller(
     dv_gwd = -decel_mag * uy_hat.unsqueeze(0)
 
     return du_blk + du_gwd, dv_blk + dv_gwd
+
+
+# AOBA Formulation Eq. (8.9a)
+def compute_cross_ridge_edge_barrier(
+    mesh: object,
+    rho_d: torch.Tensor,
+    u_edge: torch.Tensor,
+    theta_v: torch.Tensor,
+    z_rel_c: torch.Tensor,
+    dz_c: torch.Tensor,
+    dt: float,
+    *,
+    c_bar: float = 1.5,
+    tau_bar_s: float = 900.0,
+) -> torch.Tensor:
+    """Implicit cross-ridge subgrid blocked-layer edge braking `du_bar_edge [Nz, N_edges]` [m s^-2].
+
+    Suppresses spurious cross-Andes/cross-Himalaya warm/dry air leakage across Voronoi cell faces
+    below the Lott & Miller (1997) blocked-flow depth `Z_b,e` while vanishing automatically as
+    gray-zone factor `r_og^2 / (1 + r_og^2)` (`r_og = dc_e / 25 km`) approaches kilometer scale.
+    """
+    c0 = mesh.cells_on_edge[:, 0]  # type: ignore[attr-defined]
+    c1 = mesh.cells_on_edge[:, 1]  # type: ignore[attr-defined]
+    dc_e = torch.clamp(mesh.dc_edge, min=1.0)  # type: ignore[attr-defined]
+    sigma_e = torch.maximum(mesh.sigma_topo[c0], mesh.sigma_topo[c1])  # type: ignore[attr-defined]
+    h_bar_e = 2.0 * torch.clamp(sigma_e, min=0.0)
+    active_e = h_bar_e > 100.0
+
+    # Gray-zone scale attenuation vanishing cleanly as dc_e -> 0
+    r_og = dc_e / 25000.0
+    f_gz = (r_og * r_og) / (1.0 + r_og * r_og)
+
+    # Cross-ridge orientation alignment chi_perp in [1 - gamma, 1]
+    # Note: in scvt_mesh.py (Lott & Miller App. A), angle_topo is the principal gradient axis psi_grad
+    gamma_e = torch.clamp(0.5 * (mesh.aniso_topo[c0] + mesh.aniso_topo[c1]), 0.0, 1.0)  # type: ignore[attr-defined]
+    s0 = mesh.sigma_topo[c0]  # type: ignore[attr-defined]
+    s1 = mesh.sigma_topo[c1]  # type: ignore[attr-defined]
+    psi_e = torch.where(s0 >= s1, mesh.angle_topo[c0], mesh.angle_topo[c1])  # type: ignore[attr-defined]
+    theta_n = torch.atan2(mesh.north_normal_edge, mesh.east_normal_edge)  # type: ignore[attr-defined]
+    cos_ang = torch.cos(theta_n - psi_e)
+    chi_perp = (1.0 - gamma_e) + gamma_e * (cos_ang * cos_ang)
+
+    # Edge-averaged height, thickness, density, and Brunt-Vaisala frequency
+    z_rel_e = 0.5 * (z_rel_c[:, c0] + z_rel_c[:, c1])
+    dz_e = 0.5 * (dz_c[:, c0] + dz_c[:, c1])
+    rho_e = 0.5 * (rho_d[:, c0] + rho_d[:, c1])
+    thv_e = 0.5 * (theta_v[:, c0] + theta_v[:, c1])
+    dz_int = torch.clamp(z_rel_e[1:] - z_rel_e[:-1], min=10.0)
+    thv_int = torch.clamp(0.5 * (thv_e[1:] + thv_e[:-1]), min=200.0)
+    n_int = torch.sqrt(torch.clamp((C.GRAVITY / thv_int) * (thv_e[1:] - thv_e[:-1]) / dz_int, 2.5e-5, 1.0e-3))
+    n_e = torch.empty_like(thv_e)
+    n_e[0] = n_int[0]
+    n_e[1:-1] = 0.5 * (n_int[:-1] + n_int[1:])
+    n_e[-1] = n_int[-1]
+
+    # Low-level incident normal flow & blocked-layer depth Z_b,e
+    in_env = (z_rel_e <= torch.clamp(h_bar_e.unsqueeze(0), min=250.0)).to(u_edge.dtype)
+    in_env[:2] = 1.0
+    w_env = rho_e * dz_e * in_env
+    w_sum = torch.clamp(w_env.sum(dim=0), min=1.0)
+    u_low_abs = (w_env * torch.abs(u_edge)).sum(dim=0) / w_sum
+    n_low = (w_env * n_e).sum(dim=0) / w_sum
+    hn_e = n_low * h_bar_e / torch.clamp(u_low_abs, min=0.5)
+    zb_e = torch.where(
+        active_e & (hn_e > HN_CRIT),
+        h_bar_e * torch.clamp(1.0 - HN_CRIT / torch.clamp(hn_e, min=HN_CRIT), min=0.0, max=1.0),
+        torch.zeros_like(h_bar_e),
+    )
+
+    # Unconditionally contractive implicit braking below Z_b,e
+    h_scale = torch.clamp(zb_e + 0.25 * h_bar_e, min=50.0).unsqueeze(0)
+    z_frac = torch.clamp((zb_e.unsqueeze(0) - z_rel_e) / h_scale, min=0.0, max=1.0)
+    coef_e = (float(c_bar) / max(float(tau_bar_s), 1.0)) * f_gz * chi_perp * active_e.to(u_edge.dtype)
+    r_bar = coef_e.unsqueeze(0) * z_frac
+    eff_rate = r_bar / (1.0 + max(float(dt), 0.0) * r_bar)
+    return -eff_rate * u_edge

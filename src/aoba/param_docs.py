@@ -522,6 +522,18 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "海塩・硫酸塩・BC・有機物エアロゾルの降水による除去を、地上降水に比例する一括の係数ではなく、雲内と雲下に分けて計算する（既定 false）。雲内は閉鎖式が各層で作る降水量と捕捉率（Stier et al., 2005）による一次の除去（Jacob et al., 2000; Liu et al., 2001）、雲下は降水の通過量と衝突係数（Croft et al., 2009）による。降水の再蒸発に応じて放出する。enable_mam4_aerosols のときは使わない。",
         "en": "Remove sea salt, sulfate, BC and OC aerosols by separate in-cloud and below-cloud scavenging instead of one bulk coefficient times precipitation (default false). In-cloud removal is a first-order loss driven by the precipitation the closure forms in each layer (Jacob et al., 2000; Liu et al., 2001) with the scavenged shares of Stier et al. (2005); below cloud the falling precipitation collects particles with the coefficients of Croft et al. (2009). Evaporating precipitation releases them. Not used with enable_mam4_aerosols.",
     },
+    "gm_fn10_gamma": {
+        "ja": "Ferrari & Nikurashin (2010) による平均流（ACC 等の強流帯）に対する GM/Redi 渦拡散抑制の強さ γ_FN（既定 1.6）。0 以下で動的抑制と渦エネルギー時間遅れを無効化し、静的な Hallberg (2013) スケール係数へ戻る。",
+        "en": "Ferrari & Nikurashin (2010) cross-jet kinematic suppression strength gamma_FN applied to GM and Redi diffusivities (default 1.6). Values <= 0 disable dynamic jet suppression and eddy-energy lag, reverting to the static Hallberg (2013) factor.",
+    },
+    "gm_eddy_tau_days": {
+        "ja": "予報中規模渦運動エネルギー E_eddy の平衡値 E_eq への厳密指数緩和時定数 τ_eddy [days]（既定 540.0 日）。温暖化・風応力変化に対する南大洋渦補償の時間遅れを表す。",
+        "en": "Exact exponential relaxation timescale tau_eddy [days] for prognostic subgrid mesoscale eddy kinetic energy E_eddy toward thermal-wind equilibrium E_eq (default 540.0 days), capturing Southern Ocean eddy-compensation lag under transient forcing.",
+    },
+    "enable_microsurface_24": {
+        "ja": "陸域地形・海岸線・海洋 SST 勾配および未解像沿岸湧昇冷舌を統合した 24×24（AG6 で約 5 km）2D マイクロサーフェスと、デトレンド波数選択 2D フーリエ周期結合（教師 24×24 3D CRM 向け）および非教師 3D CRM の 1×1 スリム化を有効化（既定 true）。",
+        "en": "Enable the unified 24x24 (~5 km at AG6) land-topography-coastline-ocean 2D microsurface, detrended wavenumber-aware 2D Fourier periodic projection onto 24x24 teacher CRMs, and 1x1 slimming of non-teacher student 3D CRM columns (default true).",
+    },
     "enable_prognostic_ch4_n2o": {
         "ja": "湿地・山火事・土壌・海洋 OMZ からの CH₄ / N₂O 放出と OH・成層圏 UV 消滅を解く温室効果ガス予報を有効化。",
         "en": "Enable prognostic global CH₄ and N₂O budgets balancing natural sources against OH and stratospheric UV sinks.",

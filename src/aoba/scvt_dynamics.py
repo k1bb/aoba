@@ -739,9 +739,11 @@ def _compute_fct_horiz_nsub_from_u(
     eoc = mesh.edges_on_cell
     ow_abs = getattr(mesh, "_fct_abs_outflow_w", None)
     if ow_abs is None or ow_abs.device != u_edge.device or ow_abs.dtype != u_edge.dtype:
+        act_eoc = (mesh.edge_sign_on_cell != 0.0).to(device=u_edge.device, dtype=u_edge.dtype)
         ow_abs = (
-            mesh.dv_edge[eoc] / torch.clamp(mesh.area_cell.unsqueeze(-1), min=1.0)
-        ).to(device=u_edge.device, dtype=u_edge.dtype).contiguous()
+            (mesh.dv_edge[eoc].to(device=u_edge.device, dtype=u_edge.dtype) * act_eoc)
+            / torch.clamp(mesh.area_cell.to(device=u_edge.device, dtype=u_edge.dtype).unsqueeze(-1), min=1.0)
+        ).contiguous()
         setattr(mesh, "_fct_abs_outflow_w", ow_abs)
     # 0.5 factor accounts for ~half of Voronoi cell edges carrying outflow simultaneously
     cfl_est = float((0.5 * dt_abs * (torch.abs(u_edge)[:, eoc] * ow_abs.unsqueeze(0)).sum(dim=-1)).max().item())
@@ -1127,18 +1129,19 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
         om_new = om_old.clone()
         om_new[1:-1] = om_old[1:-1] + dom
 
-        m_next = torch.clamp(
-            m_dag - beta_hevi * dt_ac * (om_new[1:] - om_old[1:] - (om_new[:-1] - om_old[:-1])),
-            min=1.0e-5,
-        )
+        m_raw = m_dag - beta_hevi * dt_ac * (om_new[1:] - om_old[1:] - (om_new[:-1] - om_old[:-1]))
+        low_m = m_raw < 1.0e-5
+        m_next = torch.clamp(m_raw, min=1.0e-5)
         dfTh_z = torch.zeros_like(w_k)
         dfTh_z[1:-1] = thm_w * dom
-        Thm_next = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
+        Thm_raw = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
+        th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=50000.0)
+        Thm_next = torch.where(low_m, th_safe * 1.0e-5, torch.clamp(Thm_raw, min=100.0 * m_next, max=50000.0 * m_next))
 
         w_next = torch.zeros_like(w_k)
         w0_edge = area_e * u_next[0:1] * z0_slope_e
         w_next[0] = ((w0_edge[:, edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]
-        w_next[1:-1] = udotz_next + om_new[1:-1] / rho_dw_safe
+        w_next[1:-1] = torch.clamp(udotz_next + om_new[1:-1] / rho_dw_safe, min=-120.0, max=120.0)
 
         if accum_fluxes:
             uh_accum = uh_accum + uh_k
@@ -1696,12 +1699,12 @@ def _step_scvt_rk3_hevi_impl(
                 Thm_raw = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
                 low_m = m_raw < 1.0e-5
                 m_next = torch.clamp(m_raw, min=1.0e-5)
-                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=30000.0)
-                Thm_next = torch.where(low_m, th_safe * 1.0e-5, Thm_raw)
+                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=50000.0)
+                Thm_next = torch.where(low_m, th_safe * 1.0e-5, torch.clamp(Thm_raw, min=100.0 * m_next, max=50000.0 * m_next))
 
                 w_next = torch.zeros_like(w_k)
                 w_next[0] = (((area_e * u_next[0:1] * z0_slope_e)[:, mesh.edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]
-                w_next[1:-1] = udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8)
+                w_next[1:-1] = torch.clamp(udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8), min=-120.0, max=120.0)
 
                 if stage_idx == 2:
                     uh_accum = uh_accum + uh_k

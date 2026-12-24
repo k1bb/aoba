@@ -157,7 +157,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
         ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 95),
         ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 79),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 18),
-        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 35),
+        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 39),
     ]
     spec_names_by_mod: dict[str, set[str]] = {}
     all_specs = []

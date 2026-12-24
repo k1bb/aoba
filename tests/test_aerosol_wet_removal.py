@@ -28,7 +28,11 @@ from aoba.aerosols import (
 from aoba.surface import SURF_LAND
 from aoba.water_isotopes import WATER_FLUX_PLANES
 
-_DEVS = [torch.device("cpu")] + ([torch.device("cuda")] if torch.cuda.is_available() else [])
+_DEVS = (
+    [torch.device("cpu")]
+    + ([torch.device("cuda")] if torch.cuda.is_available() else [])
+    + ([torch.device("mps")] if (not torch.cuda.is_available() and torch.backends.mps.is_available()) else [])
+)
 _SPECIES = ("q_ss", "q_so4", "q_bc", "q_oc")
 
 
@@ -165,13 +169,16 @@ def test_column_step_with_closure_fluxes() -> None:
         out[dev.type] = torch.stack([getattr(new, n) for n in _SPECIES]).cpu()
     if "cuda" in out:
         assert float((out["cuda"] - out["cpu"]).abs().max() / out["cpu"].abs().max()) < 1.0e-3
+    if "mps" in out:
+        assert float((out["mps"] - out["cpu"]).abs().max() / out["cpu"].abs().max()) < 1.0e-3
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.skipif(not (torch.cuda.is_available() or torch.backends.mps.is_available()), reason="needs a GPU")
 def test_coupled_step_uses_the_closure_fluxes_without_isotopes(monkeypatch) -> None:
     import aoba.aerosols as aer
     from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
 
+    gpu_dev = torch.device("cuda" if torch.cuda.is_available() else "mps")
     wet: dict[str, torch.Tensor] = {}
     for fn in ("_plume_four_species", "_rainout_four_species"):
         orig = getattr(aer, fn)
@@ -190,7 +197,7 @@ def test_coupled_step_uses_the_closure_fluxes_without_isotopes(monkeypatch) -> N
             enable_natural_aerosols=True, enable_water_isotopes=False,
             enable_aerosol_convective_transport=on, enable_aerosol_rainout=on,
         )
-        model = init_aoba_model(cfg, device=torch.device("cuda"))
+        model = init_aoba_model(cfg, device=gpu_dev)
         for name in _SPECIES:
             getattr(model.aerosols, name).fill_(1.0e-9)
         wet.clear()  # Once the step is a CUDA graph, replays update the last recorded outputs in place

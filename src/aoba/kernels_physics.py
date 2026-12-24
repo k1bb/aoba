@@ -5281,10 +5281,10 @@ kernel void scvt_rk3_prep_cell(
         float q_v = q_load[idx];
 
         float rho_v = m_v / dz_v;
-        float thm_v = T_v / max(m_v, 1.0e-4f);
+        float thm_v = T_v / max(m_v, 1.0e-6f);
         float arg = max((T_v / dz_v) * inv_pref_rd, 1.0e-7f);
         float p_v = p_ref * exp2(gamma * log2(arg));
-        float dp_v = gamma * p_v / max(T_v, 1.0e-3f);
+        float dp_v = gamma * p_v / max(T_v, 1.0e-6f);
         float rtot_v = rho_v * q_v;
         float q_odz = q_v / dz_v;
 
@@ -5341,7 +5341,7 @@ kernel void scvt_rk3_prep_cell(
                 float du_prev = -fac_p_prev * c_up_prev * thw - fac_g_prev * q_odz_up_prev;
                 float cp_prev = du_prev * inv_piv_prev;
                 hevi_b4[(m - 1u) * nc + c] = float4(inv_piv_prev, cp_prev, thm_w_prev, inv_rdw_prev);
-                inv_m = 1.0f / (diag_m - dl_m * cp_prev);
+                inv_m = 1.0f / max(diag_m - dl_m * cp_prev, 0.1f);
             }
             hevi_a4[midx] = float4(
                 rdw,
@@ -5455,15 +5455,15 @@ kernel void scvt_rk3_prep_cell_tz8(
         float dzb = dz_c[idxb];
         float qb = q_load[idxb];
         rho_prev = mb / dzb;
-        thm_prev = Tb / max(mb, 1.0e-4f);
+        thm_prev = Tb / max(mb, 1.0e-6f);
         rtot_prev = rho_prev * qb;
         q_over_dz_prev = qb / dzb;
         float argb = max((Tb / dzb) * inv_pref_rd, 1.0e-7f);
         float pb = p_ref * exp2(gamma * log2(argb));
-        dp_prev = gamma * pb / max(Tb, 1.0e-3f);
+        dp_prev = gamma * pb / max(Tb, 1.0e-6f);
         if (k0 >= 2u) {
             uint idxm2 = (k0 - 2u) * nc + c;
-            float thm_m2 = Thm_s[idxm2] / max(m_s[idxm2], 1.0e-4f);
+            float thm_m2 = Thm_s[idxm2] / max(m_s[idxm2], 1.0e-6f);
             thm_w_prev = 0.5f * (thm_m2 + thm_prev);
         }
         if (kb < k_stop) {
@@ -5498,10 +5498,10 @@ kernel void scvt_rk3_prep_cell_tz8(
                 float q_v = q_load[idx];
 
                 float rho_v = m_v / dz_v;
-                float thm_v = T_v / max(m_v, 1.0e-4f);
+                float thm_v = T_v / max(m_v, 1.0e-6f);
                 float arg = max((T_v / dz_v) * inv_pref_rd, 1.0e-7f);
                 float p_v = p_ref * exp2(gamma * log2(arg));
-                float dp_v = gamma * p_v / max(T_v, 1.0e-3f);
+                float dp_v = gamma * p_v / max(T_v, 1.0e-6f);
                 float rtot_v = rho_v * q_v;
                 float q_odz = q_v / dz_v;
 
@@ -5551,7 +5551,7 @@ kernel void scvt_rk3_prep_cell_tz8(
                     float du_m = 0.0f;
                     if (m + 1u < n_int) {
                         uint idx_p1 = (k + 1u) * nc + c;
-                        float thm_p1 = Thm_s[idx_p1] / max(m_s[idx_p1], 1.0e-4f);
+                        float thm_p1 = Thm_s[idx_p1] / max(m_s[idx_p1], 1.0e-6f);
                         float thw_next = 0.5f * (thm_v + thm_p1);
                         du_m = -fac_p * dp_v * thw_next - fac_g * q_odz;
                     }
@@ -5600,7 +5600,9 @@ kernel void scvt_rk3_prep_cell_tz8(
     float c_prev = 0.0f;
     for (uint p = 0u; p < lz; ++p) {
         float4 m4 = sm_m[p * 32u + tx];
-        c_prev = fma(m4.x, c_prev, m4.y) / fma(m4.z, c_prev, m4.w);
+        float den_m = fma(m4.z, c_prev, m4.w);
+        float safe_den = (fabs(den_m) < 1.0e-12f) ? ((den_m >= 0.0f) ? 1.0e-12f : -1.0e-12f) : den_m;
+        c_prev = clamp(fma(m4.x, c_prev, m4.y) / safe_den, -0.99f, 0.99f);
     }
 
     AOBA_UNROLL
@@ -5609,7 +5611,7 @@ kernel void scvt_rk3_prep_cell_tz8(
         if (k > 0u && k < k1) {
             uint m = k - 1u;
             float dl_v = (m > 0u) ? dl_r[s] : 0.0f;
-            float inv_piv = 1.0f / (diag_r[s] - dl_v * c_prev);
+            float inv_piv = 1.0f / max(diag_r[s] - dl_v * c_prev, 0.1f);
             float cp_m = (m + 1u < n_int) ? (du_r[s] * inv_piv) : 0.0f;
             c_prev = cp_m;
             hevi_b4[m * nc + c] = float4(inv_piv, cp_m, thw_r[s], inv_rdw_r[s]);
@@ -9303,10 +9305,10 @@ kernel void crm_distill_closure_col(
         eis_col = lts_col - gamma_m_850 * max(z_700_tr - z_lcl_tr, 0.0f);
     }
     float t_0_tr_sc = (nz_c > 0u) ? clamp(thl_tr_col[0] * max(exner[c_u], 0.005f), 200.0f, 330.0f) : 200.0f;
-    float w_cold_mbl = clamp((t_0_tr_sc - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f) * clamp((284.15f - t_0_tr_sc) * (1.0f / 6.0f), 0.0f, 1.0f);
-    float w_warm_col = clamp((t_0_tr_sc - 284.15f) * (1.0f / 6.0f), 0.0f, 1.0f);
-    float eis_thr_col = 1.15f - 1.15f * w_cold_mbl;
-    float w_eis_col = clamp((eis_col - eis_thr_col) * (1.0f / 3.2f), 0.0f, 1.0f) * clamp((t_0_tr_sc - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f);
+    float w_cold_mbl = clamp((t_0_tr_sc - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f) * clamp((291.15f - t_0_tr_sc) * (1.0f / 7.0f), 0.0f, 1.0f);
+    float w_warm_col = clamp((t_0_tr_sc - 291.15f) * (1.0f / 7.0f), 0.0f, 1.0f);
+    float eis_thr_col = 1.08f - 0.98f * w_cold_mbl;
+    float w_eis_col = clamp((eis_col - eis_thr_col) * (1.0f / 2.55f), 0.0f, 1.0f) * clamp((t_0_tr_sc - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f);
     float dz01_tr = (nz_c >= 2u) ? max(0.5f * (dz_c[N_u + c_u] + dz_c[c_u]), 20.0f) : 100.0f;
     float dth01_dz = (nz_c >= 2u) ? ((thl_tr_col[1] - thl_tr_col[0]) / dz01_tr) : 0.0f;
     float dz13_tr = (nz_c >= 4u) ? max(0.5f * dz_c[N_u + c_u] + dz_c[2u * N_u + c_u] + 0.5f * dz_c[3u * N_u + c_u], 40.0f) : dz01_tr;
@@ -11792,7 +11794,8 @@ kernel void land_carbon_cn_fire_prep_tile(
         float cost_fix = clamp(10.0f / max(exp(ex_b), 1.0e-3f), 6.2f, 5000.0f);
         float f_nmin_inhib = 1.0f / (1.0f + nmin_av / 0.005f);
         float c_bnf_cap = (0.085f * pos_in) * f_nmin_inhib;
-        bnf_sym = min(d_n_rem, c_bnf_cap / cost_fix);
+        float bnf_rate_cap = (0.0018f * dt_yr) * f_mst[0] * f_frz[0];
+        bnf_sym = min(min(d_n_rem, c_bnf_cap / cost_fix), bnf_rate_cap);
         float c_bnf_spent = bnf_sym * cost_fix;
         float f_t_bnf = clamp(10.0f / cost_fix, 0.0f, 1.0f);
         float f_moss_t = 1.0f / (1.0f + exp(-(t0_c + 1.0f) * 0.4f));
@@ -13316,7 +13319,7 @@ kernel void aerosol_rainout_col(
         float dm = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
         float q_l = max(flux[7u * plane + idx], 0.0f) * rho_d[idx] / dt / f_par.z;
         float k_r = f_par.y + q_l;
-        float f_in = (q_l / k_r) * (1.0f - exp(-k_r * dt));
+        float f_in = (q_l / k_r) * _aoba_neg_expm1_neg(k_r * dt);
         float p_in = p + max(flux[8u * plane + idx], 0.0f);
         float e = min(max(flux[9u * plane + idx], 0.0f) * dm, p_in);
         float p_mean = 0.5f * (p + p_in - e);
@@ -13327,7 +13330,10 @@ kernel void aerosol_rainout_col(
             float chi = max(q_io[ulong(t) * plane + idx], 0.0f);
             float r = r_phase[(ph * n_tr + t) * nc + c];
             float cw = c_wash[(liq ? 0u : n_tr) + t];
-            float lost = chi * (1.0f - (1.0f - r * f_in) * exp(-cw * p_mean));
+            float cp_arg = cw * p_mean;
+            float ew = exp(-cp_arg);
+            float om_ew = _aoba_neg_expm1_neg(cp_arg);
+            float lost = chi * (r * f_in * ew + om_ew);
             a[t] += lost * dm;
             float rel = (p_in > 1.0e-12f) ? a[t] * (e / p_in) : 0.0f;
             q_io[ulong(t) * plane + idx] = chi - lost + rel / dm;

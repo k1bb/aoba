@@ -591,6 +591,18 @@ def step_mynn_level25(
 
     k_m_int = torch.clamp(l_master * q_int * s_m, 0.0, 500.0)  # Eddy viscosity at k+1/2 [m^2 s^-1]
     k_h_int = torch.clamp(l_master * q_int * s_h, 0.0, 500.0)  # Eddy diffusivity at k+1/2 [m^2 s^-1]
+    # Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.14c):
+    # vanishes identically when dz_int <= 35 m (LES / fine CRM).
+    z_int_rel = z_w[1:-1] - z_w[0:1]
+    q_ci_lo = q_c[:-1] + q_i[:-1]
+    dthl_inv = theta_l[1:] - theta_l[:-1]
+    dqn_inv = q_n[1:] - q_n[:-1]
+    is_sc_inv = (z_int_rel <= 2600.0) & (q_ci_lo > 1.0e-5) & (dthl_inv > 1.2) & (dqn_inv < -3.0e-4)
+    dz_excess = torch.clamp(dz_int / 35.0 - 1.0, min=0.0)
+    inv_str = torch.clamp((dthl_inv - 1.2) / 3.5, min=0.0, max=1.0)
+    f_inv = torch.where(is_sc_inv, 1.0 / (1.0 + 0.55 * dz_excess * inv_str), torch.ones_like(k_h_int))
+    k_h_int = k_h_int * f_inv
+    k_m_int = k_m_int * (0.5 + 0.5 * f_inv)
     rho_int = 0.5 * (rho_d[1:] + rho_d[:-1])
 
     # Interpolate shear production, buoyancy production, and L to full levels for q^2 update (Eq. 8.163)

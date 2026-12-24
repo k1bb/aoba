@@ -1435,7 +1435,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             t_flat = t.cpu().reshape(t.shape[0], nc_old, n_sub_old)
             if atm_h_idx is not None:
                 t_flat = t_flat.index_select(1, atm_h_idx)
-            if n_sub_new != n_sub_old:
+            if n_sub_new == 1 and n_sub_old > 1:
+                t_flat = t_flat.mean(dim=2, keepdim=True)
+            elif n_sub_new != n_sub_old:
                 t_flat = t_flat.index_select(2, s_idx)
             return t_flat.reshape(t.shape[0], m_sub_new).contiguous()
 
@@ -1683,7 +1685,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 _ov = ck_og.get(_ok)
                 if isinstance(_ov, torch.Tensor) and _ov.ndim == 2 and int(_ov.shape[1]) == ocn_nc_new:
                     setattr(model.ogcm, _ok, _ov.cpu().index_select(1, og_perm_idx).to(device=ocn_dev))
-            for _ok1 in ("eta", "h_bl", "m_seaice_prev", "swe_seaice_prev"):
+            for _ok1 in ("eta", "h_bl", "m_seaice_prev", "swe_seaice_prev", "e_eddy"):
                 _ov1 = ck_og.get(_ok1)
                 if isinstance(_ov1, torch.Tensor) and _ov1.ndim == 1 and int(_ov1.shape[0]) == ocn_nc_new:
                     setattr(model.ogcm, _ok1, _ov1.cpu().index_select(0, og_perm_idx).to(device=ocn_dev))
