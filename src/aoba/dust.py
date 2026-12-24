@@ -345,3 +345,37 @@ def step_dust_two_mode_column(
         alpha_scav=ALPHA_WET_SCAV_COARSE,
     )
     return q_fine_new, q_coarse_new, torch.clamp(q_fine_new + q_coarse_new, min=0.0, max=1.0e-3)
+
+
+def dust_two_mode_budget(
+    q_fine_pre: torch.Tensor,
+    q_coarse_pre: torch.Tensor,
+    q_fine_post: torch.Tensor,
+    q_coarse_post: torch.Tensor,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    f_dust_emit: torch.Tensor,
+    precip_rate: torch.Tensor,
+    dt: float,
+) -> torch.Tensor:
+    """Emission, dry and wet deposition `[3, N]` [kg m^-2 s^-1] of one `step_dust_two_mode_column` call.
+
+    The dry flux is the implicit surface flux, from the lowest layer before its washout; wet removal is the rest of the
+    column loss, summed layer by layer.
+    """
+    m_k = torch.clamp(rho_d * dz_c, min=1.0e-3)
+    e_pos = torch.clamp(f_dust_emit, min=0.0)
+    p_pos = torch.clamp(precip_rate, min=0.0)
+    dry = torch.zeros_like(e_pos)
+    wet = torch.zeros_like(e_pos)
+    for q0, q1, frac, v_s, v_d, alpha in (
+        (q_fine_pre, q_fine_post, DUST_FINE_EMIS_FRAC, V_SETTLE_DUST_FINE, V_DEP_DUST_FINE, ALPHA_WET_SCAV_FINE),
+        (q_coarse_pre, q_coarse_post, DUST_COARSE_EMIS_FRAC, V_SETTLE_DUST_COARSE, V_DEP_DUST_COARSE, ALPHA_WET_SCAV_COARSE),
+    ):
+        loss = ((m_k * (torch.clamp(q0, min=0.0) - q1)).sum(dim=0) + dt * frac * e_pos) / dt
+        wash_0 = torch.exp(-alpha * p_pos * dt)
+        d_m = rho_d[0] * (v_s + v_d) * q1[0] / torch.clamp(wash_0, min=1.0e-20)
+        d_m = torch.clamp(torch.minimum(d_m, loss), min=0.0)
+        dry = dry + d_m
+        wet = wet + torch.clamp(loss - d_m, min=0.0)
+    return torch.stack([e_pos, dry, wet], dim=0)

@@ -3665,6 +3665,19 @@ $$
 
 Here $R_i$ is $0.85 / 0.75 / 0.10$ in liquid ($T > 0\ {}^\circ\mathrm{C}$), mixed-phase, and ice ($T \le -35\ {}^\circ\mathrm{C}$) cloud for sulfate, OC, and aged BC, $0.99 / 0.75 / 0.10$ for sea salt, and $0.40 / 0.40 / 0.10$ for fresh BC (Stier et al., 2005, Table 3); $c_i$ is $10^{-3}$ (rain) and $5\times10^{-3}\ \mathrm{m^2\ kg^{-1}}$ (snow), and $10^{-1}$ for sea salt in rain (Croft et al., 2009, Table 1). The scavenged tracer $A_{i,k}$ falls with the precipitation, and the share $E_k/P_k^{\mathrm{in}}$ that evaporates in a layer is released there, so the column closes to round-off. Both options are off by default, act where the OSSP closure runs, and are not used by the modal scheme (`enable_mam4_aerosols`).
 
+When `enable_radionuclide_tracers = true`, two passive tracers test vertical transport and wet removal: $^{222}\mathrm{Rn}$, a gas from soils, and its decay product $^{210}\mathrm{Pb}$, which rides on submicron aerosol (number mixing ratios $n$ $[\mathrm{atoms\ kg^{-1}}]$; Jacob et al., 1997):
+
+$$
+\begin{aligned}
+\frac{\partial n_{\mathrm{Rn}}}{\partial t} &= \mathcal{T}(n_{\mathrm{Rn}}) + \frac{\delta_{k,0}\,F_{\mathrm{Rn}}}{\Delta m_0} - \lambda_{\mathrm{Rn}} n_{\mathrm{Rn}}, \qquad
+\frac{\partial n_{\mathrm{Pb}}}{\partial t} = \mathcal{T}(n_{\mathrm{Pb}}) + \lambda_{\mathrm{Rn}} n_{\mathrm{Rn}} - \lambda_{\mathrm{Pb}} n_{\mathrm{Pb}} - \mathcal{D}_{\mathrm{SO_4}}(n_{\mathrm{Pb}})
+\end{aligned} \tag{10.4i}
+$$
+
+$\mathcal{T}$ is the transport of the aerosols (SCVT FCT, Eq. 10.4g mixing and, when enabled, the convective plume, where $R_u = 0$ for $^{222}\mathrm{Rn}$ and $0.99$ for $^{210}\mathrm{Pb}$), $\mathcal{D}_{\mathrm{SO_4}}$ the settling, dry deposition, and wet removal of sulfate, and the half-lives are $3.8235\ \mathrm{d}$ and $22.2\ \mathrm{yr}$. $F_{\mathrm{Rn}}$ is $10^4\ \mathrm{atoms\ m^{-2}\ s^{-1}}$ on land within $60^\circ$ of the equator, $50$ on land at $60$–$70^\circ$ and over open ocean within $70^\circ$, and zero poleward and over ice sheets; below $0\ {}^\circ\mathrm{C}$ land emits one third.
+
+When `enable_aerosol_budget = true`, the emission, dry deposition, and wet deposition of the four species, dust, and $^{210}\mathrm{Pb}$ are integrated every step, and `monthly.zarr` holds their exact time means (`emis_*`, `drydep_*`, `wetdep_*`) and the column loads (`load_*`). Dry deposition is the implicit surface flux; wet deposition is the rest of the column loss, layer by layer, plus what Eq. (10.4h) and the plume deposit.
+
 Wildfire BC and OC emissions are lofted uniformly across $[0, z_{\mathrm{plume}}]$ according to Byram fireline intensity $I_B\ [\mathrm{kW\ m^{-1}}]$ (Freitas et al., 2007; Val Martin et al., 2012), while biogenic SOA enters the lowest layer:
 
 $$

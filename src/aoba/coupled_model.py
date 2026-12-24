@@ -24,6 +24,7 @@ import copy
 from dataclasses import dataclass, field, fields
 import math
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 import torch
@@ -42,6 +43,7 @@ from aoba.crm import CRMState, SPTendencies, compute_crm_curtain_azimuth, step_c
 from aoba.dust import (
     DUST_LEGACY_RESTART_FINE_FRAC,
     compute_dust_emission_sub,
+    dust_two_mode_budget,
     step_dust_column,
     step_dust_two_mode_column,
 )
@@ -201,6 +203,8 @@ class AOBAConfig:
     enable_bvoc_soa: bool = True             # EEO forest BVOC (isoprene/monoterpene) -> SOA -> CCN feedback
     enable_aerosol_convective_transport: bool = False  # Aerosols ride the closure's convective plume with in-plume scavenging
     enable_aerosol_rainout: bool = False     # In-cloud and below-cloud scavenging by the closure's layer precipitation, instead of the bulk washout
+    enable_aerosol_budget: bool = False      # Accumulate emission, dry and wet deposition of the bulk aerosols and dust each step for monthly budgets
+    enable_radionuclide_tracers: bool = False  # Passive 222Rn and 210Pb (Jacob et al., 1997) to test transport and wet removal
     enable_prognostic_ch4_n2o: bool = False  # Prognostic natural CH4 (wetland/fire/OH) & N2O (soil/ocean/UV) cycles
     enable_silicate_weathering: bool = False # Carbonate-silicate weathering CO2 thermostat & riverine alkalinity
     enable_co2_3d_transport: bool = False    # 3D SCVT FCT CO2 transport (Keeling Curve) when co2_mode="prognostic"
@@ -2215,6 +2219,16 @@ def init_aoba_model(
             o3_file_path=cfg.o3_file_path,
         ),
     )
+    if model.aerosols is not None and (bool(cfg.enable_aerosol_budget) or bool(cfg.enable_radionuclide_tracers)):
+        from aoba.aerosols import init_aerosol_budget, init_radionuclide_tracers
+
+        if bool(getattr(cfg, "enable_mam4_aerosols", False)):
+            warnings.warn("enable_aerosol_budget and enable_radionuclide_tracers are not used with enable_mam4_aerosols", stacklevel=2)
+        else:
+            if bool(cfg.enable_aerosol_budget):
+                init_aerosol_budget(model.aerosols)
+            if bool(cfg.enable_radionuclide_tracers):
+                init_radionuclide_tracers(model.aerosols, mesh.lat_cell)
     if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
         from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
 
@@ -7534,6 +7548,13 @@ def step_aoba_model(
         atmos.q_dust_fine = qd_base * DUST_LEGACY_RESTART_FINE_FRAC
         atmos.q_dust_coarse = qd_base * (1.0 - DUST_LEGACY_RESTART_FINE_FRAC)
     has_aero_adv = bool((bool(cfg.enable_natural_aerosols) or bool(cfg.enable_anthro_aerosols)) and model.aerosols is not None)
+    # Advected aerosol-state fields: the four species, then the optional 222Rn and 210Pb
+    _aero_adv_names: tuple[str, ...] = (
+        ("q_ss", "q_so4", "q_bc", "q_oc")
+        + tuple(n for n in ("q_rn222", "q_pb210") if getattr(model.aerosols, n, None) is not None)
+        if has_aero_adv else ()
+    )
+    n_aero_adv = len(_aero_adv_names)
     has_o3_adv = bool(str(cfg.o3_mode).strip().lower() == "prognostic" and model.ozone is not None)
     has_nox_adv = bool(model.meso_nox is not None)
     has_co2_adv = bool(
@@ -7629,7 +7650,7 @@ def step_aoba_model(
 
     _adv_idx_key = (
         has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv,
-        has_co2_adv, has_iso_adv, has_gcrm_6c_adv, has_gcrm_2m_adv,
+        has_co2_adv, has_iso_adv, has_gcrm_6c_adv, has_gcrm_2m_adv, n_aero_adv,
     )
     _adv_part_cached = model.rad_cache.get("_adv_trop_part_cache")
     if _adv_part_cached is None or _adv_part_cached[0] != _adv_idx_key:
@@ -7641,8 +7662,8 @@ def step_aoba_model(
             _passive_s.update((_iq_s, _iq_s + 1))
             _iq_s += 2
         if has_aero_adv:
-            _passive_s.update(range(_iq_s, _iq_s + 4))
-            _iq_s += 4
+            _passive_s.update(range(_iq_s, _iq_s + n_aero_adv))
+            _iq_s += n_aero_adv
         if has_o3_adv:
             _passive_s.add(_iq_s)
             _iq_s += 1
@@ -8001,8 +8022,8 @@ def step_aoba_model(
             opt_out.extend([qf, qc_d, qf + qc_d])
             iq += 2
         if has_aero_adv:
-            opt_out.extend([q_adv[iq], q_adv[iq + 1], q_adv[iq + 2], q_adv[iq + 3]])
-            iq += 4
+            opt_out.extend(q_adv[iq : iq + n_aero_adv])
+            iq += n_aero_adv
         if has_o3_adv:
             opt_out.append(q_adv[iq] if chem_phase in (1, 2) else q_adv[iq].clamp_(min=1.0e-10, max=4.0e-5))
             iq += 1
@@ -8061,7 +8082,7 @@ def step_aoba_model(
     if has_dust_adv:
         hdyn_in.extend([atmos.q_dust_fine, atmos.q_dust_coarse])
     if has_aero_adv:
-        hdyn_in.extend([model.aerosols.q_ss, model.aerosols.q_so4, model.aerosols.q_bc, model.aerosols.q_oc])
+        hdyn_in.extend([getattr(model.aerosols, n) for n in _aero_adv_names])
     if has_o3_adv:
         hdyn_in.append(model.ozone.o3_vmr)
     if has_nox_adv:
@@ -8104,7 +8125,7 @@ def step_aoba_model(
             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_hdyn, round(float(dt), 6),
             round(float(sp_div_len_m), 1), round(float(sp_qv_len_m), 1), round(float(nu_div_sp), 1),
             bool(getattr(cfg, "enable_oro_gwd", True)), bool(cfg.enable_nonoro_gwd), do_mol_diff, k_mol_s,
-            has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv,
+            has_dust_adv, has_aero_adv, n_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv,
             has_gcrm_6c_adv, has_gcrm_2m_adv, has_sp_gw, k_top_crm_sp,
             _nsub_adv_full, _nsub_adv_trop, _want_ac_rms,
             bool(getattr(cfg, "enable_fp16_fast_dynamics", True)),
@@ -8115,7 +8136,7 @@ def step_aoba_model(
             warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True,
             pool_tag=(
                 f"super_hdyn_p{chem_phase}_k{k_eff}_t"
-                f"{int(has_dust_adv)}{int(has_aero_adv)}{int(has_o3_adv)}"
+                f"{int(has_dust_adv)}{int(has_aero_adv)}{n_aero_adv}{int(has_o3_adv)}"
                 f"{int(has_nox_adv)}{int(has_co2_adv)}{int(has_iso_adv)}"
                 f"{'_rms' if _want_ac_rms else ''}_{_m_cg_uid}"
             ),
@@ -8147,8 +8168,9 @@ def step_aoba_model(
         atmos.q_dust_fine, atmos.q_dust_coarse, atmos.q_dust = hdyn_out[oi], hdyn_out[oi + 1], hdyn_out[oi + 2]
         oi += 3
     if has_aero_adv:
-        model.aerosols.q_ss, model.aerosols.q_so4, model.aerosols.q_bc, model.aerosols.q_oc = hdyn_out[oi : oi + 4]
-        oi += 4
+        for j_a, n_a in enumerate(_aero_adv_names):
+            setattr(model.aerosols, n_a, hdyn_out[oi + j_a])
+        oi += n_aero_adv
     if has_o3_adv:
         model.ozone.o3_vmr = hdyn_out[oi]
         oi += 1
@@ -12206,6 +12228,7 @@ def step_aoba_model(
             u10_c = _sub_to_cell(u10_sm, nc, n_sub)
             f_dust_dep_o = torch.zeros(nc, device=arho_i.device, dtype=arho_i.dtype)
             qdf_o, qdc_o, qdt_o = qdf_i, qdc_i, qdf_i
+            du_budget_o = None
             if _do_dust:
                 _f_water_du = _cell_to_sub(flake_i, nc, n_sub) if flake_i is not None else None
                 if fwet_i is not None:
@@ -12229,6 +12252,9 @@ def step_aoba_model(
                 )
                 du_post = (dm_du * torch.clamp(qdt_o, min=0.0)).sum(dim=0)
                 f_dust_dep_o = torch.clamp((du_pre + dt * f_du_ec - du_post) / max(dt, 1.0), min=0.0)
+                du_budget_o = None if model.aerosols is None or model.aerosols.budget_acc is None else dust_two_mode_budget(
+                    qdf_i, qdc_i, qdf_o, qdc_o, arho_i, atmos.dz_c, f_du_ec, rn_c_i + sn_c_i, dt
+                )
 
             _sc5 = torch.stack([evap_s_i, shf_s_i, gpp_s_i, trad_s_i, fice_s_i], dim=0).reshape(5, nc, n_sub).mean(dim=-1)
             evap_c, shf_c, gpp_c, trad_c, fice_c = _sc5.unbind(dim=0)
@@ -12342,6 +12368,7 @@ def step_aoba_model(
                     q_dust_3d=(qdt_o if _do_dust else None),
                     water_flux=(flux_iso_i if bool(cfg.enable_aerosol_convective_transport) else None),
                     rainout_flux=(flux_iso_i if bool(cfg.enable_aerosol_rainout) else None),
+                    dust_budget_kgm2s=du_budget_o,
                 )
             if _do_snow_bc:
                 sfc_cp = copy.copy(sfc_sub)
@@ -12634,6 +12661,7 @@ def step_aoba_model(
                 explicit_t_idx=(model.lightning_distill.slot_cell_ids if model.lightning_distill is not None else None),
             )
         f_dust_dep_cell = None
+        dust_budget_cell = None
         u_star_cell = _sub_to_cell(sfc_diag_sub.u_star, nc, n_sub)
         f_snow_cell = _sub_to_cell(sfc_diag_sub.f_snow_land, nc, n_sub)
         u10_sub_mag = torch.hypot(u_sub_0, v_sub_0)
@@ -12672,6 +12700,7 @@ def step_aoba_model(
             f_dust_emit_c = _sub_to_cell(f_dust_sub, nc, n_sub)
             dm_dust_c = torch.clamp(atmos.rho_d * atmos.dz_c, min=0.0)
             dust_col_pre = (dm_dust_c * torch.clamp(atmos.q_dust_fine + atmos.q_dust_coarse, min=0.0)).sum(dim=0)
+            q_du_f_pre, q_du_c_pre = atmos.q_dust_fine, atmos.q_dust_coarse
             atmos.q_dust_fine, atmos.q_dust_coarse, atmos.q_dust = step_dust_two_mode_column(
                 q_dust_fine=atmos.q_dust_fine,
                 q_dust_coarse=atmos.q_dust_coarse,
@@ -12685,6 +12714,10 @@ def step_aoba_model(
             )
             dust_col_post = (dm_dust_c * torch.clamp(atmos.q_dust, min=0.0)).sum(dim=0)
             f_dust_dep_cell = torch.clamp((dust_col_pre + dt * f_dust_emit_c - dust_col_post) / max(dt, 1.0), min=0.0)
+            dust_budget_cell = None if model.aerosols is None or model.aerosols.budget_acc is None else dust_two_mode_budget(
+                q_du_f_pre, q_du_c_pre, atmos.q_dust_fine, atmos.q_dust_coarse, atmos.rho_d, atmos.dz_c,
+                f_dust_emit_c, rain_new + snow_new, dt,
+            )
         _sfc_cell_5 = torch.stack(
             [sfc_diag_sub.evap, sfc_diag_sub.shf, sfc_diag_sub.gpp, sfc_diag_sub.t_rad_sfc, sfc_diag_sub.f_seaice],
             dim=0,
@@ -13178,6 +13211,7 @@ def step_aoba_model(
                 enable_mam4_aerosols=bool(getattr(cfg, "enable_mam4_aerosols", False)),
                 water_flux=(flux_iso if bool(cfg.enable_aerosol_convective_transport) else None),
                 rainout_flux=(flux_iso if bool(cfg.enable_aerosol_rainout) else None),
+                dust_budget_kgm2s=dust_budget_cell,
             )
         # 8b-2. SNICAR Snow/Sea-Ice BC + Dust Albedo Darkening (Flanner et al., 2007, 2009)
         if bool(cfg.enable_snow_bc_darkening):

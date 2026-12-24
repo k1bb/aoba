@@ -2123,6 +2123,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         for k, v in ckpt["aerosols"].items():
             if not hasattr(model.aerosols, k):
                 continue
+            # The active config decides on 222Rn/210Pb, and budget integrals start afresh
+            if k in ("budget_acc", "budget_acc_s") or (k in ("q_rn222", "q_pb210") and (v is None or getattr(model.aerosols, k) is None)):
+                continue
             if not isinstance(v, torch.Tensor):
                 setattr(model.aerosols, k, v)
             elif v.ndim == 2 and int(v.shape[0]) == nz_old and int(v.shape[1]) == nc_old:
@@ -3079,6 +3082,10 @@ def _build_monthly_mean_xarray(
         "aod_ss": "1", "aod_so4": "1", "aod_bc": "1", "aod_oc": "1",
         "ccn_aero_m3": "m-3", "dust_col_kgm2": "kg m-2",
         "emis_ss_kgm2s": "kg m-2 s-1", "emis_so4_kgm2s": "kg m-2 s-1",
+        **{f"{f}_{sp}_kgm2s": "kg m-2 s-1" for f in ("emis", "drydep", "wetdep") for sp in ("ss", "so4", "bc", "oc", "dust")},
+        **{f"load_{sp}_kgm2": "kg m-2" for sp in ("ss", "so4", "bc", "oc")},
+        "emis_rn222_bq_m2s": "Bq m-2 s-1", "drydep_pb210_bq_m2s": "Bq m-2 s-1", "wetdep_pb210_bq_m2s": "Bq m-2 s-1",
+        "rn222_sfc_bq_kg": "Bq kg-1", "pb210_sfc_mbq_kg": "mBq kg-1", "rn222_col_bq_m2": "Bq m-2", "pb210_col_bq_m2": "Bq m-2",
         "o3_sfc_ppbv": "ppbv", "o3_tropo_du": "DU", "o3_drydep": "kg m-2 s-1",
         "co2_sfc_ppmv": "ppmv",
         "d18o_precip_permil": "permil", "d18o_snow_permil": "permil",
@@ -3133,7 +3140,10 @@ def _build_monthly_mean_xarray(
         "sw2_dif_sfc": "W m-2",
         "lw_dn_sfc": "W m-2",
     }
-    units_3d = {"temp": "K", "pres": "Pa", "q_v": "kg kg-1", "u_zonal": "m s-1", "v_merid": "m s-1"}
+    units_3d = {
+        "temp": "K", "pres": "Pa", "q_v": "kg kg-1", "u_zonal": "m s-1", "v_merid": "m s-1",
+        "rn222_bq_kg": "Bq kg-1", "pb210_mbq_kg": "mBq kg-1",
+    }
     units_3d_ocn = {
         "ocn_temp": "K",
         "ocn_sal": "psu",
@@ -5373,6 +5383,25 @@ def main() -> None:
                         sample["ccn_aero_m3"] = ae_s.ccn_aero_m3
                         sample["emis_ss_kgm2s"] = ae_s.emis_ss_kgm2s
                         sample["emis_so4_kgm2s"] = ae_s.emis_so4_kgm2s
+                        # Budget: fluxes averaged over every step since the last sample (emis_ss, emis_so4 replace the snapshots)
+                        from aoba.aerosols import PB210_LAMBDA_S, RN222_LAMBDA_S, read_budget_means
+
+                        for bk, bv in read_budget_means(ae_s).items():
+                            if bk.endswith("rn222") or bk.endswith("pb210"):
+                                if ae_s.q_rn222 is None:
+                                    continue
+                                sample[f"{bk}_bq_m2s"] = bv * (RN222_LAMBDA_S if bk.endswith("rn222") else PB210_LAMBDA_S)
+                            else:
+                                sample[f"{bk}_kgm2s"] = bv
+                        m_air_ae = model.atmos.rho_d * model.atmos.dz_c
+                        if ae_s.budget_acc is not None:
+                            for sp_ae in ("ss", "so4", "bc", "oc"):
+                                sample[f"load_{sp_ae}_kgm2"] = (m_air_ae * getattr(ae_s, f"q_{sp_ae}")).sum(dim=0)
+                        if ae_s.q_rn222 is not None and ae_s.q_pb210 is not None:
+                            sample["rn222_sfc_bq_kg"] = RN222_LAMBDA_S * ae_s.q_rn222[0]
+                            sample["pb210_sfc_mbq_kg"] = 1.0e3 * PB210_LAMBDA_S * ae_s.q_pb210[0]
+                            sample["rn222_col_bq_m2"] = RN222_LAMBDA_S * (m_air_ae * ae_s.q_rn222).sum(dim=0)
+                            sample["pb210_col_bq_m2"] = PB210_LAMBDA_S * (m_air_ae * ae_s.q_pb210).sum(dim=0)
                     if getattr(model.atmos, "q_dust", None) is not None:
                         sample["dust_col_kgm2"] = (model.atmos.rho_d * model.atmos.q_dust * model.atmos.dz_c).sum(dim=0)
                     if getattr(model, "water_isotopes", None) is not None:
@@ -5438,6 +5467,12 @@ def main() -> None:
                     })
                     if model.ozone is not None:
                         sample["o3_vmr"] = model.ozone.o3_vmr
+                    _ae3 = getattr(model, "aerosols", None)
+                    if _ae3 is not None and _ae3.q_rn222 is not None and _ae3.q_pb210 is not None:
+                        from aoba.aerosols import PB210_LAMBDA_S, RN222_LAMBDA_S
+
+                        sample["rn222_bq_kg"] = RN222_LAMBDA_S * _ae3.q_rn222
+                        sample["pb210_mbq_kg"] = 1.0e3 * PB210_LAMBDA_S * _ae3.q_pb210
                     if model.ogcm is not None:
                         og = model.ogcm
                         ocn_mesh_z = model.ocn_mesh if model.ocn_mesh is not None else model.mesh
