@@ -22,9 +22,10 @@ Instructions for AI coding agents and automated contributors working in this rep
 - **`float32` safeguards**: Use increment/flux-difference tridiagonal diffusion, Neumaier/Kahan summation (`_kahan_add`) for slow tendencies on large reservoirs, anomaly-form advection, `float64` hydrostatic initialization and global reductions, and exact `-torch.expm1(-k * dt)` / `log1p`.
 - **No explicit Forward Euler**: Never use `x += dt * f(x)` for oscillatory, advective, dispersive, Coriolis, wave, or stiff tendencies. Use RK3-HEVI, Zalesak FCT, semi-implicit/implicit solves, or exact exponential integration.
 
-## Parameters & Bilingual Docs
+## Parameters, References & Bilingual Docs
 
-- Register every new global parameter in `config/aoba_default.toml`, `src/aoba/params.py`, and bilingual (`en`/`ja`) `src/aoba/param_docs.py`.
+- **No hardcoded tunable parameters (TOML SSOT)**: Never hardcode tunable physical, chemical, ecological, socioeconomic, or numerical scheme parameters in `src/aoba/*.py` or `src/aoba/kernels*.py`. Only universal constants ($\pi$, $R^*$, $\sigma_{\mathrm{SB}}$, $N_A$), array dimensions/indices, and pure numerical floors (e.g., `1e-12`) may remain literals. Register every tunable parameter in `config/aoba_default.toml`, `src/aoba/params.py`, and bilingual (`en`/`ja`) `src/aoba/param_docs.py`, and leave no dead unreferenced TOML keys.
+- **Canonical literature registry (`docs/references.csv`, Model + Textbook SSOT)**: When adding a new scheme or textbook citation, add/update its entry in `docs/references.csv` first (never fabricate unverified DOIs or bibliographic metadata) and run `python scripts/sync_references.py` to regenerate `## 参考文献` in `docs/textbook/ESM_Textbook_AOBA.md`.
 - Keep English and Japanese documentation synchronized with matching equation numbers (`\tag{S.N}`) and bidirectional source comments (`# AOBA Formulation Eq. (S.N); Author (Year)`).
 - Write direct, self-contained technical prose and code comments without meta-commentary.
 
@@ -34,6 +35,7 @@ Instructions for AI coding agents and automated contributors working in this rep
 pytest -q \
   tests/test_provenance.py \
   tests/test_params_and_gui.py \
+  tests/test_references.py \
   tests/test_mps_co2_safeguards.py \
   tests/test_aerosol_wet_removal.py \
   tests/test_radionuclides_and_aerosol_budget.py
