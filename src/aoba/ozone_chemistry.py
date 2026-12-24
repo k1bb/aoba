@@ -83,7 +83,8 @@ CH4_PI_PPMV: float = 0.808               # Pre-industrial CH4 reference [ppmv]
 CH4_H2O_YIELD: float = 1.6              # Effective stratospheric H2O yield per oxidized CH4 (Brasseur & Solomon, 2005) [-]
 ECL_REF_PPBV: float = 3.5                # Late-20th-century CFC peak equivalent Cl reference [ppbv]
 PSC_TEMP_K: float = 195.0                # NAT/ice polar stratospheric cloud threshold temperature [K]
-PSC_LOSS_RATE_S: float = 1.0 / (12.0 * C.SECONDS_PER_DAY)  # Sunlit PSC catalytic loss at eCl = 3.5 ppbv [s^-1]
+PSC_LOSS_TAU_DAYS: float = 12.0          # Sunlit PSC catalytic loss timescale at eCl = 3.5 ppbv [d]
+PSC_LOSS_RATE_S: float = 1.0 / (PSC_LOSS_TAU_DAYS * C.SECONDS_PER_DAY)  # Sunlit PSC catalytic loss at eCl = 3.5 ppbv [s^-1]
 
 TROP_BG_PROD_S: float = 1.85e-14         # Clean pre-industrial background tropospheric P_O3 at mu0=1 (~25-35 ppbv) [mol/mol s^-1]
 TROP_HO2_SINK_S: float = 2.2e-7          # Background tropospheric HO2 + O3 loss (~53-day ceiling lifetime) [s^-1]
@@ -101,7 +102,7 @@ def sync_ozone_time_constants() -> None:
     """Recompute time-dependent ozone chemistry constants after orbital/calendar updates."""
     global SEC_PER_YEAR, PSC_LOSS_RATE_S
     SEC_PER_YEAR = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
-    PSC_LOSS_RATE_S = 1.0 / (12.0 * C.SECONDS_PER_DAY)
+    PSC_LOSS_RATE_S = 1.0 / (max(PSC_LOSS_TAU_DAYS, 0.5) * C.SECONDS_PER_DAY)
 
 
 @dataclass

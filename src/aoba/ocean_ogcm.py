@@ -3181,7 +3181,7 @@ def _step_ogcm_voronoi_impl(
                     dc2=dc2, nu4_munk_nd=nu_4_nd, nu4_max_nd=nu4_max_nd,
                     c_smag=C_SMAG_BIHARM_OGCM, c_leith=C_LEITH_BIHARM_OGCM,
                     div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"],
-                    lap_out=ws_bc["lap2"], lap_nu4_out=ws_bc["u_a"],
+                    lap_out=ws_bc["lap2"], lap_nu4_out=ws_bc["f_fixed"],
                 )
                 lap4_w = dispatch_ogcm_vec_lap_wet_metal(
                     mesh, u_edge=lap2_nu4, wet_cf=wet_cf, wet_vf=wet_vf_int, wet_ef=wet_ef,
@@ -3318,7 +3318,7 @@ def _step_ogcm_voronoi_impl(
             dc2=dc2, nu4_munk_nd=nu_4_nd, nu4_max_nd=nu4_max_nd,
             c_smag=C_SMAG_BIHARM_OGCM, c_leith=C_LEITH_BIHARM_OGCM,
             div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"],
-            lap_out=ws_bc["lap2"], lap_nu4_out=ws_bc["u_a"],
+            lap_out=ws_bc["lap2"], lap_nu4_out=ws_bc["f_fixed"],
         )
         lap4_u = dispatch_ogcm_vec_lap_wet_metal(
             mesh, u_edge=lap2_nu4_c, wet_cf=wet_cf, wet_vf=wet_vf_int, wet_ef=wet_ef,

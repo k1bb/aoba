@@ -115,6 +115,8 @@ def compute_crm_lightning_and_lnox(
             t00_precip=float(_mp.T00_PRECIP),
             t0_graupel=float(_mp.T0_GRAUPEL),
             t00_graupel=float(_mp.T00_GRAUPEL),
+            t_charge_k=float(LIGHTNING_T_CHARGE_K),
+            t_sigma_k=float(LIGHTNING_T_SIGMA_K),
         )
     else:
         _, _, temp = diagnose_pressure_temperature(rho_d, theta_m, q_v)

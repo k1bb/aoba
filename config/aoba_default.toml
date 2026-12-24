@@ -302,6 +302,9 @@ o3_g2 = 0.83209
 o3_g3 = 11.3515
 par_frac_of_sw1 = 0.88
 umol_per_joule_par = 4.57
+cloud_lw_inhomog_ratio = 0.74
+rad_snow_opt_frac = 0.05
+rad_re_snow_um = 150.0
 
 # --- KR03 1-Moment Mixed-Phase Cloud Microphysics Parameters ---
 [microphysics]
@@ -337,6 +340,17 @@ t0_precip = 283.16
 t00_precip = 268.16
 t0_graupel = 283.16
 t00_graupel = 223.16
+kk00_auto_coef_les = 1350.0
+kk00_scale_exp = 0.784486
+kk00_6c_scale_exp = 1.6
+kk00_6c_accr_coef = 1.25
+kk00_6c_accr_exp = 0.65
+liq_disp_kappa = 0.72
+re_liq_min_um = 4.0
+re_liq_max_um = 25.0
+re_ice_min_um = 24.0
+re_ice_max_um = 120.0
+inp_min_het_m3 = 30000.0
 
 # --- MYNN Level 2.5 & De Ridder (2010) RSL Parameters ---
 [turbulence]
@@ -358,6 +372,7 @@ kinematic_visc_air = 1.5e-05
 [surface]
 cs_dry_soil = 1260000.0
 kappa_dry_soil = 0.3
+cool_skin_max_k = 0.6
 soil_porosity = 0.43
 psi_sat_soil = -0.2
 b_clapp_soil = 5.39
@@ -445,6 +460,15 @@ sw_pen_zeta2_m = 23.0
 kappa_v_bg = 1.5e-05
 kappa_v_abyss = 3e-05
 seaice_h_ridge_m = 3.0
+gm_slope_max = 0.01
+kpp_kv_max = 0.1
+shear_ri_0 = 0.7
+tidal_zeta_m = 500.0
+c_drag_bot = 0.0025
+sw_pen_r = 0.58
+sw_pen_zeta1_m = 0.35
+evp_p_star = 27500.0
+c_h_ice_ocn = 0.00052
 
 # --- Lott & Miller (1997) Subgrid Orographic Drag Parameters ---
 [orography]
@@ -465,6 +489,9 @@ ngwd_conv_eff = 0.3
 ngwd_wavelength_m = 200000.0
 ngwd_cmax = 100.0
 ngwd_tend_max = 0.001157
+ngwd_bg_eff_factor = 0.22
+ngwd_doppler_spread_ms = 24.0
+ngwd_conv_depth_scale = 0.6
 
 # --- Glen Flow Law & Lithospheric Isostasy Physics Constants ---
 [icesheet_physics]
@@ -480,6 +507,8 @@ dust_vai_mbl_thr = 0.3
 dust_clay_frac = 0.2
 v_settle_dust_fine = 0.0014
 v_settle_dust_coarse = 0.008
+v_dep_dust_fine = 0.0035
+v_dep_dust_coarse = 0.012
 alpha_wet_scav_fine = 0.4
 alpha_wet_scav_coarse = 0.65
 dust_k_ext_sw1_fine = 1100.0
@@ -502,6 +531,9 @@ seasalt_wet_scav = 0.42
 so4_wet_scav = 0.21
 bc_wet_scav = 0.3
 oc_wet_scav = 0.29
+bc_age_tau_days = 1.5
+bvoc_soa_base_kgm2s = 3e-10
+mam4_aging_n_crit = 8.0
 
 # --- Coupled Terrestrial C-N Pools & SPITFIRE Wildfire Parameters ---
 [land_carbon]
@@ -513,18 +545,39 @@ soil_q10 = 2.0
 soil_frozen_suppress = 0.05
 fire_ignit_eff = 0.03
 fire_max_rate_yr = 0.45
+bnf_sym_max_yr = 0.0018
+bnf_cost_s = 10.0
+bnf_max_npp_frac = 0.085
+resp_growth_frac = 0.2
+r_maint_sap_yr = 0.022
+r_maint_root_yr = 0.14
+cn_soil_target = 15.0
+n_retrans_leaf = 0.5
+n_leach_rate_yr = 0.22
+n_denit_rate_yr = 0.28
+fire_ros_base_m_min = 3.5
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]
 flexpft_mu_max_d = 4.3
 det_remin_d = 0.145
-det_w_sink_m_d = 12.0
+det_w_sink_m_d = 8.0
 rain_ratio_caco3 = 0.07
 o2_suboxic_mmol = 20.0
 n2fix_max_mmol_m3_d = 0.038
 no3_global_mean = 30.5
 dic_global_mean = 2311.0
 alk_global_mean = 2422.0
+flexpft_alpha_i = 0.68
+flexpft_a0_hat = 14.5
+zoo_g_max_d = 1.0
+zoo_k_graze = 0.5
+f_det_export = 0.45
+det_martin_b = 0.858
+fe_half_sat_nm = 0.34
+fe_ligand_nm = 0.35
+fe_sed_flux_surf = 1.75
+mloop_bge_0 = 0.35
 
 # --- Autonomous Chapman-NOx-HOx-ClOx Stratospheric & Tropospheric Ozone Parameters ---
 [ozone_chemistry]
@@ -535,6 +588,10 @@ lnox_o3_prod_eff = 10.0
 fire_o3_prod_eff = 0.04
 vd_o3_ocean = 0.0005
 vd_o3_canopy_stom = 0.0042
+ch4_h2o_yield = 1.6
+psc_loss_tau_days = 12.0
+vd_o3_bare_snow = 0.0008
+vd_o3_canopy_cutic = 0.0018
 
 # --- 2-Layer FLake Dynamic Freshwater Lakes & Basin Ice Parameters ---
 [lakes]
@@ -552,6 +609,8 @@ lightning_t_charge_k = 258.15
 lightning_t_sigma_k = 7.0
 lnox_kg_n_per_flash = 3.5
 lnox_local_dep_frac = 0.5
+lgt_e_crit_sl = 260000.0
+lgt_neut_frac = 0.3
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
 [mesosphere]
@@ -560,6 +619,7 @@ q_uv_o3_hartley_ks = 0.000274
 q_uv_o2_sr_ks = 0.000117
 j_no_phot_max_s = 4.5e-06
 epp_nox_polar_mol_m2s = 1200000000000.0
+nlc_s_ice_crit = 1.15
 
 # --- Prognostic Stable Water Isotopologues (H2_18O, HDO) Fractionation Parameters ---
 [water_isotopes]
@@ -569,9 +629,11 @@ u10_rough_switch_ms = 7.0
 k_kin_18o_soil = 0.012
 diff_ratio_18o = 1.0285
 diff_ratio_hdo = 1.0251
+iso_ice_supersat_slope = 0.0042
+iso_rain_reevap_kgm2s = 0.00015
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 52
+crm_distill_closure_version = 53
 enable_async_teacher_crm = true
 async_teacher_stride = 2

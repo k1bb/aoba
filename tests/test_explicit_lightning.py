@@ -616,6 +616,58 @@ def test_active_storm_ring_retains_storms_across_dry_steps(dev: torch.device) ->
     assert float(wp.sum().item()) == 32.0
 
 
+def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
+    """Verify LightningSelfDistillNet learnable riming/convective gates, hard guard, and zero WD."""
+    from aoba.lightning_explicit import (
+        LIGHTNING_DISTILL_VERSION,
+        _LGT_GATE_PARAM_SPECS,
+        _lt_loss_and_step,
+        init_lightning_self_distill_state,
+    )
+
+    assert LIGHTNING_DISTILL_VERSION == 26
+    dev = torch.device("cpu")
+    st = init_lightning_self_distill_state(device=dev)
+    exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)
+    assert torch.allclose(st.net.eval_closure_params(), exp_def, rtol=1e-4, atol=1e-6)
+    no_wd_ids = {id(p) for p in st.opt.param_groups[1]["params"]}
+    assert id(st.net.closure_raw) in no_wd_ids
+
+    # Build a synthetic batch of active mixed-phase storms + clear-sky/cirrus columns
+    n_a, n_p = 32, 16
+    xa = torch.zeros((n_a, 15), device=dev, dtype=torch.float32)
+    xa[:, 1] = 0.35   # z_lcl ~ 1.05 km
+    xa[:, 4] = 0.55   # mix_iwp ~ 0.073 kg/m^2
+    xa[:, 5] = 0.25   # mix_lwc ~ 0.028 kg/m^2
+    xa[:, 7] = 0.30   # cape_proxy
+    xa[:, 9] = 0.45   # z_frz ~ 2.7 km
+    xa[:, 11] = 0.40  # ccd ~ 4.8 km
+    xa[:, 12] = 0.35  # w_star ~ 0.875 m/s
+    xa[:, 13] = 1.20  # rim_prod
+    xa[:, 14] = 1.40  # ccn ~ 1.5e8
+    # Half zero mixed-phase liquid water -> hard guard MUST produce exact 0
+    xa[:4, 5] = 0.0
+    g_chk, _, _ = st.net.compute_riming_gates(xa)
+    assert float(g_chk[:4].abs().max().item()) == 0.0
+    assert float(g_chk[4:].min().item()) > 0.0
+
+    ha = torch.zeros(n_a, device=dev)
+    ha[4:20] = 1.0
+    ca = torch.full((n_a,), 0.4, device=dev)
+    wa = torch.ones(n_a, device=dev)
+    xp = xa[4 : 4 + n_p].clone()
+    yp = torch.full((n_p,), 2.2, device=dev)
+    fp = torch.full((n_p,), 0.3, device=dev)
+    wp = torch.ones(n_p, device=dev)
+    cp = torch.full((n_p,), 0.5, device=dev)
+
+    st.net.train()
+    loss_out = _lt_loss_and_step(st, [xa, ha, ca, wa, xp, yp, fp, wp, cp])
+    assert torch.isfinite(loss_out[0])
+    assert st.net.closure_raw.grad is not None and torch.isfinite(st.net.closure_raw.grad).all()
+    assert float(st.net.closure_raw.grad.abs().sum().item()) > 0.0
+
+
 def main() -> None:
     print("Running SCALE-LT Explicit Bulk Lightning verification tests...")
     for dev in _devices():
@@ -627,6 +679,7 @@ def main() -> None:
         test_ossp_lightning_host_moment_matching(dev)
         test_ossp_lightning_telemetry_warmup_transition(dev)
         test_active_storm_ring_retains_storms_across_dry_steps(dev)
+    test_ossp_lightning_learnable_gates_grads_and_weight_decay()
     test_cpu_vs_gpu_parity()
     print("ALL EXPLICIT BULK LIGHTNING TESTS PASSED!")
 

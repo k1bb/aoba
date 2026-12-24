@@ -87,6 +87,7 @@ Q_UV_O2_SR_KS: float = 0.000117          # O2 Schumann-Runge & Lyman-alpha UV he
 N2O_PI_PPMV: float = 0.273
 J_NO_PHOT_MAX_S: float = 4.5e-6          # Upper-mesosphere sunlit NO photolysis + N(4S)+NO sink [s^-1]
 EPP_NOX_POLAR_MOL_M2S: float = 1.2e12    # Quiet-sun dipole polar-cap auroral/EPP NOx source (>76 km) [molec m^-2 s^-1]
+NLC_S_ICE_CRIT: float = 1.15             # Ice-frost saturation threshold midpoint for NLC fraction [-]
 
 
 @dataclass
@@ -437,6 +438,9 @@ def step_prognostic_nox(
             solar_uv_scale=solar_uv_scale,
             k_meso_start=k_meso_start,
             forcing_4=forcing_4,
+            j_no_phot_max_s=float(J_NO_PHOT_MAX_S),
+            epp_nox_polar_mol_m2s=float(EPP_NOX_POLAR_MOL_M2S),
+            nlc_s_ice_crit=float(NLC_S_ICE_CRIT),
         )
         nox.q_nox = q_new
         nox.nox_meso_ppbv = nox_ppbv

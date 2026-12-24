@@ -2704,7 +2704,18 @@ Teacher–student pairs populate a dual-zone `GPUReplayBuffer` of capacity $65{,
 
 Prior to invoking `CRMSelfDistillNet`, an operator-split pre-step advances radiative heating $\theta_m^* = \theta_m^n + \Delta t\,Q_{\mathrm{rad}}(1 + (R_v/R_d)q_v^n)/\Pi^n$ and implicit 1D MYNN Level 2.5 vertical turbulent diffusion (`do_sat_adj = false`, consuming true $\mathrm{SHF}, E_{\mathrm{sfc}}, \tau_x, \tau_y$ while passing true $B_{\mathrm{sfc}}$ and $M_{\mathrm{org}}$ into the plume trigger and zero surface fluxes into the closure to prevent double PBL mixing).
 
-Inside the fused GPU closure (`apply_exact_conservation_closure`, `crm_distill_closure_col`), a pressure-tapered convective envelope $s_{\mathrm{conv}}(\Pi)$ equals unity throughout the troposphere ($\Pi \ge 0.58$) and vanishes smoothly near the tropopause ($\Pi \le 0.50$). Lower-free-tropospheric relative humidity $\overline{\mathrm{RH}}_{\mathrm{LFT}}$ ($\Pi \in [0.880, 0.955]\Pi_0$), mid-free-tropospheric $\overline{\mathrm{RH}}_{\mathrm{MFT}}$ ($\Pi \in [0.815, 0.905]\Pi_0$), deep-PBL thermal velocity scale $w_*$, surface-coupled buoyancy/CIN/CAPE gates, and the elevated MCS organization gate $M_{\mathrm{org}}$ (active when the lowest layer is stably stratified $\theta_{l,k_{\mathrm{pbl}}} - \theta_{l,0} > 0.8\ \mathrm{K}$ and $B_{\mathrm{sfc}} \le 0$) regulate a humidity-dependent non-local entraining plume $\varepsilon_k$ with two-step Clausius–Clapeyron in-plume condensation, altitude-gated in-plume precipitation fallout $f_{\mathrm{prec},u}$, detrained cloud condensate $q_{\mathrm{cld,plume}}$, asymmetric total-water interface fluxes $(F_{q,\mathrm{dn}}, F_{q,\mathrm{up}})$ closing column water to machine precision, and a Second-Law down-gradient enthalpy ceiling $H_{\mathrm{dg},\max}$ when plume activity vanishes:
+Inside the fused GPU closure (`apply_exact_conservation_closure`, `crm_distill_closure_col`), empirical closure parameters $\boldsymbol{\theta}_{\mathrm{clos}}$ are learned online alongside the neural network weights within bounded physical intervals $(\boldsymbol{\theta}_{\min}, \boldsymbol{\theta}_{\max})$ via inverse-logit unconstrained vectors $\boldsymbol{\eta}_{\mathrm{clos}}$ (zero decoupled weight decay on 1D $\boldsymbol{\eta}_{\mathrm{clos}}$ and Polyak EMA shadow tracking), coupled with a zero-initialized per-column latent modulation head $\boldsymbol{m}(h) = 0.35\tanh(W_m h + b_m)$ adjusting entrainment, trigger threshold, autoconversion length, critical relative humidity, cloud-water threshold, and precipitation evaporation per regime while maintaining exact column conservation:
+
+$$
+\begin{aligned}
+\boldsymbol{\theta}_{\mathrm{clos}} &= \boldsymbol{\theta}_{\min} + (\boldsymbol{\theta}_{\max} - \boldsymbol{\theta}_{\min}) \odot \sigma(\boldsymbol{\eta}_{\mathrm{clos}}), \\
+\boldsymbol{m}(h) &= 0.35\,\tanh(W_m h + b_m) \in (-0.35,\ 0.35)^6
+\end{aligned} \tag{8.13d}
+$$
+
+where $\boldsymbol{\theta}_{\min}$ and $\boldsymbol{\theta}_{\max}$ denote lower and upper physical parameter bounds, $\sigma(\cdot)$ is the elementwise logistic sigmoid, $h$ is the column latent representation from `CRMSelfDistillNet`, and $(W_m, b_m)$ are the modulation head weights and biases.
+
+A pressure-tapered convective envelope $s_{\mathrm{conv}}(\Pi)$ equals unity throughout the troposphere ($\Pi \ge 0.58$) and vanishes smoothly near the tropopause ($\Pi \le 0.50$). Lower-free-tropospheric relative humidity $\overline{\mathrm{RH}}_{\mathrm{LFT}}$ ($\Pi \in [0.880, 0.955]\Pi_0$), mid-free-tropospheric $\overline{\mathrm{RH}}_{\mathrm{MFT}}$ ($\Pi \in [0.815, 0.905]\Pi_0$), deep-PBL thermal velocity scale $w_*$, surface-coupled buoyancy/CIN/CAPE gates, and the elevated MCS organization gate $M_{\mathrm{org}}$ (active when the lowest layer is stably stratified $\theta_{l,k_{\mathrm{pbl}}} - \theta_{l,0} > 0.8\ \mathrm{K}$ and $B_{\mathrm{sfc}} \le 0$) regulate a humidity-dependent non-local entraining plume $\varepsilon_k$ with two-step Clausius–Clapeyron in-plume condensation, altitude-gated in-plume precipitation fallout $f_{\mathrm{prec},u}$, detrained cloud condensate $q_{\mathrm{cld,plume}}$, asymmetric total-water interface fluxes $(F_{q,\mathrm{dn}}, F_{q,\mathrm{up}})$ closing column water to machine precision, and a Second-Law down-gradient enthalpy ceiling $H_{\mathrm{dg},\max}$ when plume activity vanishes:
 
 $$
 \begin{aligned}
@@ -2792,16 +2803,21 @@ $$
 \end{aligned} \tag{8.15c}
 $$
 
-For each radiation surrogate subcolumn, direct shortwave beam transmittances obey Beer–Lambert optical-depth scaling $s_{\mathrm{dir}} = 0.60\exp(-\tau^*/\max(\mu_0, 0.05))$ from network optical depths $\tau^* = \operatorname{softplus}(z_{\mathrm{raw}} - 1.0)$, shortwave fluxes vanish identically on the night side ($\mu_0 \le 0$), longwave fluxes scale analytically with surface Planck emission $\sigma T_{\mathrm{sfc}}^4$, and the radiative heating profile satisfies exact column flux-divergence closure:
+For each radiation surrogate subcolumn, direct shortwave beam transmittances obey Beer–Lambert optical-depth scaling with a smooth spherical Chapman airmass factor $m_{\mathrm{chap}}(\mu_0) = (\mu_0^2 + c_\mu^2)^{-1/2}$, cloud–surface multiple scattering scales via a bounded quadratic factor $1 + c_{\mathrm{ms}}\bar{\alpha} + \tfrac{1}{2}(c_{\mathrm{ms}}\bar{\alpha})^2$ (with $c_\mu, c_{\mathrm{sw1,top}}, c_{\mathrm{sw2,top}}, c_{\mathrm{ms}}, c_{\mathrm{lwd}}, c_{\mathrm{olr}}, s_Q, Q_{\max}$ learned online inside bounded physical intervals), shortwave fluxes vanish identically on the night side ($\mu_0 \le 0$), longwave fluxes scale analytically with surface Planck emission $\sigma T_{\mathrm{sfc}}^4$, and the radiative heating profile satisfies exact column flux-divergence closure:
 
 $$
-\sum_{k=0}^{N_z-1} c_{p,\mathrm{moist},k}\,\Delta m_k\,Q_{\mathrm{rad},k} = (\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}}) \tag{8.16}
+\begin{aligned}
+s_{b,\mathrm{dir}} &= c_{\mathrm{sw}b,\mathrm{top}}\exp\!\left(-\frac{\tau_b^*}{\sqrt{\mu_0^2 + c_\mu^2}}\right), \qquad M_{\mathrm{ms}}(\bar{\alpha}) = 1 + c_{\mathrm{ms}}\bar{\alpha} + \tfrac{1}{2}(c_{\mathrm{ms}}\bar{\alpha})^2, \\
+\sum_{k=0}^{N_z-1} c_{p,\mathrm{moist},k}\,\Delta m_k\,Q_{\mathrm{rad},k} &= (\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}})
+\end{aligned} \tag{8.16}
 $$
 
-For lightning distillation (`step_ossp_distilled_lightning`), `LightningSelfDistillNet` applies a physical non-inductive mixed-phase riming gate $g_{\mathrm{conv}}$ ($\mathrm{LWC}_{\mathrm{mix}} > 5\ \mathrm{g\ m^{-2}}$, convective instability/depth check, and active ice/graupel path), a two-part Hurdle flash rate with zero-sync GPU EMA Jensen moment matching $\alpha_{\mathrm{Jensen}} \in [0.25, 6.5]$ (`ema_tea_fl / ema_stu_fl`), and cell-mean-preserving subgrid precipitation weighting ($0.5 + 0.5\,P_{\mathrm{tile}}/\bar{P}$):
+where $b \in \{1, 2\}$ indexes visible and near-infrared bands, $\tau_b^* = \operatorname{softplus}(z_{b,\mathrm{raw}} - 1.0)$ is the learned optical depth, $\bar{\alpha}$ is the flux-weighted surface albedo, and $Q_{\mathrm{rad},k}$ is the column-closed atmospheric heating rate.
+
+For lightning distillation (`step_ossp_distilled_lightning`), `LightningSelfDistillNet` applies a hard mixed-phase presence guard ($\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}$ and $\mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$) multiplied by a smooth end-to-end differentiable convective gate $G_{\mathrm{conv},\theta}(x)$ and continuous-Hill aerosol-riming factor $f_{\mathrm{rim},\theta}(x)$ (with thresholds, Hill exponent, and subgrid precipitation weight learned directly from the 15-feature column vector $x$), a two-part Hurdle flash rate trained with binary cross-entropy and smooth $L_1$ losses, zero-sync GPU EMA Jensen moment matching $\alpha_{\mathrm{Jensen}} \in [0.50, 2.50]$ (`ema_tea_fl / ema_stu_fl`), and cell-mean-preserving subgrid precipitation weighting ($(1 - w_p) + w_p\,P_{\mathrm{tile}}/\bar{P}$):
 
 $$
-F_{\mathrm{cell}} = g_{\mathrm{conv}}\,\sigma(\ell_p)\,\Big(F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 9.0)\big)\Big)\,w_{\mathrm{warm}}\,\alpha_{\mathrm{Jensen}}, \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}} \tag{8.16b}
+F_{\mathrm{cell}} = G_{\mathrm{conv},\theta}(x)\,\sigma(\ell_p)\,f_{\mathrm{rim},\theta}(x)\,\Big(F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 10.5)\big)\Big)\,w_{\mathrm{warm}}\,\alpha_{\mathrm{Jensen}}, \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}} \tag{8.16b}
 $$
 
 #### 8.7.4 Prequential Out-of-Sample Shadow Validation Metrics

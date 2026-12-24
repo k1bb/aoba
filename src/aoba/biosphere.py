@@ -1498,15 +1498,17 @@ def solve_darcy_pipe_canopy_height(
     Shinozaki (1964) pipe-model sapwood respiration and Niklas-Euler stem turnover (a_w = 0.16, tau_w = 40 yr)
     with zero artificial height ceiling clamps.
     """
+    from aoba import land_carbon as _lc
+
     rho_g_mpa_m = 9.80665e-3
     dpsi_crit_mpa = 2.4
     psi_fc_mpa = 0.30
     beta_psi = 1.35
     a_w = 0.17
     theta_w = 1.37
-    tau_w = 40.0
+    tau_w_ref = max(float(_lc.TAU_WOOD_YR), 1.0)
     a_sap = 0.045
-    r_sap = 0.022
+    r_sap = float(_lc.R_MAINT_SAP_YR)
 
     p_pos = torch.clamp(ann_precip_mm, min=1.0)
     pet_pos = torch.clamp(ann_pet_mm, min=10.0)
@@ -1550,7 +1552,7 @@ def solve_darcy_pipe_canopy_height(
     c_pipe = 0.55 * r_sap * q10 * a_sap * lai_crown
     t_off_eff = t_off_k if t_off_k is not None else t_home_c
     f_freeze_cav = torch.sigmoid((275.65 - t_off_eff) / 3.0)
-    tau_w_eff = 44.0 + 14.0 * torch.sigmoid((288.15 - t_home_c) / 4.0)
+    tau_w_eff = (tau_w_ref / 40.0) * (44.0 + 14.0 * torch.sigmoid((288.15 - t_home_c) / 4.0))
     c_turn = (a_w / tau_w_eff) * (1.0 + 3.2 * seas_gate * torch.sigmoid((d_eff_days - 25.0) / 15.0) + 0.55 * f_freeze_cav)
     k_visc = (1.0 / 50.0) * eta_w * (1.0 + 2.8 * seas_gate + 0.85 * f_freeze_cav) * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
     h_grav = dpsi_0 / rho_g_mpa_m

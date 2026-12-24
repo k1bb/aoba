@@ -22,13 +22,16 @@ from aoba import icesheet as _ice
 from aoba import lakes as _lake
 from aoba import land_carbon as _lc
 from aoba import lightning as _lgt
+from aoba import lightning_explicit as _lgte
 from aoba import mesosphere as _meso
 from aoba import microphysics as _mp
+from aoba import microphysics_6class as _mp6
 from aoba import ocean_bgc as _obgc
 from aoba import ocean_ekman as _ocn
 from aoba import ocean_ogcm as _ogcm
 from aoba import orography as _oro
 from aoba import ozone_chemistry as _o3chem
+from aoba import seaice_evp as _evp
 from aoba import surface as _sfc
 from aoba import turbulence as _turb
 from aoba import water_isotopes as _iso
@@ -121,6 +124,9 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "o3_g3": (C, "O3_G3"),
         "par_frac_of_sw1": (C, "PAR_FRAC_OF_SW1"),
         "umol_per_joule_par": (C, "UMOL_PER_JOULE_PAR"),
+        "cloud_lw_inhomog_ratio": (C, "CLOUD_LW_INHOMOG_RATIO"),
+        "rad_snow_opt_frac": (C, "RAD_SNOW_OPT_FRAC"),
+        "rad_re_snow_um": (C, "RAD_RE_SNOW_UM"),
     },
     "microphysics": {
         "rho_rain": (_mp, "RHO_RAIN"),
@@ -155,6 +161,17 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "t00_precip": (_mp, "T00_PRECIP"),
         "t0_graupel": (_mp, "T0_GRAUPEL"),
         "t00_graupel": (_mp, "T00_GRAUPEL"),
+        "kk00_auto_coef_les": (_mp, "KK00_AUTO_COEF_LES"),
+        "kk00_scale_exp": (_mp, "KK00_SCALE_EXP"),
+        "kk00_6c_scale_exp": (_mp6, "KK00_6C_SCALE_EXP"),
+        "kk00_6c_accr_coef": (_mp6, "KK00_6C_ACCR_COEF"),
+        "kk00_6c_accr_exp": (_mp6, "KK00_6C_ACCR_EXP"),
+        "liq_disp_kappa": (_mp, "LIQ_DISP_KAPPA"),
+        "re_liq_min_um": (_mp, "RE_LIQ_MIN_UM"),
+        "re_liq_max_um": (_mp, "RE_LIQ_MAX_UM"),
+        "re_ice_min_um": (_mp, "RE_ICE_MIN_UM"),
+        "re_ice_max_um": (_mp, "RE_ICE_MAX_UM"),
+        "inp_min_het_m3": (_mp, "INP_MIN_HET_M3"),
     },
     "turbulence": {
         "mynn_b1": (_turb, "MYNN_B1"),
@@ -174,6 +191,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
     "surface": {
         "cs_dry_soil": (_sfc, "CS_DRY_SOIL"),
         "kappa_dry_soil": (_sfc, "KAPPA_DRY_SOIL"),
+        "cool_skin_max_k": (_sfc, "COOL_SKIN_MAX_K"),
         "soil_porosity": (_sfc, "SOIL_POROSITY"),
         "psi_sat_soil": (_sfc, "PSI_SAT_SOIL"),
         "b_clapp_soil": (_sfc, "B_CLAPP_SOIL"),
@@ -259,6 +277,15 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "kappa_v_bg": (_ogcm, "KAPPA_V_BG"),
         "kappa_v_abyss": (_ogcm, "KAPPA_V_ABYSS"),
         "seaice_h_ridge_m": (_ogcm, "SEAICE_H_RIDGE_M"),
+        "gm_slope_max": (_ogcm, "GM_SLOPE_MAX"),
+        "kpp_kv_max": (_ogcm, "KPP_KV_MAX"),
+        "shear_ri_0": (_ogcm, "SHEAR_RI_0"),
+        "tidal_zeta_m": (_ogcm, "TIDAL_ZETA_M"),
+        "c_drag_bot": (_ogcm, "C_DRAG_BOT"),
+        "sw_pen_r": (_ogcm, "SW_PEN_R"),
+        "sw_pen_zeta1_m": (_ogcm, "SW_PEN_ZETA1_M"),
+        "evp_p_star": (_evp, "EVP_P_STAR"),
+        "c_h_ice_ocn": (_sfc, "C_H_ICE_OCN"),
     },
     "orography": {
         "hn_crit": (_oro, "HN_CRIT"),
@@ -277,6 +304,9 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "ngwd_wavelength_m": (_gwd, "NGWD_WAVELENGTH_M"),
         "ngwd_cmax": (_gwd, "NGWD_CMAX"),
         "ngwd_tend_max": (_gwd, "NGWD_TEND_MAX"),
+        "ngwd_bg_eff_factor": (_gwd, "NGWD_BG_EFF_FACTOR"),
+        "ngwd_doppler_spread_ms": (_gwd, "NGWD_DOPPLER_SPREAD_MS"),
+        "ngwd_conv_depth_scale": (_gwd, "NGWD_CONV_DEPTH_SCALE"),
     },
     "icesheet_physics": {
         "rho_ice": (_ice, "RHO_ICE"),
@@ -290,6 +320,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "dust_clay_frac": (_dust, "DUST_CLAY_FRAC"),
         "v_settle_dust_fine": (_dust, "V_SETTLE_DUST_FINE"),
         "v_settle_dust_coarse": (_dust, "V_SETTLE_DUST_COARSE"),
+        "v_dep_dust_fine": (_dust, "V_DEP_DUST_FINE"),
+        "v_dep_dust_coarse": (_dust, "V_DEP_DUST_COARSE"),
         "alpha_wet_scav_fine": (_dust, "ALPHA_WET_SCAV_FINE"),
         "alpha_wet_scav_coarse": (_dust, "ALPHA_WET_SCAV_COARSE"),
         "dust_k_ext_sw1_fine": (_dust, "DUST_K_EXT_SW1_FINE"),
@@ -311,6 +343,9 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "so4_wet_scav": (_aero, "SO4_WET_SCAV"),
         "bc_wet_scav": (_aero, "BC_WET_SCAV"),
         "oc_wet_scav": (_aero, "OC_WET_SCAV"),
+        "bc_age_tau_days": (_aero, "BC_AGE_TAU_DAYS"),
+        "bvoc_soa_base_kgm2s": (_aero, "BVOC_SOA_BASE_KGM2S"),
+        "mam4_aging_n_crit": (_aero, "MAM4_AGING_N_CRIT"),
     },
     "land_carbon": {
         "tau_leaf_yr": (_lc, "TAU_LEAF_YR"),
@@ -321,6 +356,17 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "soil_frozen_suppress": (_lc, "SOIL_FROZEN_SUPPRESS"),
         "fire_ignit_eff": (_lc, "FIRE_IGNIT_EFF"),
         "fire_max_rate_yr": (_lc, "FIRE_MAX_RATE_YR"),
+        "bnf_sym_max_yr": (_lc, "BNF_SYM_MAX_YR"),
+        "bnf_cost_s": (_lc, "BNF_COST_S"),
+        "bnf_max_npp_frac": (_lc, "BNF_MAX_NPP_FRAC"),
+        "resp_growth_frac": (_lc, "RESP_GROWTH_FRAC"),
+        "r_maint_sap_yr": (_lc, "R_MAINT_SAP_YR"),
+        "r_maint_root_yr": (_lc, "R_MAINT_ROOT_YR"),
+        "cn_soil_target": (_lc, "CN_SOIL_TARGET"),
+        "n_retrans_leaf": (_lc, "N_RETRANS_LEAF"),
+        "n_leach_rate_yr": (_lc, "N_LEACH_RATE_YR"),
+        "n_denit_rate_yr": (_lc, "N_DENIT_RATE_YR"),
+        "fire_ros_base_m_min": (_lc, "FIRE_ROS_BASE_M_MIN"),
     },
     "ocean_bgc": {
         "flexpft_mu_max_d": (_obgc, "FLEXPFT_MU_MAX_D"),
@@ -332,6 +378,16 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "no3_global_mean": (_obgc, "NO3_GLOBAL_MEAN"),
         "dic_global_mean": (_obgc, "DIC_GLOBAL_MEAN"),
         "alk_global_mean": (_obgc, "ALK_GLOBAL_MEAN"),
+        "flexpft_alpha_i": (_obgc, "FLEXPFT_ALPHA_I"),
+        "flexpft_a0_hat": (_obgc, "FLEXPFT_A0_HAT"),
+        "zoo_g_max_d": (_obgc, "ZOO_G_MAX_D"),
+        "zoo_k_graze": (_obgc, "ZOO_K_GRAZE"),
+        "f_det_export": (_obgc, "F_DET_EXPORT"),
+        "det_martin_b": (_obgc, "DET_MARTIN_B"),
+        "fe_half_sat_nm": (_obgc, "FE_HALF_SAT_NM"),
+        "fe_ligand_nm": (_obgc, "FE_LIGAND_NM"),
+        "fe_sed_flux_surf": (_obgc, "FE_SED_FLUX_SURF"),
+        "mloop_bge_0": (_obgc, "MLOOP_BGE_0"),
     },
     "ozone_chemistry": {
         "psc_temp_k": (_o3chem, "PSC_TEMP_K"),
@@ -341,6 +397,10 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "fire_o3_prod_eff": (_o3chem, "FIRE_O3_PROD_EFF"),
         "vd_o3_ocean": (_o3chem, "VD_O3_OCEAN"),
         "vd_o3_canopy_stom": (_o3chem, "VD_O3_CANOPY_STOM"),
+        "ch4_h2o_yield": (_o3chem, "CH4_H2O_YIELD"),
+        "psc_loss_tau_days": (_o3chem, "PSC_LOSS_TAU_DAYS"),
+        "vd_o3_bare_snow": (_o3chem, "VD_O3_BARE_SNOW"),
+        "vd_o3_canopy_cutic": (_o3chem, "VD_O3_CANOPY_CUTIC"),
     },
     "lakes": {
         "emiss_lake": (_lake, "EMISS_LAKE"),
@@ -356,6 +416,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "lightning_t_sigma_k": (_lgt, "LIGHTNING_T_SIGMA_K"),
         "lnox_kg_n_per_flash": (_lgt, "LNOX_KG_N_PER_FLASH"),
         "lnox_local_dep_frac": (_lgt, "LNOX_LOCAL_DEP_FRAC"),
+        "lgt_e_crit_sl": (_lgte, "E_CRIT_SEA_LEVEL"),
+        "lgt_neut_frac": (_lgte, "DISCHARGE_NEUT_FRAC"),
     },
     "mesosphere": {
         "q_co2_nlte_scale_ks": (_meso, "Q_CO2_NLTE_SCALE_KS"),
@@ -363,6 +425,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "q_uv_o2_sr_ks": (_meso, "Q_UV_O2_SR_KS"),
         "j_no_phot_max_s": (_meso, "J_NO_PHOT_MAX_S"),
         "epp_nox_polar_mol_m2s": (_meso, "EPP_NOX_POLAR_MOL_M2S"),
+        "nlc_s_ice_crit": (_meso, "NLC_S_ICE_CRIT"),
     },
     "water_isotopes": {
         "k_kin_18o_smooth": (_iso, "K_KIN_18O_SMOOTH"),
@@ -371,6 +434,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "k_kin_18o_soil": (_iso, "K_KIN_18O_SOIL"),
         "diff_ratio_18o": (_iso, "DIFF_RATIO_18O"),
         "diff_ratio_hdo": (_iso, "DIFF_RATIO_HDO"),
+        "iso_ice_supersat_slope": (_iso, "ISO_ICE_SUPERSAT_SLOPE"),
+        "iso_rain_reevap_kgm2s": (_iso, "ISO_RAIN_REEVAP_KGM2S"),
     },
     "ossp": {
         "crm_distill_closure_version": (_ossp, "CRM_DISTILL_CLOSURE_VERSION"),
@@ -666,6 +731,9 @@ def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
     _turb.recompute_derived_constants()
     _ocn.recompute_derived_constants()
     _ice.recompute_derived_constants()
+    _aero.recompute_derived_constants()
+    _iso.recompute_derived_constants()
+    _o3chem.sync_ozone_time_constants()
     from aoba.planetary_presets import sync_annual_time_constants
 
     sync_annual_time_constants()

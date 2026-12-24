@@ -516,7 +516,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
-                "lgt_version": 25,
+                "lgt_version": int(__import__("aoba.lightning_explicit", fromlist=["LIGHTNING_DISTILL_VERSION"]).LIGHTNING_DISTILL_VERSION),
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -585,6 +585,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "rad_distill": (
             {
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 3)),
                 "net_state": {k: v.detach().cpu() for k, v in model.rad_distill.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in model.rad_distill.ema_net.state_dict().items()}
@@ -738,6 +739,7 @@ def _save_ossp_weights_snapshot(
         "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.3)),
         "crm_distill": (
             {
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 53)),
                 "net_state": {k: v.detach().cpu() for k, v in cd.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in cd.ema_net.state_dict().items()}
@@ -755,6 +757,7 @@ def _save_ossp_weights_snapshot(
         ),
         "rad_distill": (
             {
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 3)),
                 "net_state": {k: v.detach().cpu() for k, v in rd.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in rd.ema_net.state_dict().items()}
@@ -773,7 +776,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
-                "lgt_version": 25,
+                "lgt_version": int(__import__("aoba.lightning_explicit", fromlist=["LIGHTNING_DISTILL_VERSION"]).LIGHTNING_DISTILL_VERSION),
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -2021,12 +2024,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         and not needs_vremap
         and not needs_subremap
     ):
-        from aoba.lightning_explicit import init_lightning_self_distill_state
+        from aoba.lightning_explicit import LIGHTNING_DISTILL_VERSION, init_lightning_self_distill_state
 
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 25
+        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == int(LIGHTNING_DISTILL_VERSION)
         ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
@@ -2539,6 +2542,19 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             flush=True,
         )
     else:
+        _ALLOWED_NEW_CLOS_KEYS = {"closure_raw", "_clos_lo", "_clos_span", "clos_mod.weight", "clos_mod.bias"}
+
+        def _load_ossp_net_warm(net_mod: Any, sd_raw: dict[str, Any], dev_t: torch.device) -> tuple[bool, bool]:
+            cur_sd = net_mod.state_dict()
+            sd_dev = {}
+            for _k, _v in sd_raw.items():
+                if _k in cur_sd and isinstance(_v, torch.Tensor) and tuple(_v.shape) != tuple(cur_sd[_k].shape):
+                    return False, False
+                sd_dev[_k] = _v.to(device=dev_t) if isinstance(_v, torch.Tensor) else _v
+            missing, unexpected = net_mod.load_state_dict(sd_dev, strict=False)
+            ok = (not unexpected) and set(missing).issubset(_ALLOWED_NEW_CLOS_KEYS)
+            return ok, bool(missing)
+
         if ckpt.get("crm_distill") is not None and getattr(model, "crm_distill", None) is not None:
             ck_cd = ckpt["crm_distill"]
             from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER
@@ -2547,15 +2563,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 _warm_ok = False
                 if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 44 and not needs_subremap:
                     try:
-                        model.crm_distill.net.load_state_dict(
-                            {k: v.to(device=device) for k, v in ck_cd["net_state"].items()}, strict=True
-                        )
-                        if getattr(model.crm_distill, "ema_net", None) is not None:
+                        _ok_n, _ = _load_ossp_net_warm(model.crm_distill.net, ck_cd["net_state"], device)
+                        if _ok_n and getattr(model.crm_distill, "ema_net", None) is not None:
                             _ema_src_c = ck_cd.get("ema_net_state") or ck_cd["net_state"]
-                            model.crm_distill.ema_net.load_state_dict(
-                                {k: v.to(device=device) for k, v in _ema_src_c.items()}, strict=True
-                            )
-                        _warm_ok = True
+                            _ok_e, _ = _load_ossp_net_warm(model.crm_distill.ema_net, _ema_src_c, device)
+                            _ok_n = _ok_n and _ok_e
+                        _warm_ok = _ok_n
                     except Exception:
                         _warm_ok = False
                 if _warm_ok:
@@ -2582,14 +2595,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         setattr(model.crm_distill, _mk, _mv.to(device=device))
             else:
                 try:
-                    model.crm_distill.net.load_state_dict(
-                        {k: v.to(device=device) for k, v in ck_cd["net_state"].items()}, strict=True
-                    )
+                    _ok_n, _miss_c = _load_ossp_net_warm(model.crm_distill.net, ck_cd["net_state"], device)
+                    if not _ok_n:
+                        raise ValueError("Incompatible CRM OSSP checkpoint keys")
                     if getattr(model.crm_distill, "ema_net", None) is not None:
                         _ema_src_c = ck_cd.get("ema_net_state") or ck_cd["net_state"]
-                        model.crm_distill.ema_net.load_state_dict(
-                            {k: v.to(device=device) for k, v in _ema_src_c.items()}, strict=True
-                        )
+                        _ok_e, _ = _load_ossp_net_warm(model.crm_distill.ema_net, _ema_src_c, device)
+                        if not _ok_e:
+                            raise ValueError("Incompatible CRM OSSP EMA checkpoint keys")
                     if (nc_old != nc_new) or needs_subremap:
                         # Genuine horizontal/CRM resolution change: keep warm weights
                         # but reset schedule & EMA RMSE so full warmup + fast adaptation runs.
@@ -2606,7 +2619,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.crm_distill.ema_val_rmse_qn = float(ck_cd.get("ema_val_rmse_qn", 1.0e-3))
                         if ck_cd.get("replay_state") is not None:
                             model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
-                        _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
+                        if not _miss_c:
+                            _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
                         if getattr(model.crm_distill, "optimizer", None) is not None and model.crm_distill.optimizer.param_groups:
                             model.crm_distill._last_lr = float(model.crm_distill.optimizer.param_groups[0]["lr"])
                         for _ck_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
@@ -2636,14 +2650,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 )
             else:
                 try:
-                    model.rad_distill.net.load_state_dict(
-                        {k: v.to(device=device) for k, v in ck_rd["net_state"].items()}, strict=True
-                    )
+                    _ok_rn, _miss_r = _load_ossp_net_warm(model.rad_distill.net, ck_rd["net_state"], device)
+                    if not _ok_rn:
+                        raise ValueError("Incompatible Rad OSSP checkpoint keys")
                     if getattr(model.rad_distill, "ema_net", None) is not None:
                         _ema_src_r = ck_rd.get("ema_net_state") or ck_rd["net_state"]
-                        model.rad_distill.ema_net.load_state_dict(
-                            {k: v.to(device=device) for k, v in _ema_src_r.items()}, strict=True
-                        )
+                        _ok_re, _ = _load_ossp_net_warm(model.rad_distill.ema_net, _ema_src_r, device)
+                        if not _ok_re:
+                            raise ValueError("Incompatible Rad OSSP EMA checkpoint keys")
                     if (nc_old != nc_new) or needs_subremap:
                         model.rad_distill.steps_seen = 0
                         model.rad_distill.grad_updates = 0
@@ -2658,7 +2672,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
                         if ck_rd.get("replay_state") is not None:
                             model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
-                        _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
+                        if not _miss_r:
+                            _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
                         if getattr(model.rad_distill, "optimizer", None) is not None and model.rad_distill.optimizer.param_groups:
                             model.rad_distill._last_lr = float(model.rad_distill.optimizer.param_groups[0]["lr"])
                         for _rk_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
@@ -2724,7 +2739,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             _need_lgt_heal
                             and _ld_h is not None
                             and isinstance(_s_ld, dict)
-                            and int(_s_ld.get("lgt_version", 1)) == 25
+                            and int(_s_ld.get("lgt_version", 1)) == int(__import__("aoba.lightning_explicit", fromlist=["LIGHTNING_DISTILL_VERSION"]).LIGHTNING_DISTILL_VERSION)
                             and int(_s_ld.get("grad_updates", 0)) >= 200
                             and isinstance(_s_ld.get("net_state"), dict)
                         ):

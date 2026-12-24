@@ -70,7 +70,14 @@ SO4_WET_SCAV: float = 0.21         # Hygroscopic sulfate wet scavenging [m^2 kg^
 BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
 BC_V_DRY: float = 0.0010           # BC dry deposition velocity [m s^-1]
 BC_WET_SCAV: float = 0.30          # Hydrophobic->aged BC wet scavenging [m^2 kg^-1]
-BC_AGE_TAU_S: float = 1.5 * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
+BC_AGE_TAU_DAYS: float = 1.5       # Hydrophobic -> hydrophilic BC coating timescale [d]
+BC_AGE_TAU_S: float = BC_AGE_TAU_DAYS * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
+
+
+def recompute_derived_constants() -> None:
+    """Refresh derived aerosol timescales after primary TOML parameter updates."""
+    global BC_AGE_TAU_S
+    BC_AGE_TAU_S = max(BC_AGE_TAU_DAYS, 0.05) * C.SECONDS_PER_DAY
 BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic fraction [-]
 OC_WET_SCAV: float = 0.29          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]

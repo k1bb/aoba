@@ -560,7 +560,7 @@ def diagnose_cloud_effective_radii(
     else:
         has_i = (q_i > 1.0e-8) & (n_i > 1.0e1)
         denom_i = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * torch.clamp(n_i, min=1.0e1)
-        re_i_raw = 1.22 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
+        re_i_raw = 0.85 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
         re_i = torch.where(
             has_i,
             torch.clamp(re_i_raw, min=RE_ICE_MIN_UM, max=RE_ICE_MAX_UM),

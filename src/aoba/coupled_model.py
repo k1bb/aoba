@@ -1040,25 +1040,27 @@ def _combine_ice_snow_for_radiation(
     qi: torch.Tensor,
     qs: torch.Tensor | None,
     re_i: float | torch.Tensor,
-    re_snow_um: float = 150.0,
-    snow_rad_scale: float = 0.05,
+    re_snow_um: float | None = None,
+    snow_rad_scale: float | None = None,
 ) -> tuple[torch.Tensor, float | torch.Tensor]:
     """Combine cloud ice (`q_i, r_e,i`) and prognostic snow (`q_s, r_e,s`) preserving total optical cross-section.
 
     Follows Waliser et al. (2011) & Li et al. (2014) (CESM2/CAM6 snow radiative effect) with a subgrid
-    inhomogeneity scaling (`snow_rad_scale = 0.50`) so tropical deep-convective anvil snow traps LW
+    inhomogeneity scaling (`C.RAD_SNOW_OPT_FRAC`) so tropical deep-convective anvil snow traps LW
     realistically without over-cooling global OLR or polar LW_dn.
     """
     if qs is None:
         return qi, re_i
+    re_s = float(C.RAD_RE_SNOW_UM if re_snow_um is None else re_snow_um)
+    s_scale = float(C.RAD_SNOW_OPT_FRAC if snow_rad_scale is None else snow_rad_scale)
     qi_pos = torch.clamp(qi, min=0.0)
-    qs_pos = float(snow_rad_scale) * torch.clamp(qs, min=0.0)
+    qs_pos = s_scale * torch.clamp(qs, min=0.0)
     qi_tot = qi_pos + qs_pos
     re_i_t = re_i if isinstance(re_i, torch.Tensor) else torch.full_like(qi_tot, float(re_i))
-    inv_re_eff = (qi_pos / torch.clamp(re_i_t, min=10.0) + qs_pos / float(re_snow_um)) / torch.clamp(qi_tot, min=1.0e-12)
+    inv_re_eff = (qi_pos / torch.clamp(re_i_t, min=10.0) + qs_pos / re_s) / torch.clamp(qi_tot, min=1.0e-12)
     re_eff = torch.where(
         qi_tot > 1.0e-9,
-        torch.clamp(1.0 / torch.clamp(inv_re_eff, min=1.0 / float(re_snow_um)), min=10.0, max=float(re_snow_um)),
+        torch.clamp(1.0 / torch.clamp(inv_re_eff, min=1.0 / re_s), min=10.0, max=re_s),
         re_i_t,
     )
     return qi_tot, re_eff

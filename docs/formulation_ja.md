@@ -2702,7 +2702,18 @@ $$
 
 `CRMSelfDistillNet` 実行前に、演算子分割前段階が全カラムで放射加熱 $\theta_m^* = \theta_m^n + \Delta t\,Q_{\mathrm{rad}}(1 + (R_v/R_d)q_v^n)/\Pi^n$ と陰的 1 次元 MYNN レベル 2.5 鉛直乱流拡散（`do_sat_adj = false`：真の $\mathrm{SHF}, E_{\mathrm{sfc}}, \tau_x, \tau_y$ を消費し、二重境界層混合を防ぐためクロージャへはゼロ表面フラックスを渡す一方、真の $B_{\mathrm{sfc}}$ と $M_{\mathrm{org}}$ をプルームトリガへ渡す）を前進させる。
 
-融合 GPU クロージャ（`apply_exact_conservation_closure`, `crm_distill_closure_col`）では、気圧テーパ付き対流包絡関数 $s_{\mathrm{conv}}(\Pi)$ が対流圏全域（$\Pi \ge 0.58$）で $1$ をとり圏界面（$\Pi \le 0.50$）以高で滑らかに $0$ へ減衰する。下層自由対流圏相対湿度 $\overline{\mathrm{RH}}_{\mathrm{LFT}}$（$\Pi \in [0.880, 0.955]\Pi_0$）、中層自由対流圏 $\overline{\mathrm{RH}}_{\mathrm{MFT}}$（$\Pi \in [0.815, 0.905]\Pi_0$）、深い境界層対流速度尺度 $w_*$、地表面結合浮力・CIN・CAPE ゲート、および下層安定成層時（$\theta_{l,k_{\mathrm{pbl}}} - \theta_{l,0} > 0.8\ \mathrm{K}$ かつ $B_{\mathrm{sfc}} \le 0$）に作動する高層メソ対流組織化ゲート $M_{\mathrm{org}}$ が、相対湿度依存非局所エントレインメント・プルーム $\varepsilon_k$ を制御する。プルーム内では 2 反復 Clausius–Clapeyron 凝結、高度ゲート付きプルーム内降水降下率 $f_{\mathrm{prec},u}$、環境場デトレインメント雲量 $q_{\mathrm{cld,plume}}$、全カラム水収支を機械精度で閉じる非対称総水分界面フラックス $(F_{q,\mathrm{dn}}, F_{q,\mathrm{up}})$、およびプルーム非活性時の熱力学第 2 法則下方勾配エンタルピー上限 $H_{\mathrm{dg},\max}$ を計算する：
+融合 GPU クロージャ（`apply_exact_conservation_closure`, `crm_distill_closure_col`）では、経験的クロージャパラメータ $\boldsymbol{\theta}_{\mathrm{clos}}$ を有界物理区間 $(\boldsymbol{\theta}_{\min}, \boldsymbol{\theta}_{\max})$ 内で逆ロジット非制約ベクトル $\boldsymbol{\eta}_{\mathrm{clos}}$（1 次元 $\boldsymbol{\eta}_{\mathrm{clos}}$ の分離重み減衰ゼロ、Polyak EMA 追従）を介してネットワーク重みと同時学習し、さらにゼロ初期化のカラム別潜在変調ヘッド $\boldsymbol{m}(h) = 0.35\tanh(W_m h + b_m)$ によりエントレインメント・トリガ閾値・自動変換長・臨界相対湿度・雲水閾値・降水蒸発をレジーム適応的に調整しつつ、気柱保存則を厳密に保持する：
+
+$$
+\begin{aligned}
+\boldsymbol{\theta}_{\mathrm{clos}} &= \boldsymbol{\theta}_{\min} + (\boldsymbol{\theta}_{\max} - \boldsymbol{\theta}_{\min}) \odot \sigma(\boldsymbol{\eta}_{\mathrm{clos}}), \\
+\boldsymbol{m}(h) &= 0.35\,\tanh(W_m h + b_m) \in (-0.35,\ 0.35)^6
+\end{aligned} \tag{8.13d}
+$$
+
+ここで $\boldsymbol{\theta}_{\min}, \boldsymbol{\theta}_{\max}$ は物理パラメータの下限・上限ベクトル、$\sigma(\cdot)$ は要素ごとのロジスティック・シグモイド関数、$h$ は `CRMSelfDistillNet` のカラム潜在表現、$(W_m, b_m)$ は変調ヘッドの重みおよびバイアスである。
+
+気圧テーパ付き対流包絡関数 $s_{\mathrm{conv}}(\Pi)$ が対流圏全域（$\Pi \ge 0.58$）で $1$ をとり圏界面（$\Pi \le 0.50$）以高で滑らかに $0$ へ減衰する。下層自由対流圏相対湿度 $\overline{\mathrm{RH}}_{\mathrm{LFT}}$（$\Pi \in [0.880, 0.955]\Pi_0$）、中層自由対流圏 $\overline{\mathrm{RH}}_{\mathrm{MFT}}$（$\Pi \in [0.815, 0.905]\Pi_0$）、深い境界層対流速度尺度 $w_*$、地表面結合浮力・CIN・CAPE ゲート、および下層安定成層時（$\theta_{l,k_{\mathrm{pbl}}} - \theta_{l,0} > 0.8\ \mathrm{K}$ かつ $B_{\mathrm{sfc}} \le 0$）に作動する高層メソ対流組織化ゲート $M_{\mathrm{org}}$ が、相対湿度依存非局所エントレインメント・プルーム $\varepsilon_k$ を制御する。プルーム内では 2 反復 Clausius–Clapeyron 凝結、高度ゲート付きプルーム内降水降下率 $f_{\mathrm{prec},u}$、環境場デトレインメント雲量 $q_{\mathrm{cld,plume}}$、全カラム水収支を機械精度で閉じる非対称総水分界面フラックス $(F_{q,\mathrm{dn}}, F_{q,\mathrm{up}})$、およびプルーム非活性時の熱力学第 2 法則下方勾配エンタルピー上限 $H_{\mathrm{dg},\max}$ を計算する：
 
 $$
 \begin{aligned}
@@ -2790,16 +2801,21 @@ $$
 \end{aligned} \tag{8.15c}
 $$
 
-各放射代理サブカラムでは、直達短波透過率が Beer–Lambert 光学的厚さ則 $s_{\mathrm{dir}} = 0.60\exp(-\tau^*/\max(\mu_0, 0.05))$（$\tau^* = \operatorname{softplus}(z_{\mathrm{raw}} - 1.0)$）に従い、夜側（$\mu_0 \le 0$）で短波フラックスは厳密に零となり、長波フラックスは地表 Planck 放射 $\sigma T_{\mathrm{sfc}}^4$ に解析的にスケールし、放射加熱率鉛直プロファイルは列フラックス発散保存則を厳密に満たす：
+各放射代理サブカラムでは、直達短波透過率が滑らかな球面 Chapman 大気質量因子 $m_{\mathrm{chap}}(\mu_0) = (\mu_0^2 + c_\mu^2)^{-1/2}$ を用いた Beer–Lambert 則に従い、雲・地表面間多重散乱が有界 2 次因子 $1 + c_{\mathrm{ms}}\bar{\alpha} + \tfrac{1}{2}(c_{\mathrm{ms}}\bar{\alpha})^2$ で表される（$c_\mu, c_{\mathrm{sw1,top}}, c_{\mathrm{sw2,top}}, c_{\mathrm{ms}}, c_{\mathrm{lwd}}, c_{\mathrm{olr}}, s_Q, Q_{\max}$ は有界物理区間内でオンライン学習）。夜側（$\mu_0 \le 0$）で短波フラックスは厳密に零となり、長波フラックスは地表 Planck 放射 $\sigma T_{\mathrm{sfc}}^4$ に解析的にスケールし、放射加熱率鉛直プロファイルは列フラックス発散保存則を厳密に満たす：
 
 $$
-\sum_{k=0}^{N_z-1} c_{p,\mathrm{moist},k}\,\Delta m_k\,Q_{\mathrm{rad},k} = (\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}}) \tag{8.16}
+\begin{aligned}
+s_{b,\mathrm{dir}} &= c_{\mathrm{sw}b,\mathrm{top}}\exp\!\left(-\frac{\tau_b^*}{\sqrt{\mu_0^2 + c_\mu^2}}\right), \qquad M_{\mathrm{ms}}(\bar{\alpha}) = 1 + c_{\mathrm{ms}}\bar{\alpha} + \tfrac{1}{2}(c_{\mathrm{ms}}\bar{\alpha})^2, \\
+\sum_{k=0}^{N_z-1} c_{p,\mathrm{moist},k}\,\Delta m_k\,Q_{\mathrm{rad},k} &= (\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}})
+\end{aligned} \tag{8.16}
 $$
 
-発雷蒸留（`step_ossp_distilled_lightning`）では、`LightningSelfDistillNet` が物理的非誘導混相ライミングゲート $g_{\mathrm{conv}}$（$\mathrm{LWC}_{\mathrm{mix}} > 5\ \mathrm{g\ m^{-2}}$、対流不安定度・深度条件、活性氷相・霰経路）、ゼロ同期 GPU EMA イェンセン積率整合係数 $\alpha_{\mathrm{Jensen}} \in [0.25, 6.5]$（`ema_tea_fl / ema_stu_fl`）を含む 2 段階ハードル発雷率、およびセル平均保存型のサブグリッド降水重み付け（$0.5 + 0.5\,P_{\mathrm{tile}}/\bar{P}$）を適用する：
+ここで $b \in \{1, 2\}$ は可視・近赤外バンド、$\tau_b^* = \operatorname{softplus}(z_{b,\mathrm{raw}} - 1.0)$ は学習される光学的厚さ、$\bar{\alpha}$ はフラックス重み付き地表面アルベド、$Q_{\mathrm{rad},k}$ は気柱エネルギー閉合後の大気放射加熱率である。
+
+発雷蒸留（`step_ossp_distilled_lightning`）では、`LightningSelfDistillNet` が混相存在物理ガード（$\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}$ かつ $\mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$）に滑らかな端から端まで微分可能な対流ゲート $G_{\mathrm{conv},\theta}(x)$ および連続 Hill 型エアロゾル・ライミング係数 $f_{\mathrm{rim},\theta}(x)$（各閾値・Hill 指数・サブグリッド降水配分重みは 15 次元特徴ベクトル $x$ から直接学習）を乗じ、二値交差エントロピーおよび滑らか $L_1$ 損失で学習する 2 段階ハードル発雷率、ゼロ同期 GPU EMA イェンセン積率整合係数 $\alpha_{\mathrm{Jensen}} \in [0.50, 2.50]$（`ema_tea_fl / ema_stu_fl`）、およびセル平均保存型のサブグリッド降水重み付け（$(1 - w_p) + w_p\,P_{\mathrm{tile}}/\bar{P}$）を適用する：
 
 $$
-F_{\mathrm{cell}} = g_{\mathrm{conv}}\,\sigma(\ell_p)\,\Big(F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 9.0)\big)\Big)\,w_{\mathrm{warm}}\,\alpha_{\mathrm{Jensen}}, \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}} \tag{8.16b}
+F_{\mathrm{cell}} = G_{\mathrm{conv},\theta}(x)\,\sigma(\ell_p)\,f_{\mathrm{rim},\theta}(x)\,\Big(F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 10.5)\big)\Big)\,w_{\mathrm{warm}}\,\alpha_{\mathrm{Jensen}}, \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}} \tag{8.16b}
 $$
 
 #### 8.7.4 事前更新シャドウ標本外検証指標

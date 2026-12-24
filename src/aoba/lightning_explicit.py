@@ -738,29 +738,120 @@ def step_explicit_bulk_lightning_and_lnox(
 LIGHTNING_DISTILL_N_FEAT: int = 15
 LIGHTNING_DISTILL_FEAT_VERSION: int = 2
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
+LIGHTNING_DISTILL_VERSION: int = 26
+
+# Declarative bounded learnable gate/riming parameters for LightningSelfDistillNet.
+_LGT_GATE_PARAM_SPECS: tuple[tuple[str, float, float, float], ...] = (
+    ("thr_mix_lwc", 0.010, 0.0005, 0.06),      # 0 [kg m^-2]
+    ("thr_mix_iwp", 0.025, 0.001, 0.12),       # 1 [kg m^-2]
+    ("thr_cape", 0.12, 0.0, 0.60),             # 2 [-]
+    ("thr_wstar", 0.60, 0.05, 1.80),           # 3 [m s^-1]
+    ("thr_zfrz", 1.20, 0.0, 2.50),             # 4 [km]
+    ("thr_ccd", 3.00, 0.50, 6.50),             # 5 [km]
+    ("thr_rim_prod", 0.0625, 0.002, 0.80),     # 6 [mm/d * kg m^-2]
+    ("w_drive_wstar", 0.50, 0.05, 2.00),       # 7 [-]
+    ("ccn_half_5e7", 3.80, 0.50, 12.0),        # 8 [x 5e7 m^-3]
+    ("p_ccn", 4.0, 1.0, 6.0),                  # 9 Hill exponent
+    ("z_lcl_0", 0.72, 0.10, 2.00),             # 10 [km]
+    ("z_lcl_w", 0.85, 0.20, 2.50),             # 11 [km]
+    ("wstar_cbl_0", 0.75, 0.10, 2.00),         # 12 [m s^-1]
+    ("wstar_cbl_w", 0.85, 0.20, 2.50),         # 13 [m s^-1]
+    ("f_rim_min", 0.065, 0.01, 0.40),          # 14 [-]
+    ("w_prec_tile", 0.50, 0.0, 1.0),           # 15 subgrid precip weight
+)
 
 
 class LightningSelfDistillNet(nn.Module):
     """Compact map-free Hurdle MLP mapping 15 atmospheric-column features to lightning statistics.
 
     Outputs 4 unconstrained logits per column:
-      0: `logit_p`      -> P(flash_tot > 0 | x) via sigmoid (trained on unbiased all-sky buffer)
-      1: `raw_log_rate` -> E[log1p(flash_tot / F_SCALE) | flash_tot > 0, x] via softplus (active-storm buffer)
+      0: `logit_p`      -> conditional strike logit combined with learned gate `G_conv(x)`
+      1: `raw_log_rate` -> conditional flash intensity combined with learned riming factor `f_rim(x)`
       2: `logit_fcg`    -> E[f_cg | flash_tot > 0, x] via sigmoid (active-storm buffer)
       3: `logit_ccd`    -> cold-cloud depth / 15 km via sigmoid (all-sky buffer)
     """
 
     def __init__(self, n_feat: int = LIGHTNING_DISTILL_N_FEAT, hidden_dim: int = 64) -> None:
         super().__init__()
+        from aoba.crm_self_distill import _init_bounded_closure_params
+
         self.fc_in = nn.Linear(n_feat, hidden_dim)
         self.ln1 = nn.LayerNorm(hidden_dim)
         self.fc_mid = nn.Linear(hidden_dim, hidden_dim)
         self.ln2 = nn.LayerNorm(hidden_dim)
         self.fc_out = nn.Linear(hidden_dim, 4)
+        _init_bounded_closure_params(self, _LGT_GATE_PARAM_SPECS)
         # Initialize strike probability strongly negative so untrained warmup never hallucinates storms
         nn.init.zeros_(self.fc_out.weight)
         with torch.no_grad():
             self.fc_out.bias.copy_(torch.tensor([-6.0, 0.5, -1.2, -1.0]))
+
+    def eval_closure_params(self) -> torch.Tensor:
+        """Return bounded `[16]` learnable riming/convective gate parameters in `float32`."""
+        from aoba.crm_self_distill import _eval_bounded_closure_params
+
+        return _eval_bounded_closure_params(self)
+
+    def compute_riming_gates(
+        self,
+        x: torch.Tensor,
+        phys_gate: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute smooth differentiable `(g_conv, f_rim, w_prec_tile)` from 15-feature vector `x`."""
+        xf = x.float()
+        p = self.eval_closure_params()
+        z_lcl_km = 3.0 * xf[:, 1]
+        mix_iwp = 0.1 * torch.expm1(torch.clamp(xf[:, 4], min=0.0, max=10.0))
+        mix_lwc = 0.1 * torch.expm1(torch.clamp(xf[:, 5], min=0.0, max=10.0))
+        cape_proxy = xf[:, 7]
+        z_frz_km = 6.0 * xf[:, 9]
+        ccd_km = 12.0 * xf[:, 11]
+        w_star = 2.5 * xf[:, 12]
+        rim_prod = 0.1 * torch.expm1(torch.clamp(xf[:, 13], min=0.0, max=12.0))
+        ccn_5e7 = torch.expm1(torch.clamp(xf[:, 14], min=0.0, max=10.0))
+
+        # True physical non-inductive mixed-phase presence guard (no charging without ice + supercooled water)
+        hard_guard = ((mix_iwp > 1.0e-5) & (mix_lwc > 1.0e-6)).to(torch.float32)
+        if phys_gate is not None:
+            hard_guard = hard_guard * (phys_gate.float() > 0.5).to(torch.float32)
+
+        g_lwc = torch.sigmoid((mix_lwc - p[0]) / (0.25 * p[0] + 1.0e-3))
+        g_iwp = torch.sigmoid((mix_iwp - p[1]) / (0.25 * p[1] + 2.0e-3))
+        g_zfrz = torch.sigmoid((z_frz_km - p[4]) / 0.35)
+        g_ccd = torch.sigmoid((ccd_km - p[5]) / 0.65)
+        drive = torch.maximum(cape_proxy - p[2], p[7] * (w_star - p[3]))
+        g_drive = torch.sigmoid(drive / 0.12)
+        g_rim = torch.sigmoid((rim_prod - p[6]) / (0.35 * p[6] + 0.02))
+        g_conv = hard_guard * g_lwc * g_iwp * g_zfrz * g_ccd * g_drive * g_rim
+
+        x_ccn = torch.clamp(ccn_5e7 / p[8], min=0.0, max=20.0)
+        x_p = torch.pow(x_ccn + 1.0e-6, p[9])
+        f_ccn = x_p / (1.0 + x_p)
+        f_lcl = torch.clamp((z_lcl_km - p[10]) / p[11], min=0.0, max=1.0)
+        f_cbl = torch.clamp((w_star - p[12]) / p[13], min=0.0, max=1.0)
+        f_rim = torch.clamp(
+            torch.maximum(
+                p[14] + (1.0 - p[14]) * (f_ccn * (0.15 + 0.85 * f_lcl) + 0.35 * f_lcl * f_cbl),
+                p[14],
+            ),
+            max=1.0,
+        )
+        return g_conv, f_rim, p[15]
+
+    def predict_flash_components(
+        self,
+        x: torch.Tensor,
+        phys_gate: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return `(raw_flash_cell, f_cg, ccd_km, w_prec_tile)` using learned gates."""
+        out_s = self.forward(x)
+        g_conv, f_rim, w_pt = self.compute_riming_gates(x, phys_gate=phys_gate)
+        p_strike = g_conv * torch.sigmoid(out_s[:, 0].float())
+        log_rate = torch.clamp(F.softplus(out_s[:, 1].float()), max=10.5)
+        f_cg_s = torch.sigmoid(out_s[:, 2].float())
+        ccd_s = 15.0 * torch.sigmoid(out_s[:, 3].float())
+        raw_flash = p_strike * f_rim * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
+        return raw_flash.to(dtype=x.dtype), f_cg_s.to(dtype=x.dtype), ccd_s.to(dtype=x.dtype), w_pt.to(dtype=x.dtype)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = F.silu(self.ln1(self.fc_in(x)))
@@ -836,16 +927,11 @@ def init_lightning_self_distill_state(
     lr: float = 2.0e-3,
 ) -> LightningSelfDistillState:
     """Allocate Hurdle lightning self-distillation MLP, AdamW optimizer, and stratified GPU buffers."""
+    from aoba.crm_self_distill import _build_continual_adamw
+
     dev = torch.device(device)
     net = LightningSelfDistillNet(n_feat=LIGHTNING_DISTILL_N_FEAT, hidden_dim=hidden_dim).to(dev)
-    opt = torch.optim.AdamW(
-        net.parameters(),
-        lr=lr,
-        weight_decay=1.0e-4,
-        fused=(dev.type == "cuda"),
-        capturable=(dev.type == "cuda"),
-        foreach=(dev.type == "mps"),
-    )
+    opt = _build_continual_adamw(net, lr=lr, device=dev, weight_decay=1.0e-4, betas=(0.9, 0.999))
     return LightningSelfDistillState(
         net=net,
         opt=opt,
@@ -965,7 +1051,7 @@ def extract_lightning_distill_features(
             torch.clamp(z_frz_km / 6.0, 0.0, 3.0),
             torch.clamp(z_ctop_km / 16.0, 0.0, 2.0),
             torch.clamp(ccd_proxy_km / 12.0, 0.0, 2.0),
-            torch.clamp((w_star_cbl + torch.where(cape_proxy > 0.05, 0.35 * z_lcl_km, torch.zeros_like(z_lcl_km))) / 2.5, 0.0, 3.0),
+            torch.clamp(w_star_cbl / 2.5, 0.0, 3.0),
             # Symmetric riming-intensity proxy (total precip * mixed-phase ice path): identically defined
             # on both Teacher and Student host columns with zero subgrid-tiling feature leakage.
             torch.log1p(torch.clamp((rain_mm + snow_mm) * mix_iwp * 10.0, min=0.0)),
@@ -975,36 +1061,58 @@ def extract_lightning_distill_features(
         dim=-1,
     )
     feats = torch.nan_to_num(feats, nan=0.0, posinf=5.0, neginf=-5.0)
-    # Non-inductive ice-graupel riming gate (Takahashi 1978; Saunders et al. 1991; Price & Rind 1992):
-    # require coexisting supercooled liquid water (mix_lwc > 5 g/m^2), convective instability
-    # (cape_proxy > 0.03), and active mixed-phase ice/graupel (mix_iwp > 15 g/m^2 with precip > 1.5 mm/d,
-    # or deep mixed-phase glaciated cores > 50 g/m^2 & cold-cloud depth > 2.5 km) so thin cirrus and
-    # stably-stratified polar stratiform snowstorms (where z_frz = 0 and cape_proxy = 0) never emit
-    # spurious background lightning glow.
-    conv_gate_bool = (
-        (mix_lwc > 0.010)
-        & ((cape_proxy > 0.12) | ((w_star_cbl > 1.10) & (mix_iwp > 0.09) & (mix_lwc > 0.04)))
-        & (z_frz_km > 1.2)
-        & (ccd_proxy_km > 3.0)
-        & ((w_star_cbl > 0.60) | ((cape_proxy > 0.33) & (mix_lwc > 0.028) & (mix_iwp > 0.060) & (ccd_proxy_km > 4.5)))
-        & (
-            ((mix_iwp > 0.025) & ((rain_mm + snow_mm) > 2.5))
-            | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))
-        )
-    )
-    x_ccn_g = ccn_vec / 1.90e8
-    x_ccn_g2 = x_ccn_g * x_ccn_g
-    x_ccn_g4 = x_ccn_g2 * x_ccn_g2
-    f_ccn_g = x_ccn_g4 / (1.0 + x_ccn_g4)
-    f_lcl_g = torch.clamp((z_lcl_km - 0.72) / 0.85, 0.0, 1.0)
-    f_cbl_g = torch.clamp((w_star_cbl - 0.75) / 0.85, 0.0, 1.0)
-    f_riming_env = torch.clamp(
-        0.065 + 0.935 * (f_ccn_g * (0.15 + 0.85 * f_lcl_g) + 0.35 * f_lcl_g * f_cbl_g),
-        0.065,
-        1.0,
-    )
-    conv_gate = conv_gate_bool.to(rho_d.dtype) * f_riming_env
+    # Pure physical non-inductive mixed-phase presence guard; all empirical riming/convective
+    # thresholds and weights are learned end-to-end inside LightningSelfDistillNet.compute_riming_gates(x).
+    has_mixed_ice = (mix_iwp > 1.0e-5) & (mix_lwc > 1.0e-6)
+    conv_gate = has_mixed_ice.to(rho_d.dtype)
     return feats, conv_gate
+
+
+def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.Tensor]) -> list[torch.Tensor]:
+    """Shared end-to-end Hurdle + learnable-gate optimization step for LightningSelfDistillNet."""
+    xa, ha, ca, wa = inp[0], inp[1], inp[2], inp[3]
+    with torch.amp.autocast(xa.device.type, enabled=False):
+        pred_a = distill_state.net(xa.float())
+        g_conv_a, _, _ = distill_state.net.compute_riming_gates(xa.float())
+        w_m_sum = torch.clamp(wa.float().sum(), min=1.0)
+        p_hit_a = torch.clamp(g_conv_a * torch.sigmoid(pred_a[:, 0].float()), min=1.0e-6, max=1.0 - 1.0e-6)
+        loss_hit = (
+            F.binary_cross_entropy(p_hit_a, ha.float(), reduction="none") * wa.float()
+        ).sum() / w_m_sum
+        loss_ccd = (
+            ((torch.sigmoid(pred_a[:, 3].float()) - ca.float()) ** 2) * wa.float()
+        ).sum() / w_m_sum
+        loss = loss_hit + 0.25 * loss_ccd
+        if len(inp) >= 9:
+            xp, yp, fp, wp, cp = inp[4], inp[5], inp[6], inp[7], inp[8]
+            pred_p = distill_state.net(xp.float())
+            _, f_rim_p, _ = distill_state.net.compute_riming_gates(xp.float())
+            w_p_sum = torch.clamp(wp.float().sum(), min=1.0)
+            has_p = (wp.float().sum() > 0.5).to(torch.float32)
+            raw_rate_p = torch.clamp(F.softplus(pred_p[:, 1].float()), max=10.5)
+            pred_y_p = torch.log1p(f_rim_p * torch.expm1(raw_rate_p))
+            loss_rate = (
+                F.smooth_l1_loss(pred_y_p, yp.float(), reduction="none") * wp.float()
+            ).sum() / w_p_sum
+            loss_fcg = (
+                F.binary_cross_entropy_with_logits(pred_p[:, 2].float(), fp.float(), reduction="none") * wp.float()
+            ).sum() / w_p_sum
+            loss_ccd_act = (
+                ((torch.sigmoid(pred_p[:, 3].float()) - cp.float()) ** 2) * wp.float()
+            ).sum() / w_p_sum
+            loss = loss + has_p * (loss_rate + 0.35 * loss_fcg + 0.75 * loss_ccd_act)
+    distill_state.opt.zero_grad(set_to_none=False)
+    loss.backward()
+    grads_lt = [p.grad for p in distill_state.net.parameters() if p.grad is not None]
+    if grads_lt:
+        for _g in grads_lt:
+            torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
+        norms_lt = torch._foreach_norm(grads_lt)
+        tot_norm_lt = torch.linalg.vector_norm(torch.stack(norms_lt))
+        clip_coef_lt = torch.clamp(2.0 / (tot_norm_lt + 1.0e-6), max=1.0)
+        torch._foreach_mul_(grads_lt, clip_coef_lt)
+    step_optimizer_zero_sync(distill_state.opt)
+    return [loss.detach()]
 
 
 def _ring_push(buf: torch.Tensor, ptr: int, size: int, vals: torch.Tensor) -> tuple[int, int]:
@@ -1405,20 +1513,18 @@ def step_ossp_distilled_lightning(
 
                     def _ossp_stu_lt_only_cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                         feats_i, gate_i, rain_i, snow_i, area_w_i, storm_i, warmup_a_i, alpha_s_i = inp
-                        out_s = distill_state.net(feats_i)
+                        raw_flash_comp, f_cg_s, ccd_s, w_pt = distill_state.net.predict_flash_components(
+                            feats_i, phys_gate=gate_i
+                        )
                         prec_s = torch.clamp(rain_i + snow_i, min=0.0)
-                        p_strike = torch.sigmoid(out_s[:, 0])
-                        log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=9.0)
-                        f_cg_s = torch.sigmoid(out_s[:, 2])
-                        ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
-                        raw_flash_s = storm_i * gate_i * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
+                        raw_flash_s = storm_i * raw_flash_comp
                         gain_ready = ((distill_state.ema_stu_fl_gpu > 1.0e-17) & (distill_state.ema_tea_fl_gpu > 1.0e-17)).to(dtype)
                         jensen_gain = torch.where(
                             gain_ready > 0.5,
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                                min=0.60,
-                                max=1.8,
+                                min=0.50,
+                                max=2.50,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1430,7 +1536,7 @@ def step_ossp_distilled_lightning(
                         prec_mean = prec_s.mean(dim=(-2, -1), keepdim=True)
                         rel_w = torch.where(
                             prec_mean > 1.0e-10,
-                            0.5 + 0.5 * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
+                            (1.0 - w_pt) + w_pt * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
                             torch.ones_like(prec_s),
                         )
                         rel_w = rel_w / torch.clamp(rel_w.mean(dim=(-2, -1), keepdim=True), min=1.0e-6)
@@ -1466,42 +1572,40 @@ def step_ossp_distilled_lightning(
                     return LightningDiagnostics(*lt_cg_out), explicit_state
 
                 if use_contig_lt:
-                    out_s = distill_state.net(feats_all)
-                    gate_s = conv_gate
+                    raw_flash_comp, f_cg_s, ccd_s, w_pt = distill_state.net.predict_flash_components(
+                        feats_all, phys_gate=conv_gate
+                    )
                     prec_s = torch.clamp(rain_3d + snow_3d, min=0.0)
                 else:
-                    out_s = distill_state.net(feats_all[s_idx])
-                    gate_s = conv_gate[s_idx]
+                    raw_flash_comp, f_cg_s, ccd_s, w_pt = distill_state.net.predict_flash_components(
+                        feats_all[s_idx], phys_gate=conv_gate[s_idx]
+                    )
                     prec_s = torch.clamp(rain_3d[s_idx] + snow_3d[s_idx], min=0.0)
-                p_strike = torch.sigmoid(out_s[:, 0])
-                log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=9.0)
-                f_cg_s = torch.sigmoid(out_s[:, 2])
-                ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
                 warmup_alpha = min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
                 if distill_state.grad_updates >= 20:
                     has_seen_storm = _has_seen_storm(distill_state, dtype)
-                    raw_flash_s = has_seen_storm * gate_s * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
+                    raw_flash_s = has_seen_storm * raw_flash_comp
                     gain_ready = ((distill_state.ema_stu_fl_gpu > 1.0e-17) & (distill_state.ema_tea_fl_gpu > 1.0e-17)).to(dtype)
                     jensen_gain = torch.where(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.60,
-                            max=1.8,
+                            min=0.50,
+                            max=2.50,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
                     jensen_gain_smooth = 1.0 + warmup_alpha * (jensen_gain - 1.0)
                     flash_cell_s = raw_flash_s * warmup_alpha * jensen_gain_smooth
                 else:
-                    flash_cell_s = torch.zeros_like(gate_s)
+                    flash_cell_s = torch.zeros_like(raw_flash_comp)
                 cg_cell_s = flash_cell_s * f_cg_s
                 if prec_s.shape[-2] != ny_out or prec_s.shape[-1] != nx_out:
                     prec_s = F.interpolate(prec_s.unsqueeze(1), size=(ny_out, nx_out), mode="nearest").squeeze(1)
                 prec_mean = prec_s.mean(dim=(-2, -1), keepdim=True)
                 rel_w = torch.where(
                     prec_mean > 1.0e-10,
-                    0.5 + 0.5 * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
+                    (1.0 - w_pt) + w_pt * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
                     torch.ones_like(prec_s),
                 )
                 rel_w = rel_w / torch.clamp(rel_w.mean(dim=(-2, -1), keepdim=True), min=1.0e-6)
@@ -1669,12 +1773,7 @@ def step_ossp_distilled_lightning(
         if distill_state.grad_updates >= 1:
             with torch.no_grad():
                 distill_state.net.eval()
-                out_t_val = distill_state.net(x_t)
-                stu_val_t = (
-                    conv_gate_t
-                    * torch.sigmoid(out_t_val[:, 0])
-                    * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_val[:, 1]), max=9.0)))
-                )
+                stu_val_t, _, _, _ = distill_state.net.predict_flash_components(x_t, phys_gate=conv_gate_t)
                 yt = torch.log1p(torch.clamp(fl_t, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
                 ys = torch.log1p(torch.clamp(stu_val_t, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
                 w_m = mature_f.to(torch.float32)
@@ -1725,43 +1824,7 @@ def step_ossp_distilled_lightning(
                 b_act = min(128, max(int(distill_state.act_x.shape[0]), 1))
 
                 def _one_lt_grad_step_tea(inp: list[torch.Tensor]) -> list[torch.Tensor]:
-                    xa, ha, ca, wa = inp[0], inp[1], inp[2], inp[3]
-                    pred_a = distill_state.net(xa)
-                    w_m_sum = torch.clamp(wa.sum(), min=1.0)
-                    loss_hit = (
-                        F.binary_cross_entropy_with_logits(pred_a[:, 0], ha, reduction="none") * wa
-                    ).sum() / w_m_sum
-                    loss_ccd = (
-                        ((torch.sigmoid(pred_a[:, 3]) - ca) ** 2) * wa
-                    ).sum() / w_m_sum
-                    loss = loss_hit + 0.25 * loss_ccd
-                    if len(inp) == 10:
-                        xp, yp, fp, wp, cp, gp = inp[4], inp[5], inp[6], inp[7], inp[8], inp[9]
-                        pred_p = distill_state.net(xp)
-                        w_p_sum = torch.clamp(wp.sum(), min=1.0)
-                        has_p = (wp.sum() > 0.5).to(torch.float32)
-                        raw_rate_p = torch.clamp(F.softplus(pred_p[:, 1]), max=9.0)
-                        pred_y_p = torch.log1p(torch.clamp(gp, min=0.065, max=1.0) * torch.expm1(raw_rate_p))
-                        loss_rate = (
-                            F.smooth_l1_loss(pred_y_p, yp, reduction="none") * wp
-                        ).sum() / w_p_sum
-                        loss_fcg = (
-                            F.binary_cross_entropy_with_logits(pred_p[:, 2], fp, reduction="none") * wp
-                        ).sum() / w_p_sum
-                        loss_ccd_act = (
-                            ((torch.sigmoid(pred_p[:, 3]) - cp) ** 2) * wp
-                        ).sum() / w_p_sum
-                        loss = loss + has_p * (loss_rate + 0.35 * loss_fcg + 0.75 * loss_ccd_act)
-                    distill_state.opt.zero_grad(set_to_none=False)
-                    loss.backward()
-                    grads_lt = [p.grad for p in distill_state.net.parameters() if p.grad is not None]
-                    if grads_lt:
-                        norms_lt = torch._foreach_norm(grads_lt)
-                        tot_norm_lt = torch.linalg.vector_norm(torch.stack(norms_lt))
-                        clip_coef_lt = torch.clamp(2.0 / (tot_norm_lt + 1.0e-6), max=1.0)
-                        torch._foreach_mul_(grads_lt, clip_coef_lt)
-                    step_optimizer_zero_sync(distill_state.opt)
-                    return [loss.detach()]
+                    return _lt_loss_and_step(distill_state, inp)
 
                 with torch.enable_grad():
                     distill_state.net.train()
@@ -2016,12 +2079,7 @@ def step_ossp_distilled_lightning(
 
             if _has_grad_val_lt:
                 with torch.no_grad():
-                    out_t_val_i = distill_state.net(x_t_i)
-                    stu_val_i = (
-                        conv_gate_t_i
-                        * torch.sigmoid(out_t_val_i[:, 0])
-                        * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_val_i[:, 1]), max=9.0)))
-                    )
+                    stu_val_i, _, _, _ = distill_state.net.predict_flash_components(x_t_i, phys_gate=conv_gate_t_i)
                     yt_i = torch.log1p(torch.clamp(fl_i, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
                     ys_i = torch.log1p(torch.clamp(stu_val_i, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
                     w_m_i = mature_i.to(torch.float32)
@@ -2228,12 +2286,7 @@ def step_ossp_distilled_lightning(
     if (not _can_cg_teacher_lt) and distill_state.grad_updates >= 1:
         with torch.no_grad():
             distill_state.net.eval()
-            out_t_val = distill_state.net(x_t)
-            stu_val_t = (
-                conv_gate_t
-                * torch.sigmoid(out_t_val[:, 0])
-                * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_val[:, 1]), max=9.0)))
-            )
+            stu_val_t, _, _, _ = distill_state.net.predict_flash_components(x_t, phys_gate=conv_gate_t)
             yt = torch.log1p(torch.clamp(fl_t, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
             ys = torch.log1p(torch.clamp(stu_val_t, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
             w_m = mature_f.to(torch.float32)
@@ -2269,44 +2322,7 @@ def step_ossp_distilled_lightning(
             b_act = min(128, max(int(distill_state.act_x.shape[0]), 1))
 
             def _one_lt_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
-                xa, ha, ca, wa = inp[0], inp[1], inp[2], inp[3]
-                pred_a = distill_state.net(xa)
-                w_m_sum = torch.clamp(wa.sum(), min=1.0)
-                loss_hit = (
-                    F.binary_cross_entropy_with_logits(pred_a[:, 0], ha, reduction="none") * wa
-                ).sum() / w_m_sum
-                loss_ccd = (
-                    ((torch.sigmoid(pred_a[:, 3]) - ca) ** 2) * wa
-                ).sum() / w_m_sum
-                loss = loss_hit + 0.25 * loss_ccd
-                if len(inp) == 10:
-                    xp, yp, fp, wp, cp, gp = inp[4], inp[5], inp[6], inp[7], inp[8], inp[9]
-                    pred_p = distill_state.net(xp)
-                    w_p_sum = torch.clamp(wp.sum(), min=1.0)
-                    has_p = (wp.sum() > 0.5).to(torch.float32)
-                    raw_rate_p = torch.clamp(F.softplus(pred_p[:, 1]), max=9.0)
-                    pred_y_p = torch.log1p(torch.clamp(gp, min=0.065, max=1.0) * torch.expm1(raw_rate_p))
-                    loss_rate = (
-                        F.smooth_l1_loss(pred_y_p, yp, reduction="none") * wp
-                    ).sum() / w_p_sum
-                    loss_fcg = (
-                        F.binary_cross_entropy_with_logits(pred_p[:, 2], fp, reduction="none") * wp
-                    ).sum() / w_p_sum
-                    loss_ccd_act = (
-                        ((torch.sigmoid(pred_p[:, 3]) - cp) ** 2) * wp
-                    ).sum() / w_p_sum
-                    loss = loss + has_p * (loss_rate + 0.35 * loss_fcg + 0.75 * loss_ccd_act)
-
-                distill_state.opt.zero_grad(set_to_none=False)
-                loss.backward()
-                grads_lt = [p.grad for p in distill_state.net.parameters() if p.grad is not None]
-                if grads_lt:
-                    norms_lt = torch._foreach_norm(grads_lt)
-                    tot_norm_lt = torch.linalg.vector_norm(torch.stack(norms_lt))
-                    clip_coef_lt = torch.clamp(2.0 / (tot_norm_lt + 1.0e-6), max=1.0)
-                    torch._foreach_mul_(grads_lt, clip_coef_lt)
-                step_optimizer_zero_sync(distill_state.opt)
-                return [loss.detach()]
+                return _lt_loss_and_step(distill_state, inp)
 
             with torch.enable_grad():
                 distill_state.net.train()
@@ -2392,13 +2408,11 @@ def step_ossp_distilled_lightning(
                         feats_i, gate_i, rain_i, snow_i, t_idx_i,
                         fl_t_i, mat_i, area_w_i, storm_i, alpha_b_i, warmup_a_i,
                     ) = inp
-                    out_s = distill_state.net(feats_i)
+                    raw_flash_comp, f_cg_s, ccd_s, w_pt = distill_state.net.predict_flash_components(
+                        feats_i, phys_gate=gate_i
+                    )
                     prec_s = torch.clamp(rain_i + snow_i, min=0.0)
-                    p_strike = torch.sigmoid(out_s[:, 0])
-                    log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=9.0)
-                    f_cg_s = torch.sigmoid(out_s[:, 2])
-                    ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
-                    raw_flash_s = storm_i * gate_i * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
+                    raw_flash_s = storm_i * raw_flash_comp
                     w_tea_i = mat_i * area_w_i.index_select(0, t_idx_i)
                     w_tea_sum_i = torch.clamp(w_tea_i.sum(), min=1.0e-12)
                     tea_mean_cur = (fl_t_i * w_tea_i).sum() / w_tea_sum_i
@@ -2412,8 +2426,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.60,
-                            max=1.8,
+                            min=0.50,
+                            max=2.50,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2428,7 +2442,7 @@ def step_ossp_distilled_lightning(
                     prec_mean = prec_s.mean(dim=(-2, -1), keepdim=True)
                     rel_w = torch.where(
                         prec_mean > 1.0e-10,
-                        0.5 + 0.5 * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
+                        (1.0 - w_pt) + w_pt * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
                         torch.ones_like(prec_s),
                     )
                     rel_w = rel_w / torch.clamp(rel_w.mean(dim=(-2, -1), keepdim=True), min=1.0e-6)
@@ -2485,21 +2499,19 @@ def step_ossp_distilled_lightning(
                 )
 
             if use_contig_lt:
-                out_s = distill_state.net(feats_all)
-                gate_s = conv_gate
+                raw_flash_comp, f_cg_s, ccd_s, w_pt = distill_state.net.predict_flash_components(
+                    feats_all, phys_gate=conv_gate
+                )
                 prec_s = torch.clamp(rain_3d + snow_3d, min=0.0)
             else:
-                out_s = distill_state.net(feats_all[s_idx])
-                gate_s = conv_gate[s_idx]
+                raw_flash_comp, f_cg_s, ccd_s, w_pt = distill_state.net.predict_flash_components(
+                    feats_all[s_idx], phys_gate=conv_gate[s_idx]
+                )
                 prec_s = torch.clamp(rain_3d[s_idx] + snow_3d[s_idx], min=0.0)
-            p_strike = torch.sigmoid(out_s[:, 0])
-            log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=9.0)
-            f_cg_s = torch.sigmoid(out_s[:, 2])
-            ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
             warmup_alpha = min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
             if distill_state.grad_updates >= 20:
                 has_seen_storm = _has_seen_storm(distill_state, dtype)
-                raw_flash_s = has_seen_storm * gate_s * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
+                raw_flash_s = has_seen_storm * raw_flash_comp
                 # Zero-sync GPU EMA Jensen moment-matching so heavy-tailed log1p training preserves E[student] == E[teacher]
                 if distill_state.ema_tea_fl_gpu is None:
                     distill_state.ema_tea_fl_gpu = torch.zeros((), device=dev, dtype=torch.float32)
@@ -2518,13 +2530,10 @@ def step_ossp_distilled_lightning(
                 if use_contig_lt:
                     stu_mean_cur = (raw_flash_s.index_select(0, t_idx).to(torch.float32) * w_tea).sum() / w_tea_sum
                 else:
-                    out_t_chk = distill_state.net(feats_all[t_idx])
-                    stu_raw_on_t = (
-                        has_seen_storm
-                        * conv_gate[t_idx]
-                        * torch.sigmoid(out_t_chk[:, 0])
-                        * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_chk[:, 1]), max=9.0)))
+                    stu_comp_t, _, _, _ = distill_state.net.predict_flash_components(
+                        feats_all[t_idx], phys_gate=conv_gate[t_idx]
                     )
+                    stu_raw_on_t = has_seen_storm * stu_comp_t
                     stu_mean_cur = (stu_raw_on_t.to(torch.float32) * w_tea).sum() / w_tea_sum
                 has_mat = (_mat_tea_sync.sum() > 0.5).to(torch.float32)
                 # Paired teacher-student EMA (alpha = 4.0e-4) after initial fast warmup
@@ -2537,15 +2546,15 @@ def step_ossp_distilled_lightning(
                     gain_ready > 0.5,
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                        min=0.60,
-                        max=1.8,
+                        min=0.50,
+                        max=2.50,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )
                 jensen_gain_smooth = 1.0 + warmup_alpha * (jensen_gain - 1.0)
                 flash_cell_s = raw_flash_s * warmup_alpha * jensen_gain_smooth
             else:
-                flash_cell_s = torch.zeros_like(gate_s)
+                flash_cell_s = torch.zeros_like(raw_flash_comp)
             cg_cell_s = flash_cell_s * f_cg_s
 
             # Map cell-mean student lightning onto (ny_out, nx_out) preserving exact cell mean
@@ -2556,7 +2565,7 @@ def step_ossp_distilled_lightning(
             prec_mean = prec_s.mean(dim=(-2, -1), keepdim=True)
             rel_w = torch.where(
                 prec_mean > 1.0e-10,
-                0.5 + 0.5 * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
+                (1.0 - w_pt) + w_pt * (prec_s / torch.clamp(prec_mean, min=1.0e-10)),
                 torch.ones_like(prec_s),
             )
             rel_w = rel_w / torch.clamp(rel_w.mean(dim=(-2, -1), keepdim=True), min=1.0e-6)

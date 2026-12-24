@@ -92,7 +92,8 @@ ZOO_MORT_QUAD_D: float = 0.28          # Zooplankton quadratic mortality to detr
 PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
 DET_REMIN_D: float = 0.145             # Detritus remineralization rate at T_ref (z* ~ 160 m) [d^-1]
-DET_W_SINK_M_D: float = 12.0           # Particulate detritus sinking speed [m d^-1]
+DET_W_SINK_M_D: float = 8.0            # Minimum / 100 m reference particulate detritus sinking speed [m d^-1]
+DET_MARTIN_B: float = 0.858            # Martin curve power-law exponent b [-] (Kriest & Oschlies, 2008)
 F_DET_EXPORT: float = 0.45             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
@@ -1441,11 +1442,11 @@ def _bgc_ecosystem_core_impl(
     alk_new, alk_c = _kahan_add(alk, d_alk, alk_comp)
 
     # 4. Unconditionally Stable Implicit Vertical Detritus Sinking (Kriest & Oschlies 2008 Martin Curve)
-    #    w_s(z_mid) = clamp((r_remin(T) / b) * z_mid, 8, 200 m/d), b = 0.858 (AOBA Formulation Eq. 9.14)
+    #    w_s(z_mid) = clamp((r_remin(T) / b) * z_mid, w_min, 200 m/d), b = DET_MARTIN_B (AOBA Formulation Eq. 9.14)
     z_mid_c = torch.clamp(z_bot_c - 0.5 * h_eff, min=25.0)
     w_s_z_md = torch.clamp(
-        ((DET_REMIN_D * f_temp) / 0.858) * z_mid_c,
-        min=8.0,
+        ((DET_REMIN_D * f_temp) / max(DET_MARTIN_B, 0.1)) * z_mid_c,
+        min=DET_W_SINK_M_D,
         max=200.0,
     )
     w_dt_3d = (w_s_z_md / C.SECONDS_PER_DAY) * dt

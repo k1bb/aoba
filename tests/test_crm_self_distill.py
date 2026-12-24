@@ -506,7 +506,7 @@ def test_sparse_3d_crm_pool_slot_preservation_and_coupled_tica() -> None:
         m = init_aoba_model(cfg, device=dev)
         ny_t, nx_t = resolve_crm_sfc_tile_grid(ny, nx, tiles)
         assert m.sparse_crm_pool is not None
-        assert m.crm.rho_d.shape == (16, m.mesh.n_cells, 1, 1)
+        assert m.crm.rho_d.shape == (16, m.mesh.n_cells, ny_t, nx_t)
         assert m.sparse_crm_pool.crm.rho_d.shape == (16, m.sparse_crm_pool.n_pool, ny, nx)
 
         for _ in range(6):
@@ -960,8 +960,13 @@ def test_scvt_convective_memory_advection_and_plume_anvil_parity() -> None:
         p_c = C.P_REF * torch.pow(ex_c, 3.5)
         dm_c = torch.full((nz_p, b_p), 600.0, device=dev_m)
         if can_use_autograd_metal(m_raw_c):
+            z_pg_c = torch.full((nz_p - 1, b_p), 0.5, device=dev_m)
+            lal_c = torch.full((b_p,), 750.0, device=dev_m)
+            lai_c = torch.full((b_p,), 946.0, device=dev_m)
+            fdm_c = torch.tensor([0.05], device=dev_m)
             fq_d, fq_u, hp, qop, qcp = _EntrainingPlumeScanFn.apply(
-                m_raw_c, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c
+                m_raw_c, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c,
+                z_pg_c, lal_c, lai_c, fdm_c,
             )
             loss = fq_d.sum() + 0.5 * fq_u.sum() + 1e-3 * hp.sum() + 1e3 * qop.sum() + 1e3 * qcp.sum()
             loss.backward()
@@ -970,8 +975,8 @@ def test_scvt_convective_memory_advection_and_plume_anvil_parity() -> None:
             with torch.no_grad():
                 m_p = m_raw_c.detach().clone(); m_p[3, 1] += eps
                 m_n = m_raw_c.detach().clone(); m_n[3, 1] -= eps
-                o_p = _EntrainingPlumeScanFn.apply(m_p, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c)
-                o_n = _EntrainingPlumeScanFn.apply(m_n, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c)
+                o_p = _EntrainingPlumeScanFn.apply(m_p, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c, z_pg_c, lal_c, lai_c, fdm_c)
+                o_n = _EntrainingPlumeScanFn.apply(m_n, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c, z_pg_c, lal_c, lai_c, fdm_c)
                 lp = o_p[0].sum() + 0.5 * o_p[1].sum() + 1e-3 * o_p[2].sum() + 1e3 * o_p[3].sum() + 1e3 * o_p[4].sum()
                 ln = o_n[0].sum() + 0.5 * o_n[1].sum() + 1e-3 * o_n[2].sum() + 1e3 * o_n[3].sum() + 1e3 * o_n[4].sum()
                 fd = float((lp - ln) / (2.0 * eps))
@@ -1105,7 +1110,238 @@ def test_ema_head_inplace_update_no_stale_cache() -> None:
         assert diff_olr < 1.0e-4, f"Rad EMA head stale on {dev}: {diff_olr}"
 
 
+def test_ossp_learnable_closure_prior_grads_and_mps_parity() -> None:
+    """Verify bounded ML-learned closure priors, gradients, scan adjoints, and CPU/MPS parity."""
+    from aoba.crm_self_distill import (
+        CRMSelfDistillNet,
+        RadSelfDistillNet,
+        _CRM_CLOSURE_PARAM_SPECS,
+        _RAD_CLOSURE_PARAM_SPECS,
+        _EntrainingPlumeScanFn,
+        _SubcloudEvapScanFn,
+        _build_continual_adamw,
+        apply_exact_conservation_closure,
+        apply_exact_rad_conservation_closure,
+    )
+    from aoba.vertical_grid import build_vertical_grid
+
+    nz, n = 24, 4
+    vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
+    z = vgrid.zeta_c.to(torch.float32)
+    dz_c = vgrid.dzeta_c.to(torch.float32).unsqueeze(1).expand(nz, n).clone()
+    t_env = torch.clamp(300.0 - 6.5e-3 * z, min=195.0)
+    p_prof = C.P_REF * torch.pow(t_env / 300.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    exner = torch.pow(p_prof / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, n).clone()
+    rho_d = (p_prof / (C.R_D * t_env)).unsqueeze(1).expand(nz, n).clone()
+    qs = 0.622 * (611.2 * torch.exp(17.67 * (t_env - 273.15) / (t_env - 29.65))) / p_prof
+    rh_prof = torch.where(torch.arange(nz) < 6, torch.full((nz,), 0.72), torch.full((nz,), 1.18))
+    qn = (rh_prof * qs).clamp(min=1.0e-5, max=0.025).unsqueeze(1).expand(nz, n).clone()
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.full_like(qn, 8.0e-5)
+    thm = (t_env.unsqueeze(1).expand(nz, n) * (1.0 + C.RV_OVER_RD * qn)) / torch.clamp(exner, min=0.005)
+    u = torch.full_like(qn, -4.0)
+    v = torch.full_like(qn, 1.5)
+    temp_sfc = torch.full((n,), 300.0)
+    shf = torch.full((n,), 35.0)
+    evap = torch.full((n,), 5.0e-5)
+    tau_x = torch.full((n,), -0.05)
+    tau_y = torch.full((n,), 0.01)
+    buoy_sfc = torch.full((n,), 8.0e-4)
+    m_org = torch.full((n,), 0.4)
+    dt = 720.0
+
+    # 1. Step-0 exact prior & zero weight decay on 1D closure_raw
+    torch.manual_seed(42)
+    crm_net = CRMSelfDistillNet(nz=nz, hidden_dim=32)
+    rad_net = RadSelfDistillNet(nz=nz, hidden_dim=32)
+    crm_def = torch.tensor([s[1] for s in _CRM_CLOSURE_PARAM_SPECS], dtype=torch.float32)
+    rad_def = torch.tensor([s[1] for s in _RAD_CLOSURE_PARAM_SPECS], dtype=torch.float32)
+    assert torch.allclose(crm_net.eval_closure_params(), crm_def, rtol=1e-4, atol=1e-6)
+    assert torch.allclose(rad_net.eval_closure_params(), rad_def, rtol=1e-4, atol=1e-6)
+    assert float(crm_net.eval_clos_mod(torch.randn(n, 32)).detach().abs().max()) == 0.0
+    opt_c = _build_continual_adamw(crm_net, lr=1e-3, device=torch.device("cpu"))
+    no_wd_ids = {id(p) for p in opt_c.param_groups[1]["params"]}
+    assert id(crm_net.closure_raw) in no_wd_ids
+
+    # 2. Non-zero finite gradients through CRM & Rad learnable closures
+    x_c = torch.randn(n, crm_net.d_in)
+    pa, sa, _, _, h_lat = crm_net.forward_with_latent(x_c)
+    cp_c = crm_net.eval_closure_params()
+    cm_c = crm_net.eval_clos_mod(h_lat)
+    out_g = apply_exact_conservation_closure(
+        pa, sa, rho_d, dz_c, exner, temp_sfc, thm, qn, qp, qc, qi, u, v,
+        shf, evap, tau_x, tau_y, dt, buoy_flux_sfc=buoy_sfc, m_org=m_org,
+        clos_params=cp_c, clos_mod=cm_c,
+    )
+    loss_c = (
+        out_g["theta_m"].square().mean()
+        + 1.0e4 * out_g["q_c"].square().mean()
+        + 1.0e4 * out_g["q_i"].square().mean()
+        + 1.0e6 * out_g["precip_rain"].square().mean()
+        + out_g["f_cld"].square().mean()
+    )
+    loss_c.backward()
+    assert crm_net.closure_raw.grad is not None and torch.isfinite(crm_net.closure_raw.grad).all()
+    assert float(crm_net.closure_raw.grad.abs().sum()) > 0.0
+    assert crm_net.clos_mod.weight.grad is not None and float(crm_net.clos_mod.weight.grad.abs().sum()) > 0.0
+
+    cp_layer = C.CP_D * rho_d * dz_c
+    s_inc = torch.full((n,), 600.0)
+    alb = torch.full((n,), 0.45)
+    em = torch.full((n,), 0.96)
+    mu0 = torch.tensor([0.02, 0.25, 0.65, 0.95])
+    x_r = torch.randn(n, rad_net.d_in)
+    qa, sra, _, _ = rad_net(x_r)
+    # Shift raw SW logits so total transmittance enters the active cloud-surface multiple-scattering branch
+    sra_act = sra.clone()
+    sra_act[:, :4] = sra_act[:, :4] + 2.5
+    out_rg = apply_exact_rad_conservation_closure(
+        qa, sra_act, cp_layer, s_inc, alb, alb, alb, alb, em, temp_sfc,
+        mu0=mu0, clos_params=rad_net.eval_closure_params(),
+    )
+    loss_r = (
+        1.0e8 * out_rg["q_rad"].square().mean()
+        + out_rg["olr"].square().mean()
+        + out_rg["lw_dn"].square().mean()
+        + out_rg["sw1_dir"].square().mean()
+        + out_rg["sw2_dir"].square().mean()
+    )
+    loss_r.backward()
+    assert rad_net.closure_raw.grad is not None and torch.isfinite(rad_net.closure_raw.grad).all()
+    assert float(rad_net.closure_raw.grad.abs().min()) > 0.0
+
+    # 3. CPU vs MPS parity under perturbed closure_raw & non-zero clos_mod + exact conservation
+    with torch.no_grad():
+        crm_net.closure_raw.add_(0.6 * torch.randn_like(crm_net.closure_raw))
+        rad_net.closure_raw.add_(0.6 * torch.randn_like(rad_net.closure_raw))
+        cp_pert = crm_net.eval_closure_params().detach()
+        cm_pert = (0.25 * torch.randn(n, 6)).detach()
+        rp_in = torch.randn(n, 8, nz) * 0.5
+        rs_in = torch.randn(n, 3) * 0.5
+        rcp_pert = rad_net.eval_closure_params().detach()
+        rq_in = torch.randn(n, nz) * 2.0
+        rsc_in = torch.randn(n, 7) * 0.5
+
+    out_cpu = apply_exact_conservation_closure(
+        rp_in, rs_in, rho_d, dz_c, exner, temp_sfc, thm, qn, qp, qc, qi, u, v,
+        shf, evap, tau_x, tau_y, dt, buoy_flux_sfc=buoy_sfc, m_org=m_org,
+        clos_params=cp_pert, clos_mod=cm_pert,
+    )
+    dm = rho_d * dz_c
+    p_tot_m = (out_cpu["precip_rain"] + out_cpu["precip_snow"]) * dt
+    assert torch.allclose(
+        (dm * (out_cpu["q_n"] - qn)).sum(dim=0) + (dm * (out_cpu["q_p"] - qp)).sum(dim=0) + p_tot_m,
+        evap * dt, rtol=1e-4, atol=1e-4,
+    )
+    out_rcpu = apply_exact_rad_conservation_closure(
+        rq_in, rsc_in, cp_layer, s_inc, alb, alb, alb, alb, em, temp_sfc,
+        mu0=mu0, clos_params=rcp_pert,
+    )
+    f_sw_net = (1.0 - alb) * (out_rcpu["sw1_dir"] + out_rcpu["sw1_dif"] + out_rcpu["sw2_dir"] + out_rcpu["sw2_dif"])
+    eb_sfc = C.STEFAN_BOLTZMANN * (temp_sfc ** 4)
+    f_lw_net = em * (out_rcpu["lw_dn"] - eb_sfc)
+    assert torch.allclose(
+        (cp_layer * out_rcpu["q_rad"]).sum(dim=0),
+        (out_rcpu["asr"] - out_rcpu["olr"]) - (f_sw_net + f_lw_net),
+        rtol=1e-4, atol=1e-2,
+    )
+
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_mps = apply_exact_conservation_closure(
+            rp_in.to(dev), rs_in.to(dev), rho_d.to(dev), dz_c.to(dev), exner.to(dev),
+            temp_sfc.to(dev), thm.to(dev), qn.to(dev), qp.to(dev), qc.to(dev), qi.to(dev),
+            u.to(dev), v.to(dev), shf.to(dev), evap.to(dev), tau_x.to(dev), tau_y.to(dev),
+            dt, buoy_flux_sfc=buoy_sfc.to(dev), m_org=m_org.to(dev),
+            clos_params=cp_pert.to(dev), clos_mod=cm_pert.to(dev),
+        )
+        for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+            assert torch.allclose(out_mps[k].cpu(), out_cpu[k], rtol=1e-4, atol=1e-4), f"CRM perturbed MPS mismatch: {k}"
+
+        out_rmps = apply_exact_rad_conservation_closure(
+            rq_in.to(dev), rsc_in.to(dev), cp_layer.to(dev), s_inc.to(dev),
+            alb.to(dev), alb.to(dev), alb.to(dev), alb.to(dev), em.to(dev), temp_sfc.to(dev),
+            mu0=mu0.to(dev), clos_params=rcp_pert.to(dev),
+        )
+        for k in ("q_rad", "sw1_dir", "sw1_dif", "sw2_dir", "sw2_dif", "lw_dn", "olr", "asr"):
+            assert torch.allclose(out_rmps[k].cpu(), out_rcpu[k], rtol=1e-4, atol=1e-3), f"Rad perturbed MPS mismatch: {k}"
+
+        # 4. Scan backward finite-difference checks on MPS
+        K_s, B_s = 12, 3
+        ex_s = torch.linspace(1.0, 0.62, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
+        ex_i = 0.5 * (ex_s[:-1] + ex_s[1:])
+        p_s = C.P_REF * torch.pow(ex_s, 3.5)
+        dm_s = torch.full((K_s + 1, B_s), 500.0, device=dev)
+        m_max_s = torch.full((K_s, B_s), 80.0, device=dev)
+        m_raw_s = torch.full((K_s, B_s), 55.0, device=dev, requires_grad=True)
+        alpha_s = torch.full((K_s, B_s), 0.18, device=dev, requires_grad=True)
+        init_s = torch.full((K_s, B_s), 0.25, device=dev, requires_grad=True)
+        qn_s = torch.linspace(0.018, 0.002, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
+        th_l_s = torch.linspace(300.0, 322.0, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
+        th_e_s = th_l_s + 0.5
+        z_pg_s = torch.full((K_s, B_s), 0.65, device=dev, requires_grad=True)
+        lal_s = torch.full((B_s,), 720.0, device=dev, requires_grad=True)
+        lai_s = torch.full((B_s,), 960.0, device=dev, requires_grad=True)
+        fdm_s = torch.tensor([0.08], device=dev, requires_grad=True)
+
+        def _plume_obj(mr, al, ig, zpg, lal, lai, fdm):
+            o = _EntrainingPlumeScanFn.apply(
+                mr, m_max_s, al, ig, qn_s, th_l_s, th_e_s, ex_s, ex_i, p_s, dm_s,
+                zpg, lal, lai, fdm,
+            )
+            return (1e3 * o[3].sum() + 1e3 * o[4].sum() + 1e-4 * o[2].sum() + 1e1 * o[0].sum())
+
+        _plume_obj(m_raw_s, alpha_s, init_s, z_pg_s, lal_s, lai_s, fdm_s).backward()
+        for nm, ten, eps in (
+            ("alpha_ent", alpha_s, 1e-3),
+            ("init_gate", init_s, 1e-3),
+            ("z_pg_up", z_pg_s, 1e-2),
+            ("l_auto_liq", lal_s, 1.0),
+            ("l_auto_ice", lai_s, 1.0),
+            ("f_det_min", fdm_s, 1e-3),
+        ):
+            assert ten.grad is not None and torch.isfinite(ten.grad).all(), f"Non-finite grad for {nm}"
+            idx_t = (0,) if ten.ndim == 1 else (4, 0)
+            p_p = ten.detach().clone(); p_p[idx_t] += eps
+            p_m = ten.detach().clone(); p_m[idx_t] -= eps
+            with torch.no_grad():
+                vals = [alpha_s, init_s, z_pg_s, lal_s, lai_s, fdm_s]
+                kw = {"alpha_s": alpha_s, "init_s": init_s, "z_pg_s": z_pg_s, "lal_s": lal_s, "lai_s": lai_s, "fdm_s": fdm_s}
+                args_p = [t.detach() for t in (m_raw_s, alpha_s, init_s, z_pg_s, lal_s, lai_s, fdm_s)]
+                args_m = [t.detach() for t in (m_raw_s, alpha_s, init_s, z_pg_s, lal_s, lai_s, fdm_s)]
+                slot = {"alpha_ent": 1, "init_gate": 2, "z_pg_up": 3, "l_auto_liq": 4, "l_auto_ice": 5, "f_det_min": 6}[nm]
+                args_p[slot] = p_p; args_m[slot] = p_m
+                fd = float((_plume_obj(*args_p) - _plume_obj(*args_m)).item()) / (2.0 * eps)
+            ana = float(ten.grad[idx_t].item())
+            if abs(fd) > 1e-4 or abs(ana) > 1e-4:
+                assert abs(ana - fd) <= 5e-3 * max(abs(fd), abs(ana), 1.0), f"Plume FD mismatch for {nm}: ana={ana}, fd={fd}"
+
+        pf_e = torch.full((K_s, B_s), 0.15, device=dev, requires_grad=True)
+        ec_e = torch.full((K_s, B_s), 4.0e-5, device=dev, requires_grad=True)
+        wb_e = torch.full((K_s, B_s), 2.5e-3, device=dev, requires_grad=True)
+        dm_e = torch.full((K_s, B_s), 400.0, device=dev)
+        cf_e = torch.ones((K_s, B_s), device=dev)
+        dq_e, pt_e = _SubcloudEvapScanFn.apply(pf_e, ec_e, wb_e, dm_e, cf_e)
+        (1e4 * dq_e.sum() + 1e1 * pt_e.sum()).backward()
+        for nm, ten, eps, slot in (("p_fall", pf_e, 1e-3, 0), ("evap_coeff", ec_e, 1e-6, 1), ("wb_cap", wb_e, 1e-4, 2)):
+            assert ten.grad is not None and torch.isfinite(ten.grad).all(), f"Non-finite evap grad for {nm}"
+            p_p = ten.detach().clone(); p_p[4, 0] += eps
+            p_m = ten.detach().clone(); p_m[4, 0] -= eps
+            args_p = [pf_e.detach(), ec_e.detach(), wb_e.detach()]
+            args_m = [pf_e.detach(), ec_e.detach(), wb_e.detach()]
+            args_p[slot] = p_p; args_m[slot] = p_m
+            with torch.no_grad():
+                dp, tp = _SubcloudEvapScanFn.apply(*args_p, dm_e, cf_e)
+                dmv, tm = _SubcloudEvapScanFn.apply(*args_m, dm_e, cf_e)
+                fd = float(((1e4 * dp.sum() + 1e1 * tp.sum()) - (1e4 * dmv.sum() + 1e1 * tm.sum())).item()) / (2.0 * eps)
+            ana = float(ten.grad[4, 0].item())
+            if abs(fd) > 1e-4 or abs(ana) > 1e-4:
+                assert abs(ana - fd) <= 5e-3 * max(abs(fd), abs(ana), 1.0), f"Evap FD mismatch for {nm}: ana={ana}, fd={fd}"
+
+
 if __name__ == "__main__":
+    test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()
     test_reconstruct_student_crm_w_non_divisible_mps_and_cpu()
     test_mps_monthly_accumulator_no_storage_aliasing()

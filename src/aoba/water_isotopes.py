@@ -67,13 +67,25 @@ K_KIN_D_OVER_18: float = 0.88      # Merlivat (1978) ratio k_D / k_18
 # Ratio diffusivity ratios D_light / D_heavy for snow kinetic supersaturation (Jouzel & Merlivat, 1984)
 DIFF_RATIO_18O: float = 1.0285
 DIFF_RATIO_HDO: float = 1.0251
+ISO_ICE_SUPERSAT_SLOPE: float = 0.0042  # Jouzel & Merlivat (1984) snow kinetic supersaturation slope [K^-1]
 # Below-cloud raindrop diffusive kinetic ratios (D_light / D_heavy)^0.58 (Stewart, 1975, JGR, 80, 1133)
 KAPPA_DROP_18O: float = 1.0285 ** 0.58   # = 1.01645
 KAPPA_DROP_HDO: float = 1.0251 ** 0.58   # = 1.01449
 Z_COND_TOP_M: float = 14000.0      # Top of the net-condensation layer [m above ground]
 Z_SUBCLOUD_M: float = 1500.0       # Depth of the vapor reservoir exchanging isotopes with falling rain [m]
 ONE_MINUS_H_DROP_MIN: float = 1.0e-3   # Floor of 1 - h at the drop surface, where the Stewart (1975) solution is singular
-RAIN_REEVAP_PREF_KGM2S: float = 1.5e-4   # Reference rain intensity (~13 mm/day) for sub-cloud re-evaporation (Risi et al., 2008)
+ISO_RAIN_REEVAP_KGM2S: float = 1.5e-4  # Reference rain intensity (~13 mm/day) for sub-cloud re-evaporation (Risi et al., 2008)
+RAIN_REEVAP_PREF_KGM2S: float = ISO_RAIN_REEVAP_KGM2S  # Backward-compatible alias
+
+
+def recompute_derived_constants() -> None:
+    """Recompute derived kinetic fractionation constants after primary isotope updates."""
+    global KAPPA_DROP_18O, KAPPA_DROP_HDO, RAIN_REEVAP_PREF_KGM2S, K_KIN_D_OVER_18, K_KIN_18O
+    K_KIN_18O = K_KIN_18O_SMOOTH
+    K_KIN_D_OVER_18 = K_KIN_HDO / max(K_KIN_18O_SMOOTH, 1.0e-6)
+    KAPPA_DROP_18O = DIFF_RATIO_18O ** 0.58
+    KAPPA_DROP_HDO = DIFF_RATIO_HDO ** 0.58
+    RAIN_REEVAP_PREF_KGM2S = ISO_RAIN_REEVAP_KGM2S
 MELT_HALF_WIDTH_K: float = 2.0     # Falling precipitation turns from ice to liquid across T_FREEZE -/+ this width [K]
 MAX_PLUME_SUBSTEPS: int = 32       # Cap on the explicit sub-steps of the convective isotope transport
 # Water made by stratospheric CH4 oxidation: hydrogen of tropospheric CH4 (dD ~ -86 permil; Quay et al., 1999, GBC,
@@ -482,7 +494,7 @@ def _step_water_isotopes_core(
     rain_rate = torch.clamp(rain_cell, min=0.0)
     f_rain_share = torch.where(precip_m > 1.0e-12, rain_m / torch.clamp(precip_m, min=1.0e-12), z0)
     f_reevap = f_rain_share * torch.clamp(
-        0.35 * one_m_hs / (1.0 + rain_rate / RAIN_REEVAP_PREF_KGM2S), min=0.0, max=0.45
+        0.35 * one_m_hs / (1.0 + rain_rate / ISO_RAIN_REEVAP_KGM2S), min=0.0, max=0.45
     )
     ln_fdrop = torch.log(1.0 - f_reevap)
     f_eq = f_rain_share * torch.clamp(rain_rate / (rain_rate + RAIN_REEVAP_PREF_KGM2S), min=0.0, max=0.85) * h_sub
@@ -1170,6 +1182,14 @@ def step_water_isotopes(
             surf_ocean_id=int(SURF_OCEAN),
             kappa_drop_18o=float(KAPPA_DROP_18O),
             kappa_drop_hdo=float(KAPPA_DROP_HDO),
+            k_kin_18o_smooth=float(K_KIN_18O_SMOOTH),
+            k_kin_hdo=float(K_KIN_HDO),
+            u10_rough_switch_ms=float(U10_ROUGH_SWITCH_MS),
+            k_kin_18o_soil=float(K_KIN_18O_SOIL),
+            diff_ratio_18o=float(DIFF_RATIO_18O),
+            diff_ratio_hdo=float(DIFF_RATIO_HDO),
+            iso_ice_supersat_slope=float(ISO_ICE_SUPERSAT_SLOPE),
+            iso_rain_reevap_kgm2s=float(ISO_RAIN_REEVAP_KGM2S),
             qn_old=qn_old, h_ocn=h_ocn, mix_m=mix_m, land_src=land_src,
         )
     else:

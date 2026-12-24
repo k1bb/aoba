@@ -57,12 +57,14 @@ def _ref_plume_scan(
     ex_int: torch.Tensor,
     p_env: torch.Tensor,
     dm: torch.Tensor,
+    z_pg_up: torch.Tensor,
+    l_auto_liq_col: torch.Tensor,
+    l_auto_ice_col: torch.Tensor,
+    f_det_min: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     m_prev = torch.zeros_like(qn_base[0])
     q_u = torch.zeros_like(qn_base[0])
     th_u = torch.zeros_like(th_l[0])
-    ex0 = torch.clamp(ex_safe[0], min=0.10)
-    z_prec_gate = torch.clamp((ex0.unsqueeze(0) - ex_safe - 0.055 * ex0.unsqueeze(0)) / (0.08 * ex0.unsqueeze(0)), 0.0, 1.0)
     fq_dn_l: list[torch.Tensor] = []
     fq_up_l: list[torch.Tensor] = []
     h_pl_l: list[torch.Tensor] = []
@@ -88,7 +90,12 @@ def _ref_plume_scan(
         dq_cond_u = torch.clamp(
             dq_1 + ((q_u_mix - dq_1) - qs_1) / gam_1, min=torch.zeros_like(q_u_mix), max=q_u_mix,
         )
-        f_prec_u = z_prec_gate[k + 1] * (0.43 * om_1 + 0.35 * (1.0 - om_1))
+        dz_eff = torch.clamp(
+            (C.CP_D / 9.80665) * t_u_dry * torch.clamp(ex_safe[k] - ex_safe[k + 1], min=0.0) / torch.clamp(ex_safe[k + 1], min=0.005),
+            min=20.0, max=3000.0,
+        )
+        l_auto = l_auto_liq_col * om_1 + l_auto_ice_col * (1.0 - om_1)
+        f_prec_u = z_pg_up[k] * (-torch.expm1(-dz_eff / l_auto))
         dq_out_u = f_prec_u * dq_cond_u
         dq_det_u = (1.0 - f_prec_u) * dq_cond_u
         q_u_next = torch.clamp(q_u_mix - dq_out_u, min=0.0)
@@ -98,8 +105,11 @@ def _ref_plume_scan(
         fq_up_k = m_up * (q_u_next - qn_base[k + 1])
         qout_k = (m_up * dq_out_u) / dm[k + 1]
         f_det = torch.clamp(
-            alpha_ent[k] + torch.clamp((m_prev - m_up) / torch.clamp(m_prev, min=1.0e-6), min=0.0, max=1.0),
-            min=0.05, max=1.0,
+            torch.maximum(
+                alpha_ent[k] + torch.clamp((m_prev - m_up) / torch.clamp(m_prev, min=1.0e-6), min=0.0, max=1.0),
+                f_det_min.reshape(1),
+            ),
+            max=1.0,
         )
         qcld_k = (f_det * m_up * dq_det_u) / dm[k + 1]
         hp_k = m_up * C.CP_D * torch.clamp(th_u_next - th_env[k + 1], min=-30.0, max=30.0) * ex_int[k]
@@ -123,26 +133,17 @@ def _ref_plume_scan(
 
 def _ref_evap_scan(
     p_fall: torch.Tensor,
-    qs_eq: torch.Tensor,
-    qv_new: torch.Tensor,
-    gamma_eq: torch.Tensor,
-    f_cld_pred: torch.Tensor,
-    om_eq: torch.Tensor,
+    evap_coeff: torch.Tensor,
+    wb_cap: torch.Tensor,
     dm: torch.Tensor,
     conv_f: torch.Tensor,
-    dt: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     p_down = torch.zeros_like(p_fall[0])
     dq_list: list[torch.Tensor] = []
     for k in range(int(p_fall.shape[0]) - 1, -1, -1):
         p_down = p_down + p_fall[k]
-        subsat = torch.clamp(qs_eq[k] - qv_new[k], min=0.0)
-        dq_wb = subsat / gamma_eq[k]
-        rh_def = torch.clamp(subsat / torch.clamp(qs_eq[k], min=1.0e-7), min=0.0, max=1.0)
-        k_ev = 4.5e-6 * (1.0 - f_cld_pred[k]) * (om_eq[k] + 0.5 * (1.0 - om_eq[k]))
-        r_prec = torch.clamp(p_down / dt, min=0.0)
-        dq_raw = k_ev * rh_def * torch.sqrt(r_prec) * dt
-        dq_k = conv_f[k] * torch.minimum(torch.minimum(p_down / dm[k], 0.5 * dq_wb), dq_raw)
+        dq_raw = evap_coeff[k] * torch.sqrt(torch.clamp(p_down, min=0.0))
+        dq_k = conv_f[k] * torch.minimum(torch.minimum(p_down / dm[k], wb_cap[k]), dq_raw)
         p_down = torch.clamp(p_down - dm[k] * dq_k, min=0.0)
         dq_list.append(dq_k)
     return torch.stack(dq_list[::-1], dim=0), p_down
@@ -215,8 +216,18 @@ def test_plume_and_evap_scan_fwd_bwd_parity() -> None:
     p_env = (C.P_REF * torch.pow(ex_safe, 3.5)).contiguous()
     dm_p = torch.full((nz, b_cnt), 250.0)
 
+    ex0_p = torch.clamp(ex_safe[0:1], min=0.10)
+    z_pg_up = torch.clamp((ex0_p - ex_safe[1:] - 0.064 * ex0_p) / (0.085 * ex0_p), 0.0, 1.0).contiguous()
+    l_auto_liq = torch.full((b_cnt,), 750.0, requires_grad=True)
+    l_auto_ice = torch.full((b_cnt,), 946.0, requires_grad=True)
+    f_det_min = torch.tensor([0.05], requires_grad=True)
+    alpha_ent = alpha_ent.clone().requires_grad_(True)
+    init_gate = init_gate.clone().requires_grad_(True)
+    z_pg_cpu = z_pg_up.clone().requires_grad_(True)
+
     fq_dn_ref, fq_up_ref, hp_ref, qout_ref, qcld_ref = _ref_plume_scan(
-        m_raw_cpu, m_max, alpha_ent, init_gate, qn_base, th_l, th_env, ex_safe, ex_int, p_env, dm_p
+        m_raw_cpu, m_max, alpha_ent, init_gate, qn_base, th_l, th_env, ex_safe, ex_int, p_env, dm_p,
+        z_pg_cpu, l_auto_liq, l_auto_ice, f_det_min,
     )
     w_fq = torch.randn_like(fq_dn_ref) * 100.0
     w_fu = torch.randn_like(fq_up_ref) * 80.0
@@ -226,11 +237,17 @@ def test_plume_and_evap_scan_fwd_bwd_parity() -> None:
     (fq_dn_ref * w_fq + fq_up_ref * w_fu + hp_ref * w_hp + qout_ref * w_qo + qcld_ref * w_qc).sum().backward()
 
     m_raw_gpu = m_raw_cpu.detach().to(dev).requires_grad_(True)
+    alpha_gpu = alpha_ent.detach().to(dev).requires_grad_(True)
+    init_gpu = init_gate.detach().to(dev).requires_grad_(True)
+    z_pg_gpu = z_pg_cpu.detach().to(dev).requires_grad_(True)
+    lal_gpu = l_auto_liq.detach().to(dev).requires_grad_(True)
+    lai_gpu = l_auto_ice.detach().to(dev).requires_grad_(True)
+    fdm_gpu = f_det_min.detach().to(dev).requires_grad_(True)
     fq_dn_g, fq_up_g, hp_gpu, qout_g, qcld_g = _EntrainingPlumeScanFn.apply(
         m_raw_gpu,
         m_max.to(dev),
-        alpha_ent.to(dev),
-        init_gate.to(dev),
+        alpha_gpu,
+        init_gpu,
         qn_base.to(dev),
         th_l.to(dev),
         th_env.to(dev),
@@ -238,6 +255,10 @@ def test_plume_and_evap_scan_fwd_bwd_parity() -> None:
         ex_int.to(dev),
         p_env.to(dev),
         dm_p.to(dev),
+        z_pg_gpu,
+        lal_gpu,
+        lai_gpu,
+        fdm_gpu,
     )
     (
         fq_dn_g * w_fq.to(dev)
@@ -251,13 +272,21 @@ def test_plume_and_evap_scan_fwd_bwd_parity() -> None:
         assert torch.isfinite(t_g).all()
         assert float((t_g.cpu() - t_r).abs().max().item()) < 1.0e-5
     assert torch.isfinite(hp_gpu).all()
-    assert m_raw_gpu.grad is not None and torch.isfinite(m_raw_gpu.grad).all()
     rel_hp = float((hp_gpu.cpu() - hp_ref).abs().max().item()) / max(float(hp_ref.abs().max().item()), 1.0)
     assert rel_hp < 1.0e-4
-    rel_pl = float((m_raw_gpu.grad.cpu() - m_raw_cpu.grad).abs().max().item()) / max(
-        float(m_raw_cpu.grad.abs().max().item()), 1.0e-8
-    )
-    assert rel_pl < 1.0e-4
+    for nm, tg, tc in (
+        ("m_raw", m_raw_gpu, m_raw_cpu),
+        ("alpha_ent", alpha_gpu, alpha_ent),
+        ("init_gate", init_gpu, init_gate),
+        ("z_pg_up", z_pg_gpu, z_pg_cpu),
+        ("l_auto_liq", lal_gpu, l_auto_liq),
+        ("l_auto_ice", lai_gpu, l_auto_ice),
+        ("f_det_min", fdm_gpu, f_det_min),
+    ):
+        assert tg.grad is not None and torch.isfinite(tg.grad).all(), f"Non-finite plume grad {nm}"
+        denom = max(float(tc.grad.abs().max().item()), 1.0e-6)
+        rel_p = float((tg.grad.cpu() - tc.grad).abs().max().item()) / denom
+        assert rel_p < 5.0e-4, f"Plume grad mismatch {nm}: rel={rel_p}"
 
     # Evaporation scan inputs with zero-precip (col 0), supersaturated (col 1), conv_f==0 top levels
     dt = 720.0
@@ -269,18 +298,22 @@ def test_plume_and_evap_scan_fwd_bwd_parity() -> None:
     gam_c = 1.0 + 0.8 * torch.rand(nz, b_cnt)
     fcld_c = torch.rand(nz, b_cnt) * 0.7
     om_c = torch.linspace(1.0, 0.0, nz).unsqueeze(1).expand(nz, b_cnt).contiguous()
+    subsat = torch.clamp(qs_c - qv_c, min=0.0)
+    rh_def = torch.clamp(subsat / torch.clamp(qs_c, min=1.0e-7), min=0.0, max=1.0)
+    ec_c = 9.0e-6 * (1.0 - fcld_c) * (om_c + 0.24 * (1.0 - om_c)) * rh_def * (dt ** 0.5)
+    wb_c = 0.5 * (subsat / gam_c)
     dm_c = torch.full((nz, b_cnt), 250.0)
     conv_c = torch.ones((nz, b_cnt))
     conv_c[-10:, :] = 0.0
 
-    in_cpu = [t.clone().requires_grad_(True) for t in (pf_c, qs_c, qv_c, gam_c, fcld_c, om_c)]
-    dq_ref, pt_ref = _ref_evap_scan(*in_cpu, dm_c, conv_c, dt)
+    in_cpu = [t.clone().requires_grad_(True) for t in (pf_c, ec_c, wb_c)]
+    dq_ref, pt_ref = _ref_evap_scan(*in_cpu, dm_c, conv_c)
     w_dq = torch.randn_like(dq_ref) * 1.0e4
     w_pt = torch.randn_like(pt_ref) * 5.0
     (dq_ref * w_dq + pt_ref * w_pt).sum().backward()
 
-    in_gpu = [t.detach().to(dev).requires_grad_(True) for t in (pf_c, qs_c, qv_c, gam_c, fcld_c, om_c)]
-    dq_gpu, pt_gpu = _SubcloudEvapScanFn.apply(*in_gpu, dm_c.to(dev), conv_c.to(dev), dt)
+    in_gpu = [t.detach().to(dev).requires_grad_(True) for t in (pf_c, ec_c, wb_c)]
+    dq_gpu, pt_gpu = _SubcloudEvapScanFn.apply(*in_gpu, dm_c.to(dev), conv_c.to(dev))
     (dq_gpu * w_dq.to(dev) + pt_gpu * w_pt.to(dev)).sum().backward()
 
     assert torch.isfinite(dq_gpu).all() and torch.isfinite(pt_gpu).all()

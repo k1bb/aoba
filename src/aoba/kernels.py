@@ -5164,7 +5164,7 @@ def dispatch_crm_plume_scan_fwd_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]
     return run_crm_plume_scan_fwd_metal(lib, **kwargs)
 
 
-def dispatch_crm_plume_scan_bwd_metal(**kwargs: Any) -> torch.Tensor:
+def dispatch_crm_plume_scan_bwd_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_crm_plume_scan_bwd_metal(lib, **kwargs)

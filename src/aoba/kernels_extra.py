@@ -7698,7 +7698,7 @@ kernel void lgt_extract_feat_col(
     fv[9]  = clamp(z_frz * (1.0f / 6.0f), 0.0f, 3.0f);
     fv[10] = clamp(z_ctop * (1.0f / 16.0f), 0.0f, 2.0f);
     fv[11] = clamp(ccd_proxy * (1.0f / 12.0f), 0.0f, 2.0f);
-    fv[12] = clamp((w_star_cbl + ((cape_proxy > 0.05f) ? (0.35f * z_lcl_km) : 0.0f)) * (1.0f / 2.5f), 0.0f, 3.0f);
+    fv[12] = clamp(w_star_cbl * (1.0f / 2.5f), 0.0f, 3.0f);
     fv[13] = aoba_log1p_f(max((rain_mm + snow_mm) * mix_iwp * 10.0f, 0.0f));
     fv[14] = aoba_log1p_f(max(ccn_cell[c], 0.0f) * (1.0f / 5.0e7f));
 
@@ -7709,21 +7709,10 @@ kernel void lgt_extract_feat_col(
         else if (isinf(x)) x = (x > 0.0f) ? 5.0f : -5.0f;
         feats_out[o + j] = x;
     }
-    bool cg = (mix_lwc > 0.010f)
-           && ((cape_proxy > 0.12f) || ((w_star_cbl > 1.10f) && (mix_iwp > 0.09f) && (mix_lwc > 0.04f)))
-           && (z_frz > 1.2f)
-           && (ccd_proxy > 3.0f)
-           && ((w_star_cbl > 0.60f) || ((cape_proxy > 0.33f) && (mix_lwc > 0.028f) && (mix_iwp > 0.060f) && (ccd_proxy > 4.5f)))
-           && (((mix_iwp > 0.025f) && ((rain_mm + snow_mm) > 2.5f))
-               || ((mix_iwp > 0.080f) && (ccd_proxy > 4.5f)));
-    float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 1.90e8f);
-    float x_ccn_g2 = x_ccn_g * x_ccn_g;
-    float x_ccn_g4 = x_ccn_g2 * x_ccn_g2;
-    float f_ccn_g = x_ccn_g4 / (1.0f + x_ccn_g4);
-    float f_lcl_g = clamp((z_lcl_km - 0.72f) * (1.0f / 0.85f), 0.0f, 1.0f);
-    float f_cbl_g = clamp((w_star_cbl - 0.75f) * (1.0f / 0.85f), 0.0f, 1.0f);
-    float f_riming_env = clamp(0.065f + 0.935f * (f_ccn_g * (0.15f + 0.85f * f_lcl_g) + 0.35f * f_lcl_g * f_cbl_g), 0.065f, 1.0f);
-    gate_out[c] = cg ? f_riming_env : 0.0f;
+    // Pure physical non-inductive mixed-phase presence guard; all empirical riming/convective
+    // thresholds and weights are learned end-to-end inside LightningSelfDistillNet.compute_riming_gates(x).
+    bool has_mixed_ice = (mix_iwp > 1.0e-5f) && (mix_lwc > 1.0e-6f);
+    gate_out[c] = has_mixed_ice ? 1.0f : 0.0f;
 }
 
 // 4. Fused Post-CRM Lowest-Level Meteorology, Priestley-Taylor PET & Daily Accumulators

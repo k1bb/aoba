@@ -64,6 +64,9 @@ NGWD_CONV_EFF: float = 0.30            # Convective intermittency efficiency eff
 NGWD_WAVELENGTH_M: float = 2.0e5       # Representative horizontal wavelength lambda_h [m] (200 km)
 NGWD_CMAX: float = 100.0               # Maximum discrete phase speed |c_max| [m s^-1]
 NGWD_TEND_MAX: float = 1.157e-3        # Max wind tendency cap (100 m s^-1 d^-1) [m s^-2]
+NGWD_BG_EFF_FACTOR: float = 0.22       # Isotropic 4-azimuth background GW efficiency factor relative to NGWD_FRONT_EFF [-]
+NGWD_DOPPLER_SPREAD_MS: float = 24.0   # Doppler saturation velocity smoothing scale [m s^-1]
+NGWD_CONV_DEPTH_SCALE: float = 0.60    # Beres (2004) convective heating depth-to-phase-speed factor [-]
 
 
 def compute_scvt_horizontal_gradient(
@@ -510,6 +513,8 @@ def _compute_nonorographic_gwd_impl(
             k_h=k_h, dt=dt, tend_max=NGWD_TEND_MAX,
             front_tau0=front_tau0_eff, front_cw=NGWD_FRONT_CW, front_eff=NGWD_FRONT_EFF, dc=dc,
             conv_tau0=conv_tau0_eff, conv_qref=NGWD_CONV_QREF, conv_eff=NGWD_CONV_EFF,
+            bg_eff_factor=NGWD_BG_EFF_FACTOR, doppler_spread_ms=NGWD_DOPPLER_SPREAD_MS,
+            conv_depth_scale=NGWD_CONV_DEPTH_SCALE,
         )
         if use_sp_lid:
             assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
@@ -582,7 +587,7 @@ def _compute_nonorographic_gwd_impl(
             tau_list.append(tau_bg_m)
             k_launch_list.append(k_fr_idx)
             u_src_list.append(u_bg_src)
-            eff_list.append(0.22 * NGWD_FRONT_EFF)
+            eff_list.append(NGWD_BG_EFF_FACTOR * NGWD_FRONT_EFF)
 
     if use_conv:
         assert q_conv_c is not None

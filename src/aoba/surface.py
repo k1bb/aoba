@@ -101,6 +101,7 @@ CP_LIQ_WATER: float = 4186.0       # Specific heat of liquid water c_l [J kg^-1 
 CP_ICE_SOLID: float = 2106.0       # Specific heat of solid ice c_i [J kg^-1 K^-1]
 CS_DRY_SOIL: float = 1.26e6        # Volumetric heat capacity of dry mineral soil matrix C_s [J m^-3 K^-1]
 KAPPA_DRY_SOIL: float = 0.30       # Dry mineral soil thermal conductivity [W m^-1 K^-1] (MATSIRO6 Eq. 10.4)
+COOL_SKIN_MAX_K: float = 0.60      # Maximum molecular cool-skin temperature depression [K] (Fairall et al., 1996)
 SOIL_POROSITY: float = 0.43        # Volumetric saturation porosity w_sat [m^3 m^-3] (Clapp & Hornberger, 1978)
 PSI_SAT_SOIL: float = -0.20        # Saturated matric head psi_s [m] (Clapp & Hornberger, 1978)
 B_CLAPP_SOIL: float = 5.39         # Clapp & Hornberger (1978) retention exponent b [-]
@@ -2344,7 +2345,7 @@ def _ocean_seaice_post_core(
         )
         q_cool = torch.clamp(q_ns - f_sw_cs * sw_abs_ow, min=0.0)
         dt_cool = torch.minimum(
-            torch.clamp(q_cool * delta_cs / kappa_w, 0.0, 0.30),
+            torch.clamp(q_cool * delta_cs / kappa_w, 0.0, COOL_SKIN_MAX_K),
             torch.clamp(t_ocean_ml - t_frz_s, min=0.0),
         )
     else:
@@ -3611,7 +3612,8 @@ def _step_surface_compacted_impl(
                 bc_snow=bc_snow_o, dust_snow=dust_snow_o,
                 t_seaice_layers=t_si_layers_o,
                 s_ocean_ml=s_ml_o, f_pond=fp_o, return_f_pond=True,
-                u_star_ocean=tr_ocn.u_star, c_h_ice_ocn=C_H_ICE_OCN, return_subl=want_land_water,
+                u_star_ocean=tr_ocn.u_star, c_h_ice_ocn=C_H_ICE_OCN, cool_skin_max_k=COOL_SKIN_MAX_K,
+                return_subl=want_land_water,
             )
         )
     else:

@@ -2547,19 +2547,20 @@ def step_coupled_crm_rce(
             )
             if crm.q_s is not None:
                 qi_pos = torch.clamp(qi_sub, min=0.0)
-                qs_pos = 0.18 * torch.clamp(crm.q_s.reshape(nz, m_sub), min=0.0)
+                qs_pos = float(C.RAD_SNOW_OPT_FRAC) * torch.clamp(crm.q_s.reshape(nz, m_sub), min=0.0)
+                re_snow = max(float(C.RAD_RE_SNOW_UM), 10.0)
                 qi_rad = qi_pos + qs_pos
-                inv_re = (qi_pos / torch.clamp(re_i_3d, min=10.0) + qs_pos / 150.0) / torch.clamp(qi_rad, min=1.0e-12)
+                inv_re = (qi_pos / torch.clamp(re_i_3d, min=10.0) + qs_pos / re_snow) / torch.clamp(qi_rad, min=1.0e-12)
                 rei_rad = torch.where(
                     qi_rad > 1.0e-9,
-                    torch.clamp(1.0 / torch.clamp(inv_re, min=1.0 / 150.0), min=10.0, max=150.0),
+                    torch.clamp(1.0 / torch.clamp(inv_re, min=1.0 / re_snow), min=10.0, max=re_snow),
                     re_i_3d,
                 )
             else:
                 qi_rad = qi_sub
                 rei_rad = re_i_3d
 
-            chi_sw = min(0.96, 0.79 + 0.21 * math.exp(-max(float(crm.dx) * 1.0e-3, 0.05) / 8.0))
+            chi_sw = min(0.96, 0.79 + 0.21 * math.exp(-max(float(crm.dx) * 1.0e-3, 0.05) / 0.50))
             o3_prov = cached_rad_cache.get("_o3_prov") if cached_rad_cache is not None else None
             if o3_prov is None:
                 o3_prov = resolve_ozone_provider("rcemip")
