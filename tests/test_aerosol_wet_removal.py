@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Aerosol transport in the closure's convective plume, and separate in-cloud and below-cloud scavenging."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+import pytest
+import torch
+
+from aoba.aerosols import (
+    PLUME_R_SOLUBLE,
+    RAINOUT_K_MIN_S,
+    RAINOUT_L_CLOUD,
+    _aerosol_plume_transport_core,
+    _aerosol_rainout_core,
+    aerosol_plume_transport,
+    aerosol_rainout,
+    init_natural_aerosol_state,
+    step_natural_aerosols_column,
+)
+from aoba.surface import SURF_LAND
+from aoba.water_isotopes import WATER_FLUX_PLANES
+
+_DEVS = [torch.device("cpu")] + ([torch.device("cuda")] if torch.cuda.is_available() else [])
+_SPECIES = ("q_ss", "q_so4", "q_bc", "q_oc")
+
+
+def _column(nz: int, nc: int, dev: torch.device):
+    dz = torch.full((nz, nc), 300.0, device=dev)
+    z_c = torch.cumsum(dz, dim=0) - 0.5 * dz
+    return dz, z_c, 1.2 * torch.exp(-z_c / 8500.0)
+
+
+def _closure_flux(dz: torch.Tensor, rho: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+    """Synthetic closure fluxes: a plume from the surface to ~9 km raining out above 3 km, rain evaporating below 2 km."""
+    nz, nc = dz.shape
+    z_top = torch.cumsum(dz, dim=0)
+    wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dz.device)
+    prof = torch.clamp(1.0 - z_top / 9000.0, min=0.0) * torch.clamp(z_top / 600.0, max=1.0)
+    wf[1] = scale * 4.0 * prof * torch.linspace(0.2, 1.0, nc, device=dz.device)  # weak to strong convection [kg m^-2]
+    wf[1, -1] = 0.0
+    wf[2] = torch.where(z_top > 600.0, 0.9, 0.3)
+    wf[3] = torch.where(z_top > 2000.0, 1.0e-3, 0.0)
+    wf[4] = torch.where(z_top > 3000.0, 0.4e-3, 0.0)
+    p_plume = (wf[1] * wf[4]).roll(1, dims=0)  # plume rain released in the layer above each face
+    p_plume[0] = 0.0
+    wf[8] = p_plume + torch.where(z_top > 3000.0, 2.0e-3, 0.0)
+    wf[9] = torch.where(z_top < 2000.0, 1.0e-6, 0.0)
+    return wf
+
+
+def _add_layer_cloud(wf: torch.Tensor, z_c: torch.Tensor, dm: torch.Tensor) -> torch.Tensor:
+    """Layer-cloud precipitation from 1.5 to 8 km through liquid, mixed-phase and ice cloud; none in the first column."""
+    wf[7] = torch.where((z_c > 1500.0) & (z_c < 8000.0), 2.0e-6, 0.0)
+    wf[8] = wf[7] * dm
+    wf[7, :, 0] = wf[8, :, 0] = 0.0
+    wf[10] = 295.0 - 6.5e-3 * z_c
+    return wf
+
+
+def test_plume_conserves_lifts_and_matches_on_gpu() -> None:
+    nz, nc = 40, 6
+    for dev in _DEVS:
+        dz, z_c, rho = _column(nz, nc, dev)
+        dm = rho * dz
+        for scale in (1.0, 40.0):  # 40x needs several sub-steps
+            wf = _closure_flux(dz, rho, scale)
+            q = torch.zeros((3, nz, nc), device=dev)
+            q[:, :3] = 1.0e-9  # tracer in the lowest 900 m
+            r = torch.tensor([0.0, PLUME_R_SOLUBLE, 0.4], device=dev).unsqueeze(1).expand(3, nc)
+            q_new, wet = aerosol_plume_transport(q, rho, dz, wf, r)
+            assert torch.all(q_new >= 0.0)
+            # Column mass closes; the insoluble gas is not scavenged
+            assert torch.allclose((q_new * dm).sum(1) + wet, (q * dm).sum(1), rtol=2.0e-5, atol=1.0e-18)
+            assert float(wet[0].abs().max()) == 0.0
+            assert torch.all(wet[1] > wet[2]) and torch.all(wet[2] > 0.0)
+            above = (q_new[0] * dm)[z_c[:, 0] > 3000.0].sum(0)
+            assert torch.all(above > 0.0) and torch.all(above[1:] > above[:-1])  # More lofting in stronger convection
+            q_ref, wet_ref = _aerosol_plume_transport_core(q, rho, dz, wf, r)
+            assert torch.allclose(q_new, q_ref, rtol=1.0e-4, atol=1.0e-16)
+            assert torch.allclose(wet, wet_ref, rtol=1.0e-4, atol=1.0e-16)
+        no_evap = wf.clone()
+        no_evap[9] = 0.0
+        assert torch.all(aerosol_plume_transport(q, rho, dz, no_evap, r)[1][1:] > wet[1:])
+
+
+def test_rainout_conserves_and_matches_on_gpu() -> None:
+    """Column mass closes, CPU and GPU agree, dry columns keep their tracer, and evaporation returns part of it."""
+    nz, nc, dt = 40, 6, 720.0
+    for dev in _DEVS:
+        dz, z_c, rho = _column(nz, nc, dev)
+        dm = rho * dz
+        wf = _add_layer_cloud(_closure_flux(dz, rho), z_c, dm)
+        q = 1.0e-9 * torch.ones((3, nz, nc), device=dev)
+        r = torch.stack([torch.full((3, nc), x, device=dev) for x in (0.85, 0.75, 0.10)], dim=0)
+        r[:, 2] = 0.0  # third tracer: below-cloud only
+        c = torch.tensor([[1.0e-3, 1.0e-1, 1.0e-3], [5.0e-3, 5.0e-3, 5.0e-3]], device=dev)
+        q_new, wet = aerosol_rainout(q, rho, dz, wf, r, c, dt)
+        assert torch.all(q_new >= 0.0)
+        assert torch.allclose((q_new * dm).sum(1) + wet, (q * dm).sum(1), rtol=2.0e-5)
+        assert float(wet[:, 0].abs().max()) == 0.0 and torch.allclose(q_new[:, :, 0], q[:, :, 0], rtol=1.0e-6)
+        assert torch.all(wet[1, 1:] > wet[0, 1:]) and torch.all(wet[0, 1:] > wet[2, 1:]) and torch.all(wet[2, 1:] > 0.0)
+        no_evap = wf.clone()
+        no_evap[9] = 0.0
+        assert torch.all(aerosol_rainout(q, rho, dz, no_evap, r, c, dt)[1][:, 1:] > wet[:, 1:])
+        q_ref, wet_ref = _aerosol_rainout_core(q, rho, dz, wf, r, c, dt)
+        assert torch.allclose(q_new, q_ref, rtol=1.0e-5) and torch.allclose(wet, wet_ref, rtol=1.0e-4, atol=1.0e-16)
+
+
+def test_rainout_in_cloud_rate() -> None:
+    """One precipitating layer loses R f (1 - exp(-k dt)), k = k_min + Q / L, f = Q / (k L)."""
+    nz, nc, dt = 40, 1, 720.0
+    dz, _, rho = _column(nz, nc, _DEVS[0])
+    wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc))
+    wf[7, 5], wf[10] = 1.0e-5, 290.0
+    wf[8] = wf[7] * rho * dz
+    q_new, _ = _aerosol_rainout_core(
+        torch.ones((1, nz, nc)), rho, dz, wf, torch.full((3, 1, nc), 0.85), torch.zeros((2, 1)), dt
+    )
+    rate = 1.0e-5 * float(rho[5, 0]) / dt
+    k = RAINOUT_K_MIN_S + rate / RAINOUT_L_CLOUD
+    want = 1.0 - 0.85 * rate / (k * RAINOUT_L_CLOUD) * (1.0 - math.exp(-k * dt))
+    assert abs(float(q_new[0, 5, 0]) - want) < 1.0e-6
+    assert float((q_new[0, :5] - 1.0).abs().max()) == 0.0  # No below-cloud coefficient, no loss below
+
+
+def test_column_step_with_closure_fluxes() -> None:
+    """The closure's layer precipitation, not the surface rain rate, removes aerosol; the BC deposition flux closes."""
+    nz, nc, dt = 40, 4, 720.0
+    out = {}
+    for dev in _DEVS:
+        dz, z_c, rho = _column(nz, nc, dev)
+        dm, one = rho * dz, torch.ones(nc, device=dev)
+        wf = _add_layer_cloud(_closure_flux(dz, rho), z_c, dm)
+        wf[1, :, 0] = 0.0  # No plume in the first column either
+
+        def run(rain: float, **kw):
+            aero = init_natural_aerosol_state(nz, nc, dev)
+            for name in _SPECIES:
+                setattr(aero, name, torch.full((nz, nc), 1.0e-9, device=dev))
+            dep = torch.zeros(nc, device=dev)
+            for _ in range(20):
+                step_natural_aerosols_column(
+                    aero, rho, dz, torch.full((nc,), SURF_LAND, device=dev), 295.0 * one, 5.0 * one, 0.0 * one, rain * one,
+                    dt=dt, u_star_cell=0.4 * one, anthro_bc_kg_m2s=3.0e-12 * one, enable_natural_sources=False, **kw,
+                )
+                dep = dep + dt * aero.dep_bc_kgm2s
+            return aero, dep
+
+        dry, _ = run(0.0)
+        new, dep = run(1.0e-3, water_flux=wf, rainout_flux=wf)
+        for name in _SPECIES:
+            b_dry, b_new = ((dm * getattr(a, name)).sum(0) for a in (dry, new))
+            assert torch.allclose(b_new[0], b_dry[0], rtol=1.0e-5), (dev, name)
+            assert torch.all(b_new[1:] < 0.998 * b_dry[1:]), (dev, name)
+        gain = (dm * (new.q_bc - 1.0e-9)).sum(0)
+        assert torch.allclose(gain + dep, 20 * dt * 3.0e-12 * one, rtol=5.0e-3), (dev, gain, dep)
+        out[dev.type] = torch.stack([getattr(new, n) for n in _SPECIES]).cpu()
+    if "cuda" in out:
+        assert float((out["cuda"] - out["cpu"]).abs().max() / out["cpu"].abs().max()) < 1.0e-3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_coupled_step_uses_the_closure_fluxes_without_isotopes(monkeypatch) -> None:
+    import aoba.aerosols as aer
+    from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
+
+    wet: dict[str, torch.Tensor] = {}
+    for fn in ("_plume_four_species", "_rainout_four_species"):
+        orig = getattr(aer, fn)
+
+        def spy(*args, _orig=orig, _name=fn):
+            wet[_name] = _orig(*args)
+            return wet[_name]
+
+        monkeypatch.setattr(aer, fn, spy)
+    for on in (False, True):
+        cfg = AOBAConfig(
+            glevel=3, nz=18, z_top=48000.0, z_sponge_base=36000.0, dt_host=720.0,
+            # A distilled 3D CRM, so that the OSSP closure and its water fluxes are active
+            crm_ny=8, crm_nx=8, crm_dx=4000.0, crm_sfc_tiles=4, enable_crm_self_distill=True,
+            crm_distill_stride=4, crm_distill_warmup_steps=2,
+            enable_natural_aerosols=True, enable_water_isotopes=False,
+            enable_aerosol_convective_transport=on, enable_aerosol_rainout=on,
+        )
+        model = init_aoba_model(cfg, device=torch.device("cuda"))
+        for name in _SPECIES:
+            getattr(model.aerosols, name).fill_(1.0e-9)
+        wet.clear()  # Once the step is a CUDA graph, replays update the last recorded outputs in place
+        for _ in range(36):  # Precipitation needs about 24 steps to start
+            step_aoba_model(model)
+        for name in _SPECIES:
+            q = getattr(model.aerosols, name)
+            assert torch.isfinite(q).all() and float(q.min()) >= 0.0, name
+        assert set(wet) == ({"_plume_four_species", "_rainout_four_species"} if on else set())
+    assert all(float(w.sum()) > 0.0 for w in wet.values()), wet

@@ -3654,6 +3654,17 @@ f_{\mathrm{BC,phil},k}^{n+1} &= f_{\mathrm{BC,dil},k} + (1 - f_{\mathrm{BC,dil},
 \end{aligned} \tag{10.4a}
 $$
 
+When `enable_aerosol_convective_transport = true`, the four species also ride the convective plume of the OSSP closure, i.e. the updraft and compensating subsidence that water isotopes follow (`WATER_FLUX_PLANES`; a layer that exchanges more than $90\%$ of its air is sub-stepped). In the updraft the share $R_u\,\Delta q_{\mathrm{out},u}/\Delta q_{\mathrm{cond},u}$ of the tracer goes into precipitation, with $R_u = 0.99$ for sea salt, sulfate, OC, and aged BC and $0.40$ for fresh BC (Stier et al., 2005). When `enable_aerosol_rainout = true`, separate in-cloud and below-cloud scavenging replaces the bulk coefficient $\alpha_{\mathrm{wet}}$. With $Q_k$ the precipitation formed in layer $k$ outside the plume, $L = 1\ \mathrm{g\ m^{-3}}$ the condensed water inside precipitating cloud, and $P_k$ the layer-mean precipitation flux (Giorgi & Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; Luo et al., 2019):
+
+$$
+\begin{aligned}
+k_k &= 10^{-4}\ \mathrm{s^{-1}} + \frac{Q_k}{L}, \qquad f_k = \frac{Q_k}{k_k L}, \\
+q_{i,k}^{n+1} &= q_{i,k}\Big[1 - R_i(T_k)\,f_k\big(1 - e^{-k_k\Delta t}\big)\Big]\,e^{-c_i(T_k)\,P_k\Delta t} + \frac{A_{i,k}}{\Delta m_k}\,\frac{E_k}{P_k^{\mathrm{in}}}
+\end{aligned} \tag{10.4h}
+$$
+
+Here $R_i$ is $0.85 / 0.75 / 0.10$ in liquid ($T > 0\ {}^\circ\mathrm{C}$), mixed-phase, and ice ($T \le -35\ {}^\circ\mathrm{C}$) cloud for sulfate, OC, and aged BC, $0.99 / 0.75 / 0.10$ for sea salt, and $0.40 / 0.40 / 0.10$ for fresh BC (Stier et al., 2005, Table 3); $c_i$ is $10^{-3}$ (rain) and $5\times10^{-3}\ \mathrm{m^2\ kg^{-1}}$ (snow), and $10^{-1}$ for sea salt in rain (Croft et al., 2009, Table 1). The scavenged tracer $A_{i,k}$ falls with the precipitation, and the share $E_k/P_k^{\mathrm{in}}$ that evaporates in a layer is released there, so the column closes to round-off. Both options are off by default, act where the OSSP closure runs, and are not used by the modal scheme (`enable_mam4_aerosols`).
+
 Wildfire BC and OC emissions are lofted uniformly across $[0, z_{\mathrm{plume}}]$ according to Byram fireline intensity $I_B\ [\mathrm{kW\ m^{-1}}]$ (Freitas et al., 2007; Val Martin et al., 2012), while biogenic SOA enters the lowest layer:
 
 $$

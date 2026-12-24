@@ -142,6 +142,8 @@ from aoba.kernels_physics import (
     run_surface_ocean_seaice_post_metal,
     run_surface_transfer_metal,
     run_two_leaf_gas_exchange_metal,
+    run_aerosol_plume_metal,
+    run_aerosol_rainout_metal,
     run_water_isotopes_conv_metal,
     run_water_isotopes_metal,
 )
@@ -4673,6 +4675,18 @@ def dispatch_water_isotopes_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_water_isotopes_metal(lib, **kwargs)
+
+
+def dispatch_aerosol_plume_metal(q: torch.Tensor, *args: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(q.device)
+    assert lib is not None
+    return run_aerosol_plume_metal(lib, q, *args)
+
+
+def dispatch_aerosol_rainout_metal(q: torch.Tensor, *args: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(q.device)
+    assert lib is not None
+    return run_aerosol_rainout_metal(lib, q, *args)
 
 
 def dispatch_water_isotopes_conv_metal(q_n_18o: torch.Tensor, *args: Any) -> tuple[torch.Tensor, ...]:
