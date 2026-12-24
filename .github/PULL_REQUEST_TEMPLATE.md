@@ -12,7 +12,7 @@
 - [ ] `float32` precision safeguards applied and no prohibited explicit Forward Euler updates introduced
 - [ ] Metal → CUDA transpiler verified if `src/aoba/kernels*.py` was edited
 - [ ] No hardcoded tunable parameters in `src/aoba/*.py` or `src/aoba/kernels*.py` (all tunable parameters registered in `config/aoba_default.toml`, `src/aoba/params.py`, and bilingual `src/aoba/param_docs.py`; no dead TOML keys)
-- [ ] New schemes or textbook citations recorded in `docs/references.csv` and synced via `python scripts/sync_references.py` (`tests/test_references.py` passing)
+- [ ] Scientific provenance documented (no ungrounded ad-hoc code): source comments + `docs/references.csv` updated and synced via `python scripts/sync_references.py` (`tests/test_references.py` passing), **or** novel first-principles derivation, assumptions, and validity explicitly explained in comments, docs, and this PR description
 - [ ] English and Japanese documentation updated in sync (if equations, architecture, or behavior changed)
 - [ ] No large/local files staged (`data/`, `references/`, `scratch/`)
 

@@ -51,7 +51,10 @@ AOBA は GPU（CUDA および Apple Silicon MPS）上で高解像度の長期気
   2. `src/aoba/params.py`（`AOBAConfig`）
   3. `src/aoba/param_docs.py`（日英 `en` / `ja` の物理的説明：意味・単位・増減時の影響・有効な選択肢。列挙型モードは AOBA Studio の `<select>` ドロップダウンとして公開）
   `tests/test_params_and_gui.py` が説明網羅率 100% を自動検証します。
-- **典拠文献一覧 CSV（`docs/references.csv`：モデル＋教科書 SSOT）**：`docs/references.csv` はモデルスキームと `docs/textbook/ESM_Textbook_AOBA.md` の `## 参考文献` セクションで共有する単一ソースです。新しいスキーム・主要パラメタリゼーション・教科書引用を追加する際は、まず `docs/references.csv` に追記し（未確認の DOI や書誌情報を捏造しない）、`python scripts/sync_references.py` を実行して教科書の参考文献一覧を再生成してください。CSV 整合性と同期一致は `tests/test_references.py` で自動検証します。
+- **科学的根拠の明示と典拠文献一覧 CSV（`docs/references.csv`：モデル＋教科書 SSOT）**：根拠のない独自の計算式や野良コードは導入しないでください。すべての物理・化学・生態・社会経済・数値スキームおよびパラメタリゼーションは、次のいずれかを満たす必要があります：
+  1. 既存研究に基づく場合：ソースコードのコメント・定式化ドキュメント・`docs/references.csv` に原著文献を明記する（未確認の DOI や書誌情報を捏造せず、`python scripts/sync_references.py` で教科書の `## 参考文献` を再生成する）。
+  2. 新規の第一原理的実装である場合：物理的・数理的導出、仮定、および妥当性検証の結果をソースコードのコメント・定式化ドキュメント・PR 説明に明記する。
+  `docs/references.csv` はモデルと教科書の単一ソースであり、CSV 整合性と同期一致は `tests/test_references.py` で自動検証します。
 - **日英ドキュメントの同期**：英語版と日本語版（`docs/formulation.md` と `docs/formulation_ja.md`、`docs/architecture.md` と `docs/architecture_ja.md`、`README.md` と `README_ja.md` など）を同期して更新してください。
 - **式番号と相互参照**：日英の定式化ドキュメント間で節ごとの式番号（`\tag{S.N}`）を一致させ、ソースコードのコメントに原著文献と AOBA 式番号の両方を記載します（例：`# AOBA Formulation Eq. (10.4h); Author (Year)`）。
 - **簡潔で自己完結した記述**：ドキュメントやコードコメントには、メタ的な前置きや開発履歴・内部議論の言い回しを書かず、直接的な科学的・技術的記述のみを残してください。
