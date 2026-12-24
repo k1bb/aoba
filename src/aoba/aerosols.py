@@ -83,7 +83,11 @@ MAX_AEROSOL_PLUME_SUBSTEPS: int = 32
 # In-cloud scavenging (rainout) of layer clouds: first-order loss over the precipitating share of the layer (Giorgi and
 # Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; as written in Luo et al., 2019, GMD 12, 3439, Eq. 1-2)
 RAINOUT_K_MIN_S: float = 1.0e-4      # Minimum conversion rate of cloud water to precipitation [s^-1]
-RAINOUT_L_CLOUD: float = 1.0e-3      # Condensed water inside precipitating cloud, 1 g m^-3 [kg m^-3]
+RAINOUT_L_CLOUD: float = 1.5e-3      # Condensed water inside precipitating cloud at 0 C and above (Liu et al., 2001) [kg m^-3]
+# Its decrease with temperature follows the cloud water in aircraft data, LWC = 5e-5 T^2 + 0.0058 T + 0.1525 g m^-3 with
+# T in C (Gultepe et al., 2002, AMS abstract 39083, Eq. 6), relative to 0 C and constant below -35 C.
+RAINOUT_L_FIT: tuple[float, float] = (0.0058 / 0.1525, 5.0e-5 / 0.1525)
+RAINOUT_L_T_MIN_C: float = -35.0
 RAINOUT_T_ICE_K: float = 238.15      # Layer clouds are ice only below -35 C, mixed-phase up to 0 C [K]
 # Share of the tracer in cloudy air that sits in the condensate, for liquid, mixed-phase and ice layer clouds
 # (Stier et al., 2005, ACP 5, 1125, Table 3)
@@ -795,6 +799,12 @@ def aerosol_plume_transport(
     return _aerosol_plume_transport_core(q, rho_d, dz_c, water_flux.to(q.dtype), r_scav)
 
 
+def rainout_cloud_water(t_cond: torch.Tensor) -> torch.Tensor:
+    """Condensed water inside precipitating layer cloud formed at `t_cond` [K], in kg m^-3."""
+    t_c = torch.clamp(t_cond - C.T_FREEZE, RAINOUT_L_T_MIN_C, 0.0)
+    return RAINOUT_L_CLOUD * (1.0 + t_c * (RAINOUT_L_FIT[0] + RAINOUT_L_FIT[1] * t_c))
+
+
 def _aerosol_rainout_core(
     q: torch.Tensor,             # [n_tr, Nz, N] tracer mixing ratios
     rho_d: torch.Tensor,
@@ -815,7 +825,7 @@ def _aerosol_rainout_core(
     q_out, p_fall, dq_evap, t_cond = water_flux[7], water_flux[8], water_flux[9], water_flux[10]
     nz = int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
-    q_l = torch.clamp(q_out, min=0.0) * rho_d / float(dt) / RAINOUT_L_CLOUD  # Q / L [s^-1]
+    q_l = torch.clamp(q_out, min=0.0) * rho_d / float(dt) / rainout_cloud_water(t_cond)  # Q / L [s^-1]
     k_r = RAINOUT_K_MIN_S + q_l
     f_in = (q_l / k_r) * (1.0 - torch.exp(-k_r * float(dt)))
     liquid, ice = t_cond > C.T_FREEZE, t_cond <= RAINOUT_T_ICE_K
@@ -845,7 +855,8 @@ def aerosol_rainout(
     if q.device.type == "cuda" and q.dtype == torch.float32:
         return dispatch_aerosol_rainout_metal(
             q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash,
-            (float(dt), RAINOUT_K_MIN_S, RAINOUT_L_CLOUD, RAINOUT_T_ICE_K), float(C.T_FREEZE),
+            (float(dt), RAINOUT_K_MIN_S, RAINOUT_L_CLOUD, RAINOUT_T_ICE_K),
+            (float(C.T_FREEZE), RAINOUT_L_FIT[0], RAINOUT_L_FIT[1], RAINOUT_L_T_MIN_C),
         )
     return _aerosol_rainout_core(q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash, dt)
 
