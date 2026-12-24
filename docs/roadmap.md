@@ -2,11 +2,11 @@
 
 > **Language**: English | [日本語 (roadmap_ja.md)](roadmap_ja.md)
 
-This document defines the active post-`v3.2.0` development roadmap for **AOBA** (**A**b initio **O**cean–**B**iosphere–**A**tmosphere Human–Earth System Model), focusing on the phased, literature-grounded implementation plan that extends AOBA into a closed **Microbe-to-Trophic-to-Urban-to-Geopolitics Personal Earth System Laboratory**.
+This document summarizes the architecture and verification gates of **AOBA** (**A**b initio **O**cean–**B**iosphere–**A**tmosphere Human–Earth System Model) across `v3.2.0` and `v3.3+` (Sections 1–5) and defines the flagship physical ESM experimental program for post-bias-correction science integrations (Section 6).
 
-### Completed `v3.2.0` Baseline (Already Implemented)
+### Implemented Baseline (`v3.2.0` Core & `v3.3+` Themes A–H Modules)
 
-Earlier roadmap milestones—including `AG6z64 + OG7z64` production coupling, hydraulic canopy/xylem physiology with `SoilGrids` 5-layer soil texture, 2-GPU asynchronous `AG8 + OG9` atmosphere–ocean splitting, and the baseline two-layer Human–Earth System Model (`HESM`)—are **complete in `v3.2.0`** (see [docs/formulation.md](formulation.md), [docs/formulation_hesm.md](formulation_hesm.md), and [docs/performance.md](performance.md)):
+The `v3.2.0` physical–biogeochemical and baseline `HESM` components—including `AG6z64 + OG7z64` production coupling, hydraulic canopy/xylem physiology with `SoilGrids` 5-layer soil texture, 2-GPU asynchronous `AG8 + OG9` atmosphere–ocean splitting, and the two-layer Human–Earth System Model (`HESM`)—are implemented (see [docs/formulation.md](formulation.md), [docs/formulation_hesm.md](formulation_hesm.md), and [docs/performance.md](performance.md)). In `v3.3+`, the eight extension suites (**Themes A–H**, Phases I–IV) across `ocean_bgc.py`, `land_carbon.py`, `biosphere.py`, `marine_fish.py`, `terrestrial_fauna.py`, `icesheet.py`, `icebergs.py`, `aerosols.py`, `urban_canopy.py`, `maml_land_subgrid.py`, `lulcc_forcing.py`, `river_routing.py`, `socioecon.py`, and `llm_governance.py` are implemented behind opt-in TOML flags (default `false`), preserving bit-exact baseline parity when disabled while awaiting full coupled calibration and observational benchmarking under Section 5:
 - **Coupled Physical–Biogeochemical ESM Core**: Unified SCVT Helmholtz A–C nonhydrostatic atmosphere up to 90 km (`AG6z64` default) with embedded `24 × 24` / `40 × 40` (`1.25 km`) 3D CRM and zero-pretraining Online Surrogate Superparameterization (`OSSP`), 252 single-source fused Metal/CUDA kernels (`16.1–21.0 SYPD` on 1 NVIDIA A100-40GB; `2.75–4.30 SYPD` on Apple M4 Pro 48 GB), `RRTMGP + 3D-TICA`, 6-class 2-moment microphysics + explicit 3D lightning, prognostic $\mathrm{O}_3$/$\mathrm{NO}_x$, 64-layer $z^*$ FCT `OG7z64` B–C ocean, EVP-ITD sea ice, dynamic SIA ice sheets, `FlexPFT` marine BGC (`Fe`, $\mathrm{O}_2$/OMZ, `MOCSY` carbonate), PFT-free `EEO` land biosphere (Darcy-pipe hydraulics, xylem cavitation, C/N/`SPITFIRE` fire, 4-tile `MAML` land/lakes, Priority-Flood Voronoi rivers), natural/anthropogenic mass aerosols, dust, conservative water isotopes, and CMIP7 Zarr v3 output.
 - **Two-Layer `HESM v3.2.0` Core (`src/aoba/socioecon.py`, `src/aoba/llm_governance.py`)**: Conservation-exact PyTorch socioeconomic core (map-free geodesic barrier $k$-means nations with `K = 12` default, 3-cohort aging & gravity migration, 4 non-retracted physical/TFP-level/capital-depreciation climate damage channels, 6-source power grid with Wright learning curves & finite fossil reserves, KKT bounded-simplex projection $\Pi_{\mathcal{U}}$) coupled to pre-discovery de-primed local `Gemma 4` national cabinets (`9` read-only `ESM_OBSERVATORY_TOOLS`, annual domestic policy cycle, voter-approval turnover $V_b < 0.42$, and on-demand asymmetric-power `CBAM` / `SAI` summits).
 
@@ -157,3 +157,134 @@ Each phase must clear three quantitative verification gates before promotion to 
 1. **Multi-Element Conservation & Flag-Off Bit-Parity Gate (`tests/`)**: Extend AOBA's 46 automated test suites on CPU, Apple Silicon MPS, and NVIDIA CUDA to verify `< 10⁻¹²` relative drift in global $\mathrm{C}$ (including `c_bldg_wood` urban clearing transfers), $\mathrm{N}$, $\mathrm{P}$, $\mathrm{O}_2$, $\mathrm{Alk}$, $\mathrm{H}_2\mathrm{O}$ (including impervious `w_urb_puddle` and overland runoff), and surface-to-atmosphere enthalpy (including `SLUCM`/`BEM` storage heat and $Q_F$) across coupled trophic/harvest/urban/trade transfers, plus bit-exact parity when extension flags (`enable_maml_urban`, etc.) are `false`.
 2. **Observational Biogeography, Urban Climate & Historical Resource Benchmarks**: Validate `SLDOM`/`SRDOM` and `PNM` vertical sections against `Hansell`/`GLODAP`/`WOA23`; autonomous `AM`–`ECM` forest boundaries and soil `MAOM` fractions against `Steidinger (2019)` and `LIDET`; diurnal urban heat-island hysteresis, canyon storage heat, and extreme-heat exposure against `WUDAPT` (`Demuzere et al., 2022`), `Tuholske et al. (2021)`, and `plane-AOBA` `urban_island` sea-breeze/downwind-precipitation benchmarks; LME peak fish catches and high-seas effort against `SAUP` / `RAM Legacy`; regulated river seasonal hydrographs against `GRDC`; and historical livestock $\mathrm{CH}_4$ and mineral extraction intensities.
 3. **Single-GPU Coupled Geopolitical Counterfactuals (`AG6z64 + OG7z64 + HESM`)**: Run paired ensemble experiments (`Gemma 4` vs. deterministic `"heuristic"` governance) contrasting (a) free agricultural/mineral trade vs. fragmented tariff/export-ban blocs under regional drought shocks, (b) `MSY`-regulated vs. subsidy-driven fisheries under ocean warming and `OMZ` expansion, (c) primary-mining-bottlenecked vs. circular-recycling clean-energy transitions, and (d) sprawled fossil-AC urbanization vs. compact cool-roof and mass-timber city transitions under compound urban wet-bulb heatwaves and peri-urban cropland competition.
+
+---
+
+## 6. Flagship Physical ESM Experiment Plan: Tropical Pacific Warming Pattern Controversy and the Mid-Pliocene Puzzle (PlioMIP2 Factor Separation)
+
+### 6.1 Motivation and Research Questions
+
+#### 6.1.1 The Pattern Effect and Eastern Pacific Trend Discrepancy
+
+As demonstrated by Roe and Baker (2007), bounding the upper tail of equilibrium climate sensitivity (ECS) from bottom-up combinations of individual process feedbacks is mathematically difficult. IPCC AR6 narrowed the assessed uncertainty range by combining historical observations with paleoclimate constraints, relying on the pattern-effect assumption that recent observed cooling or delayed warming in the eastern equatorial Pacific and Southern Ocean (a La Niña-like trend) is transient and will eventually transition toward an El Niño-like pattern that increases effective climate sensitivity.
+
+However, the true tropical Pacific response to greenhouse warming remains contested between two competing hypotheses:
+
+- **Transient Shift Hypothesis (Watanabe et al., 2024)**: On multi-decadal timescales, the ocean thermostat and remote cooling from the Southern Ocean yield a La Niña-like pattern, but as upwelled waters warm toward quasi-equilibrium, thermodynamic and low-cloud feedbacks dominate and shift the Pacific toward an El Niño-like state.
+- **Intrinsic La Niña-like Hypothesis (Kohyama et al., 2017; Kang et al., 2026)**: The El Niño-like response in coarse-resolution CMIP models stems from systematic biases in convection, stratocumulus decks, and the equatorial cold tongue. With realistic nonlinear ENSO rectification (the nonlinear ENSO warming suppression, or NEWS, mechanism) and coupled mesoscale/boundary-layer processes, a La Niña-like pattern can persist into quasi-equilibrium.
+
+#### 6.1.2 The Mid-Pliocene Puzzle
+
+The strongest paleoclimate challenge to the intrinsic La Niña-like hypothesis is the Mid-Pliocene (approximately $3.2\ \mathrm{Ma}$), when atmospheric $\mathrm{CO}_2$ was comparable to modern levels (about $400\ \mathrm{ppmv}$) and climate had equilibrated over tens of millennia, yet marine proxy records indicate a substantially reduced zonal sea-surface temperature (SST) gradient (a more El Niño-like mean state).
+
+If a single Earth system model—with fixed physical equations and parameters—can simultaneously demonstrate that:
+
+1. pure $\mathrm{CO}_2$ forcing ($280 \to 400\ \mathrm{ppmv}$) produces a La Niña-like response (or preserves the zonal SST gradient), and
+2. applying Mid-Pliocene paleogeography and ice-sheet retreat shifts the response into an El Niño-like reduced zonal gradient,
+
+then the apparent contradiction between a La Niña-like modern greenhouse response and an El Niño-like Mid-Pliocene climate can be resolved within a unified physical framework.
+
+### 6.2 Structural Advantages of AOBA-ESM
+
+Conventional CMIP-class models applied to PlioMIP2 typically depend on empirical parameterizations calibrated to present-day climate and prescribed paleo-vegetation (PFT) maps, introducing extrapolation bias and circularity. AOBA-ESM executes all experiments solely by replacing physical boundary conditions, without modifying code or tuning constants:
+
+- **Autonomous Vegetation Response (EEO)**: Without prescribed paleo-PFT maps, photosynthesis, stomatal conductance, leaf area index, and canopy height respond from first principles to $\mathrm{CO}_2$ and deglaciation-induced high-latitude warming, generating endogenous boreal-forest expansion with associated albedo and evapotranspiration feedbacks.
+- **Regime-Adaptive Online Convection (OSSP)**: Unlike offline machine-learning surrogates frozen to modern climate, Online Surrogate Superparameterization adapts continuously via online self-distillation to warmer, moister atmospheric regimes and altered land–sea distributions.
+- **Asymmetric Resolution for Throughput and Gateway Fidelity**: Pairing a `glevel-6` atmosphere ($\Delta x \approx 120\ \mathrm{km}$) with a `glevel-7` ocean ($\Delta x \approx 60\ \mathrm{km}$) enables multi-century quasi-equilibrium spin-ups while resolving equatorial Kelvin and Rossby waves, equatorial upwelling, and edge-level opening and closure of the Bering Strait and Canadian Arctic Archipelago (CAA).
+
+### 6.3 Experimental Design (PlioMIP2 Factor Separation)
+
+Following the PlioMIP2 protocol (Haywood et al., 2016) for MIS KM5c ($3.205\ \mathrm{Ma}$), three core experiments and one optional linearity test are planned. Orbital parameters and non-$\mathrm{CO}_2$ trace gases ($\mathrm{CH}_4$, $\mathrm{N}_2\mathrm{O}$) are held identical to `E280` (piControl) across all integrations, consistent with the near-modern orbital configuration of MIS KM5c:
+
+```mermaid
+flowchart LR
+    E280["E280 (280 ppmv, Modern Geo/Ice)"] -->|"Pure CO2: 280 -> 400 ppmv"| E400["E400 (400 ppmv, Modern Geo/Ice)"]
+    E400 -->|"PRISM4 Geo/Ice + EEO shift"| EoI400["EoI400 (400 ppmv, PRISM4 Geo/Ice)"]
+    E280 -.->|"Optional linearity check (PRISM4 Geo/Ice)"| EoI280["EoI280 (280 ppmv, PRISM4 Geo/Ice)"]
+    EoI280 -.->|"CO2 under Pliocene Geo"| EoI400
+```
+
+| Experiment ID | Role | $\mathrm{CO}_2$ | Topography and Land–Sea Mask (Gateways) | Ice Sheets | Vegetation | Integration Length |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `E280` | Pre-industrial control (`piControl`) | $280\ \mathrm{ppmv}$ | Modern (Bering Strait and CAA open) | Modern | Autonomous EEO | $300\text{--}500\ \mathrm{yr}$ post-spinup |
+| `E400` | Pure $\mathrm{CO}_2$ increase | $400\ \mathrm{ppmv}$ | Modern (identical to `E280`) | Modern | Autonomous EEO | $300\text{--}500\ \mathrm{yr}$ branched from `E280` |
+| `EoI400` | Mid-Pliocene full (`midPliocene-eoi400`) | $400\ \mathrm{ppmv}$ | PRISM4 (Bering Strait and CAA closed; subaerial Hudson Bay) | PRISM4 (most of Greenland and WAIS removed) | Autonomous EEO | $500\text{--}1000\ \mathrm{yr}$ incl. spinup |
+| `EoI280` *(optional)* | Paleogeography and ice-sheet isolation | $280\ \mathrm{ppmv}$ | PRISM4 | PRISM4 | Autonomous EEO | $300\ \mathrm{yr}$ |
+
+For any climate diagnostic $X$, the factor separation decomposes the pure radiative, paleogeographic, total Mid-Pliocene, and nonlinear interaction responses as:
+
+$$
+\begin{aligned}
+\Delta X_{\mathrm{CO_2}} &= X(\mathrm{E400}) - X(\mathrm{E280}), \\
+\Delta X_{\mathrm{OG+IS}} &= X(\mathrm{EoI400}) - X(\mathrm{E400}), \\
+\Delta X_{\mathrm{Plio}} &= X(\mathrm{EoI400}) - X(\mathrm{E280}), \\
+\Delta X_{\mathrm{nonlin}} &= \left[X(\mathrm{EoI400}) - X(\mathrm{E400})\right] - \left[X(\mathrm{EoI280}) - X(\mathrm{E280})\right],
+\end{aligned}
+$$
+
+where $\Delta X_{\mathrm{CO_2}}$ isolates the pure $\mathrm{CO}_2$ forcing under modern geography, $\Delta X_{\mathrm{OG+IS}}$ measures the combined effect of PRISM4 paleogeography, ice-sheet retreat, and endogenous EEO vegetation shifts, $\Delta X_{\mathrm{Plio}}$ is the total Mid-Pliocene anomaly evaluated against proxy syntheses, and $\Delta X_{\mathrm{nonlin}}$ tests additivity when `EoI280` is executed.
+
+### 6.4 Boundary-Condition Generation and Verification Checklist
+
+When remapping the USGS PRISM4 dataset ($1^\circ \times 1^\circ$) onto the AOBA SCVT meshes (`glevel-6` atmosphere, `glevel-7` ocean), four pre-flight checks are required:
+
+1. **Velocity-Point Strait Connectivity and Closure**: Verify on `glevel-7` that in `E280` and `E400` the Bering Strait remains open at both scalar cell centers and edge/vertex velocity points so Pacific–Arctic throughflow is unobstructed; in `EoI400`, verify that both the Bering Strait and CAA channels are fully land-masked with zero leakage transport. Confirm that the Isthmus of Panama is closed in all runs and that the Indonesian Throughflow and Sunda Shelf bathymetry match protocol geometry.
+2. **Deglaciated Land Initialization (`EoI400`)**: Assign physically consistent bare-soil texture, depth, and initial albedo to newly exposed Greenland and West Antarctic Ice Sheet (WAIS) land cells so EEO vegetation can colonize naturally. Apply hydrostatic initial surface-pressure adjustment to `glevel-6` atmospheric columns experiencing multi-kilometer surface elevation drops to prevent startup shock.
+3. **Asymmetric `AG6`–`OG7` Coastal Flux Conservation**: Confirm conservative air–sea flux remapping and consistent fractional coastal tile (`24x24` microsurface) handling over modified land–sea masks such as Hudson Bay and closed Arctic gateways.
+4. **Ocean Initialization and Equilibrium Monitoring**: Because stronger North Atlantic Deep Water formation and AMOC intensification commonly occur in `EoI400`, monitor global-mean TOA radiation imbalance ($N_{\mathrm{TOA}}$) drift and upper-$500\ \mathrm{m}$ equatorial Pacific thermocline temperature until quasi-steady state is achieved.
+
+### 6.5 Primary Diagnostics and Metrics
+
+Diagnostics are evaluated separately over a transient window (Years $1\text{--}50$ after branching) and a quasi-equilibrium window (final $100\ \mathrm{yr}$ mean).
+
+#### 6.5.1 Tropical Pacific Zonal Gradient and Coupled Dynamics
+
+The zonal SST contrast between the western Pacific warm pool ($\mathrm{WP}$: $5^\circ\mathrm{S}\text{--}5^\circ\mathrm{N},\ 140^\circ\mathrm{E}\text{--}170^\circ\mathrm{E}$) and the eastern equatorial Pacific cold tongue ($\mathrm{EP}$: $5^\circ\mathrm{S}\text{--}5^\circ\mathrm{N},\ 150^\circ\mathrm{W}\text{--}90^\circ\mathrm{W}$) is defined as:
+
+$$
+\Delta\mathrm{SST}_{\mathrm{W-E}} = \overline{\mathrm{SST}}_{\mathrm{WP}} - \overline{\mathrm{SST}}_{\mathrm{EP}},
+$$
+
+where overbars denote area-weighted spatial means; positive anomalies $\delta(\Delta\mathrm{SST}_{\mathrm{W-E}}) > 0$ indicate a La Niña-like strengthening and negative anomalies $\delta(\Delta\mathrm{SST}_{\mathrm{W-E}}) < 0$ indicate an El Niño-like weakening. Supporting coupled diagnostics include equatorial zonal wind stress $\tau_x$, east–west sea-level pressure gradient $\Delta\mathrm{SLP}_{\mathrm{EP-WP}}$, $500\ \mathrm{hPa}$ vertical pressure velocity $\omega_{500}$, and equatorial ($2^\circ\mathrm{S}\text{--}2^\circ\mathrm{N}$) $20\ ^\circ\mathrm{C}$ isotherm depth $Z_{20}$ and upwelling velocity $w$.
+
+#### 6.5.2 ENSO Nonlinearity and Rectification (NEWS Mechanism)
+
+Standard deviation, extreme El Niño event frequency, nonlinear rectification contributions to the mean zonal SST gradient, and third-moment skewness are evaluated on monthly Niño 3 and Niño 3.4 SST anomalies $T'$:
+
+$$
+S_{\mathrm{ENSO}} = \frac{\left\langle (T')^3 \right\rangle}{\left\langle (T')^2 \right\rangle^{3/2}},
+$$
+
+where angle brackets denote temporal averaging over the analysis window and positive $S_{\mathrm{ENSO}}$ reflects stronger warm-phase extremes relative to cold phases.
+
+#### 6.5.3 Global Radiative Feedback and Pattern Effect (Gregory Analysis)
+
+Global-mean net TOA radiation $N(t)$ is regressed against global-mean surface air temperature change $\Delta T_s(t)$ following the Gregory linear energy-balance relation:
+
+$$
+N(t) = F - \lambda\,\Delta T_s(t),
+$$
+
+where $F$ is effective radiative forcing and $\lambda$ is the net radiative feedback parameter. Curvature is quantified by comparing the transient slope $\lambda_{1\text{--}50}$ against the late-stage slope $\lambda_{150+}$, alongside eastern Pacific marine stratocumulus shortwave cloud radiative effect ($\Delta\mathrm{SWCRE}$) and estimated inversion strength ($\Delta\mathrm{EIS}$).
+
+#### 6.5.4 High-Latitude Teleconnections and Proxy Synthesis
+
+To trace the mechanisms driving `EoI400`, diagnostics track the AMOC overturning streamfunction (linking North Atlantic deep-water changes to meridional ITCZ shifts and Pacific trade-wind modulation), boreal-forest albedo changes and polar amplification driven by EEO, inter-basin oceanic heat transport, and direct site-level comparison against the PlioVAR SST proxy synthesis (McClymont et al., 2020).
+
+### 6.6 Outcome Matrix and Scientific Framing
+
+Every quadrant of the factor-separation matrix supports a distinct, scientifically decisive conclusion:
+
+| Case | `E400 - E280` (Pure $\mathrm{CO}_2$) | `EoI400 - E280` (Full Mid-Pliocene) | Conclusion and Scientific Impact |
+| :--- | :--- | :--- | :--- |
+| **Case A (Target)** | La Niña-like (persists to quasi-equilibrium) | El Niño-like (weakened zonal gradient) | Resolves the contradiction between a La Niña-like modern greenhouse response and El Niño-like Mid-Pliocene proxies by attributing the Pliocene gradient reduction to ice-sheet retreat, gateway closure, and endogenous high-latitude vegetation expansion. |
+| **Case B** | Transient La Niña to long-term El Niño | Strongly El Niño-like throughout | Directly demonstrates the transient-to-equilibrium regime shift (Watanabe et al., 2024) and Gregory-plot curvature inside a single unadjusted model without flux corrections. |
+| **Case C** | La Niña-like | La Niña-like (gradient fails to weaken) | Shows strong robustness of east Pacific cooling feedbacks (stratocumulus coupling and ENSO rectification) against paleogeographic forcing, motivating evaluation of resolution thresholds (e.g., `glevel-7+` atmosphere and coastal upwelling). |
+| **Case D** | El Niño-like | Stronger El Niño-like | Establishes a first-principles PlioMIP2 benchmark (zero prescribed paleo-PFT maps, EEO + OSSP) consistent with the mainstream CMIP6/PlioMIP2 ensemble representation of Pliocene warmth and polar amplification. |
+
+### 6.7 Execution Schedule
+
+1. **Phase 1 — Boundary Generation and Mask Verification (~1 week)**: Acquire USGS PRISM4 data, generate `glevel-6` atmosphere and `glevel-7` ocean `EoI400` topography, ice-sheet, and land–sea mask fields, and verify edge-velocity opening (`E280`/`E400`) and zero-leakage closure (`EoI400`) of the Bering Strait and CAA.
+2. **Phase 2 — Short Pilot Runs (10–20 yr)**: Verify hydrostatic surface-pressure initialization over deglaciated regions, EEO vegetation colonization, and conservative air–sea flux exchange around closed Arctic gateways.
+3. **Phase 3 — Production Integrations (300–500+ yr each)**: Branch `E400` from the equilibrated `E280` state while executing the `EoI400` spin-up and production integration (plus optional `EoI280` if nonlinearity exceeds threshold).
+4. **Phase 4 — Synthesis and Evaluation**: Produce transient versus quasi-equilibrium $\Delta\mathrm{SST}_{\mathrm{W-E}}$ time series, $S_{\mathrm{ENSO}}$ distributions, Gregory curvature diagnostics, and PlioVAR SST proxy comparisons to classify the model regime in Section 6.6.
