@@ -21,12 +21,18 @@ subject to unconditionally stable implicit gravitational settling, exponential w
 and dry deposition, and diagnose both 550 nm Aerosol Optical Depth (AOD) and hygroscopic CCN
 number concentration for 2-moment cloud microphysics.
 
+Optional radionuclide tracers (`enable_radionuclide_tracers`): 222Rn emitted by soils and its decay product 210Pb,
+which attaches to submicron aerosol and is removed like sulfate. They test vertical transport and wet removal against
+surface and deposition records (Jacob et al., 1997, *J. Geophys. Res.*, 102, 5953-5970). Optional
+budget accumulators (`enable_aerosol_budget`) collect emission, dry and wet deposition of every species each step.
+
 AOBA Formulation Reference: Sec. 10.4, Eq. (10.4) (Natural Sea-Salt, DMS Sulfate, Wildfire BC/OC & BVOC SOA).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import torch
 
 from aoba import constants as C
@@ -39,7 +45,7 @@ from aoba.kernels import (
     get_active_gpu_backend,
 )
 from aoba.dust import mix_column_implicit_
-from aoba.surface import SURF_OCEAN
+from aoba.surface import SURF_LAND, SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
 SEASALT_C0: float = 2.00e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
@@ -87,6 +93,22 @@ RAINOUT_R_INSOLUBLE: tuple[float, float, float] = (0.40, 0.40, 0.10)
 # Below-cloud scavenging coefficients for rain and snow [m^2 kg^-1] (Croft et al., 2009, ACP 9, 4653, Table 1)
 WASHOUT_ACC: tuple[float, float] = (1.0e-3, 5.0e-3)
 WASHOUT_COARSE: tuple[float, float] = (1.0e-1, 5.0e-3)
+
+# Radionuclide tracers [atoms kg^-1 dry air] (Jacob et al., 1997, as used in Zhang et al., 2021, ACP 21, 1861)
+RN222_LAMBDA_S: float = math.log(2.0) / (3.8235 * 86400.0)            # 222Rn decay constant [s^-1]
+PB210_LAMBDA_S: float = math.log(2.0) / (22.20 * 365.25 * 86400.0)    # 210Pb decay constant [s^-1]
+RN222_EMIS_LAND: float = 1.0e4      # Land 60S-60N: 1 atom cm^-2 s^-1 [atoms m^-2 s^-1]
+RN222_EMIS_LOW: float = 50.0        # Oceans, and land at 60-70 degrees: 0.005 atom cm^-2 s^-1 [atoms m^-2 s^-1]
+RN222_FROZEN_FACTOR: float = 1.0 / 3.0  # Land emission is cut threefold below 0 C (frozen soil)
+
+# Order of the rows of `budget_acc` [kg m^-2 for aerosols and dust; atoms m^-2 for 222Rn and 210Pb]
+AEROSOL_SPECIES: tuple[str, ...] = ("ss", "so4", "bc", "oc")
+BUDGET_FIELDS: tuple[str, ...] = (
+    tuple(f"emis_{sp}" for sp in AEROSOL_SPECIES)
+    + tuple(f"drydep_{sp}" for sp in AEROSOL_SPECIES)
+    + tuple(f"wetdep_{sp}" for sp in AEROSOL_SPECIES)
+    + ("emis_dust", "drydep_dust", "wetdep_dust", "emis_rn222", "drydep_pb210", "wetdep_pb210")
+)
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
 # At typical marine RH = 80%, hygroscopic growth f(RH) raises effective wet MEE to ~3465 (SS), ~7220 (SO4), ~4416 (OC).
@@ -160,6 +182,10 @@ class NaturalAerosolState:
     mam4_h2so4_gas: torch.Tensor | None = None  # [Nz, N_cells] gas-phase H2SO4 (SO4-equiv) [kg kg_air^-1]
     mam4_aged_frac: torch.Tensor | None = None  # [Nz, N_cells] Mode-3 -> Mode-0 aged fraction per step [-]
     mam4_inp_dust_3d: torch.Tensor | None = None  # [Nz, N_cells] sulfate-aged dust INP factor [-]
+    budget_acc: torch.Tensor | None = None      # Time integrals of the `BUDGET_FIELDS` fluxes since the last read [F, N_cells]
+    budget_acc_s: torch.Tensor | None = None    # Time covered by `budget_acc` [s] (0-dim)
+    q_rn222: torch.Tensor | None = None         # 222Rn [atoms kg^-1] [Nz, N_cells]
+    q_pb210: torch.Tensor | None = None         # 210Pb [atoms kg^-1] [Nz, N_cells]
 
 
 def init_natural_aerosol_state(
@@ -193,6 +219,37 @@ def init_natural_aerosol_state(
     if enable_mam4_aerosols:
         init_mam4_fields(state, nz=nz, n_cells=n_cells, device=device, dtype=dtype)
     return state
+
+
+def init_aerosol_budget(aero: NaturalAerosolState) -> None:
+    """Start the time integrals of the `BUDGET_FIELDS` fluxes at zero."""
+    q = aero.q_ss
+    aero.budget_acc = torch.zeros((len(BUDGET_FIELDS), int(q.shape[1])), device=q.device, dtype=q.dtype)
+    aero.budget_acc_s = torch.zeros((), device=q.device, dtype=q.dtype)
+
+
+def init_radionuclide_tracers(aero: NaturalAerosolState, lat_cell_rad: torch.Tensor) -> None:
+    """Add zero 222Rn and 210Pb fields and the static latitude dependence of the 222Rn source."""
+    z3 = torch.zeros_like(aero.q_ss)
+    aero.q_rn222 = z3.clone()
+    aero.q_pb210 = z3.clone()
+    lat = torch.abs(torch.rad2deg(lat_cell_rad.to(device=z3.device, dtype=torch.float64)))
+    # Source [atoms m^-2 s^-1]: land full to 60 degrees and low to 70; oceans low to 70; none poleward (Jacob et al., 1997)
+    land = torch.where(lat <= 60.0, RN222_EMIS_LAND, torch.where(lat <= 70.0, RN222_EMIS_LOW, 0.0))
+    ocean = torch.where(lat <= 70.0, RN222_EMIS_LOW, 0.0)
+    aero._rn_src_land = land.to(z3.dtype)
+    aero._rn_src_ocean = ocean.to(z3.dtype)
+
+
+def read_budget_means(aero: NaturalAerosolState) -> dict[str, torch.Tensor]:
+    """Mean fluxes since the last call (`BUDGET_FIELDS` per second), then restart the accumulation."""
+    if aero.budget_acc is None or aero.budget_acc_s is None:
+        return {}
+    inv = 1.0 / torch.clamp(aero.budget_acc_s, min=1.0e-6)
+    out = {k: aero.budget_acc[i] * inv for i, k in enumerate(BUDGET_FIELDS)}
+    aero.budget_acc = torch.zeros_like(aero.budget_acc)
+    aero.budget_acc_s = torch.zeros_like(aero.budget_acc_s)
+    return out
 
 
 _ARG00_MODE_CONSTS_CACHE: dict[tuple[str, int, bool, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
@@ -497,6 +554,53 @@ def compute_seasalt_and_dms_emissions(
     return emis_ss, emis_so4
 
 
+def _aerosol_pbl_exchange(
+    rho_d: torch.Tensor, dz_c: torch.Tensor, u_star_cell: torch.Tensor, dt: float, h_pbl: float = 1200.0
+) -> list[torch.Tensor]:
+    """Exchange `dt rho K_z / dz` [kg m^-2] over every interface below `h_pbl`, whatever the layer thickness."""
+    nz = rho_d.shape[0]
+    u_st = torch.clamp(u_star_cell, min=0.05)
+    exch: list[torch.Tensor] = []
+    z_lo = 0.5 * dz_c[0]
+    for k in range(nz - 1):
+        z_up = z_lo + 0.5 * (dz_c[k] + dz_c[k + 1])
+        z_int = 0.5 * (z_lo + z_up)
+        z_lo = z_up
+        if z_int.device.type == "cpu" and bool((z_int >= h_pbl).all()):
+            break
+        k_z = 0.4 * u_st * z_int * torch.clamp(1.0 - z_int / h_pbl, min=0.0) ** 2
+        rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
+        exch.append((dt * rho_int * k_z) / torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0))
+    return exch
+
+
+def _aerosol_wash_factor(
+    dz_c: torch.Tensor, precip_rate: torch.Tensor, alpha_wet: float | torch.Tensor, dt: float
+) -> torch.Tensor:
+    """Fraction `[Nz, N]` left by precipitation-flux-weighted wet scavenging below 14 km (as in the fused kernel)."""
+    z_rel_k = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
+    u_z = torch.clamp(z_rel_k / 14000.0, min=0.0, max=1.0)
+    w_wash = torch.where(z_rel_k < 14000.0, torch.exp(-4.0 * u_z * u_z) * (1.0 - u_z), torch.zeros_like(u_z))
+    rate = alpha_wet * torch.clamp(precip_rate, min=0.0)
+    return torch.exp(-torch.clamp(rate.unsqueeze(0) * w_wash * dt, max=20.0))
+
+
+def _settle_dry_column(
+    q: torch.Tensor, m_k: torch.Tensor, rho_d: torch.Tensor, v_settle: float, v_dry: float, dt: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Top-down implicit settling with dry deposition at the surface; returns `(q, flux to the surface [per m^2 s])`."""
+    nz = q.shape[0]
+    flux_above = torch.zeros_like(q[0])
+    out_layers: list[torch.Tensor] = [torch.empty(0)] * nz
+    for k in range(nz - 1, -1, -1):
+        v_bot = (v_settle + v_dry) if k == 0 else v_settle
+        sink = dt * rho_d[k] * v_bot
+        q_k = (m_k[k] * q[k] + dt * flux_above) / (m_k[k] + sink)
+        flux_above = rho_d[k] * v_bot * q_k
+        out_layers[k] = q_k
+    return torch.stack(out_layers, dim=0), flux_above
+
+
 def _step_single_aerosol_column(
     q: torch.Tensor,
     rho_d: torch.Tensor,
@@ -512,7 +616,6 @@ def _step_single_aerosol_column(
     fire_frac: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Strictly positive implicit emission (surface + buoyant fire plume) + PBL mixing + settling + wet scavenging."""
-    nz = q.shape[0]
     m_k = torch.clamp(rho_d * dz_c, min=1.0e-5)
     q_cur = torch.clamp(q, min=0.0).clone()
     emis_pos = torch.clamp(emis_sfc, min=0.0)
@@ -535,39 +638,93 @@ def _step_single_aerosol_column(
         q_cur[0] = q_cur[0] + (dt * emis_pos) / m_k[0]
 
     # 2. Implicit PBL turbulent mixing over every interface below 1.2 km, whatever the layer thickness
-    h_pbl = 1200.0
-    u_st = torch.clamp(u_star_cell, min=0.05)
-    exch: list[torch.Tensor] = []
-    z_lo = 0.5 * dz_c[0]
-    for k in range(nz - 1):
-        z_up = z_lo + 0.5 * (dz_c[k] + dz_c[k + 1])
-        z_int = 0.5 * (z_lo + z_up)
-        z_lo = z_up
-        if z_int.device.type == "cpu" and bool((z_int >= h_pbl).all()):
-            break
-        k_z = 0.4 * u_st * z_int * torch.clamp(1.0 - z_int / h_pbl, min=0.0) ** 2
-        rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
-        exch.append((dt * rho_int * k_z) / torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0))
-    mix_column_implicit_(q_cur, m_k, exch)
+    mix_column_implicit_(q_cur, m_k, _aerosol_pbl_exchange(rho_d, dz_c, u_star_cell, dt))
 
     # 3. Top-down implicit gravitational settling + surface dry deposition (unconditionally stable)
-    flux_above = torch.zeros_like(q_cur[0])
-    out_layers: list[torch.Tensor] = [torch.empty(0)] * nz
-    for k in range(nz - 1, -1, -1):
-        v_bot = (v_settle + v_dry) if k == 0 else v_settle
-        sink = dt * rho_d[k] * v_bot
-        q_k = (m_k[k] * q_cur[k] + dt * flux_above) / (m_k[k] + sink)
-        flux_above = rho_d[k] * v_bot * q_k
-        out_layers[k] = q_k
-    q_post = torch.stack(out_layers, dim=0)
+    q_post, _ = _settle_dry_column(q_cur, m_k, rho_d, v_settle, v_dry, dt)
 
     # 4. Precipitation-flux-weighted wet scavenging restricted to tropospheric column (< 14 km)
-    z_rel_k = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
-    u_z = torch.clamp(z_rel_k / 14000.0, min=0.0, max=1.0)
-    w_wash = torch.where(z_rel_k < 14000.0, torch.exp(-4.0 * u_z * u_z) * (1.0 - u_z), torch.zeros_like(u_z))
-    wash = torch.exp(-torch.clamp(alpha_wet * torch.clamp(precip_rate, min=0.0).unsqueeze(0) * w_wash * dt, max=20.0))
-    q_post = q_post * wash
+    q_post = q_post * _aerosol_wash_factor(dz_c, precip_rate, alpha_wet, dt)
     return torch.clamp(q_post, min=0.0, max=1.0e-3)
+
+
+def _aerosol_deposition(
+    q_pre: torch.Tensor,
+    q_post: torch.Tensor,
+    m_k: torch.Tensor,
+    rho_0: torch.Tensor,
+    wash_0: torch.Tensor,
+    v_bot_0: float,
+    emis: torch.Tensor,
+    dt: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Dry and wet deposition `[N]` of one column step from its start and end states.
+
+    The dry flux is the implicit surface flux, from the lowest layer before its washout. Wet removal is the rest of the
+    column loss, summed layer by layer so float32 round-off does not swamp it.
+    """
+    loss = ((m_k * (q_pre - q_post)).sum(dim=0) + dt * torch.clamp(emis, min=0.0)) / dt
+    dry = rho_0 * v_bot_0 * q_post[0] / torch.clamp(wash_0, min=1.0e-20)
+    dry = torch.clamp(torch.minimum(dry, loss), min=0.0)
+    return dry, torch.clamp(loss - dry, min=0.0)
+
+
+def step_radionuclides_column(
+    aero: NaturalAerosolState,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    surf_type: torch.Tensor,
+    f_seaice: torch.Tensor,
+    t_air_sfc: torch.Tensor | None,
+    precip_rate: torch.Tensor,
+    u_star_cell: torch.Tensor,
+    dt: float,
+    water_flux: torch.Tensor | None = None,
+    rainout_flux: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Advance 222Rn and 210Pb one step; returns `(222Rn emission, 210Pb dry, 210Pb wet deposition)` [atoms m^-2 s^-1].
+
+    With `water_flux` both also ride the convective plume (`aerosol_plume_transport`): 222Rn as an insoluble gas, 210Pb
+    with the soluble scavenging ratio. `rainout_flux` replaces the bulk washout of 210Pb with `aerosol_rainout`.
+
+    222Rn: soil source (Jacob et al., 1997), PBL mixing and decay. 210Pb: the decayed 222Rn, PBL mixing, then sulfate's
+    settling, dry deposition and wet scavenging, so it tests the removal applied to submicron aerosol.
+    """
+    assert aero.q_rn222 is not None and aero.q_pb210 is not None
+    m_k = torch.clamp(rho_d * dz_c, min=1.0e-5)
+    frozen = (t_air_sfc < C.T_FREEZE) if t_air_sfc is not None else torch.zeros_like(surf_type, dtype=torch.bool)
+    src_land = aero._rn_src_land * torch.where(frozen, RN222_FROZEN_FACTOR, 1.0)
+    src_ocean = aero._rn_src_ocean * (1.0 - torch.clamp(f_seaice, 0.0, 1.0))
+    emis = torch.where(
+        surf_type == SURF_LAND, src_land, torch.where(surf_type == SURF_OCEAN, src_ocean, torch.zeros_like(src_land))
+    ).to(rho_d.dtype)
+    exch = _aerosol_pbl_exchange(rho_d, dz_c, u_star_cell, dt)
+
+    q_rn = torch.clamp(aero.q_rn222, min=0.0).clone()
+    q_rn[0] = q_rn[0] + dt * emis / m_k[0]
+    mix_column_implicit_(q_rn, m_k, exch)
+    f_rn = math.exp(-RN222_LAMBDA_S * float(dt))
+    q_pb = torch.clamp(aero.q_pb210, min=0.0) + q_rn * (1.0 - f_rn)
+    aero.q_rn222 = q_rn * f_rn
+
+    mix_column_implicit_(q_pb, m_k, exch)
+    q_pb, dry = _settle_dry_column(q_pb, m_k, rho_d, SO4_V_SETTLE, SO4_V_DRY, dt)
+    if rainout_flux is not None:
+        r_ph = torch.stack([torch.full_like(q_pb[:1], r) for r in RAINOUT_R_ACC_SOLUBLE], dim=0)
+        c_w = torch.stack([torch.full_like(q_pb[0, :1], c) for c in WASHOUT_ACC], dim=0)
+        q1, wet1 = aerosol_rainout(q_pb.unsqueeze(0), rho_d, dz_c, rainout_flux, r_ph, c_w, dt)
+        q_pb, wet = q1[0], wet1[0] / dt
+    else:
+        wash = _aerosol_wash_factor(dz_c, precip_rate, SO4_WET_SCAV, dt)
+        wet = (m_k * q_pb * (1.0 - wash)).sum(dim=0) / dt
+        q_pb = q_pb * wash
+    if water_flux is not None:
+        r_pl = torch.stack([torch.zeros_like(emis), torch.full_like(emis, PLUME_R_SOLUBLE)], dim=0)
+        q2, wet2 = aerosol_plume_transport(torch.stack([aero.q_rn222, q_pb], dim=0), rho_d, dz_c, water_flux, r_pl)
+        aero.q_rn222, q_pb = q2[0], q2[1]
+        wet = wet + wet2[1] / dt
+    aero.q_pb210 = q_pb * math.exp(-PB210_LAMBDA_S * float(dt))
+    return emis, dry, wet
 
 
 def _aerosol_plume_transport_core(
@@ -766,13 +923,15 @@ def step_natural_aerosols_column(
     q_dust_3d: torch.Tensor | None = None,
     w_eff: float | torch.Tensor = 0.4,
     enable_mam4_aerosols: bool = False,
+    dust_budget_kgm2s: torch.Tensor | None = None,
     water_flux: torch.Tensor | None = None,
     rainout_flux: torch.Tensor | None = None,
 ) -> None:
     """Advance natural + optional anthropogenic aerosol columns (emission, plume, PBL mixing, settling, washout) & AOD/CCN.
 
+    `dust_budget_kgm2s` `[3, N]` (dust emission, dry and wet deposition of this step) joins the budget accumulators.
     `water_flux` (the host closure's `WATER_FLUX_PLANES`) adds convective transport with in-plume scavenging of the four
-    species (`aerosol_plume_transport`); without it they see no convective transport.
+    species, 222Rn and 210Pb (`aerosol_plume_transport`); without it they see no convective transport.
     `rainout_flux` (`WATER_FLUX_PLANES`) replaces the bulk washout with separate in-cloud and below-cloud scavenging
     (`aerosol_rainout`). The modal scheme (`enable_mam4_aerosols`) uses neither.
     """
@@ -916,9 +1075,11 @@ def step_natural_aerosols_column(
 
     # `aerosol_rainout` takes over the wet removal: no bulk washout in the column step
     precip_bulk = precip_rate if rainout_flux is None else torch.zeros_like(precip_rate)
+    want_budget = aero.budget_acc is not None and aero.budget_acc_s is not None
+    q_pre_4 = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0).clamp(min=0.0) if want_budget else None
+    emis_4 = torch.stack([emis_ss, emis_so4, emis_bc, emis_oc], dim=0)
     if get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda"):
         q_in = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0)
-        emis_4 = torch.stack([emis_ss, emis_so4, emis_bc, emis_oc], dim=0)
         q_out, aod_out = dispatch_natural_aerosol_4sp_metal(
             q_in=q_in,
             rho_d=rho_d,
@@ -972,11 +1133,44 @@ def step_natural_aerosols_column(
             aero.aod_bc = MEE_BC_550 * (mass_c * aero.q_bc).sum(dim=0)
             aero.aod_oc = MEE_OC_550 * (mass_c * aero.q_oc).sum(dim=0)
 
+    # Budget of the column step: dry and wet deposition of the four species, before the closure-driven removal
+    dry_4 = wet_4 = None
+    if q_pre_4 is not None:
+        q_post_4 = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0)
+        m_b = torch.clamp(rho_d * dz_c, min=1.0e-5)
+        alpha_4 = (SEASALT_WET_SCAV, SO4_WET_SCAV, BC_WET_SCAV * (0.35 + 1.30 * torch.clamp(bc_phil_mean, 0.0, 1.0)), OC_WET_SCAV)
+        v_bot_4 = (SEASALT_V_SETTLE + SEASALT_V_DRY, SO4_V_SETTLE + SO4_V_DRY, BC_V_SETTLE + BC_V_DRY, BC_V_SETTLE + BC_V_DRY)
+        dep = [
+            _aerosol_deposition(
+                q_pre_4[i], q_post_4[i], m_b, rho_d[0], _aerosol_wash_factor(dz_c, precip_bulk, alpha_4[i], dt)[0],
+                v_bot_4[i], emis_4[i], dt,
+            )
+            for i in range(4)
+        ]
+        dry_4, wet_4 = torch.stack([d for d, _ in dep], dim=0), torch.stack([w for _, w in dep], dim=0)
+
     # In-cloud and below-cloud scavenging, then the convective plume, both driven by the closure's own water fluxes
     if rainout_flux is not None:
-        _rainout_four_species(aero, rho_d, dz_c, rainout_flux, bc_phil_mean, float(dt))
+        wet_r = _rainout_four_species(aero, rho_d, dz_c, rainout_flux, bc_phil_mean, float(dt))
+        wet_4 = wet_4 + wet_r / float(dt) if wet_4 is not None else None
     if water_flux is not None:
-        _plume_four_species(aero, rho_d, dz_c, water_flux, bc_phil_mean)
+        wet_p = _plume_four_species(aero, rho_d, dz_c, water_flux, bc_phil_mean)
+        wet_4 = wet_4 + wet_p / float(dt) if wet_4 is not None else None
+
+    rn_pb = None
+    if aero.q_rn222 is not None and aero.q_pb210 is not None:
+        rn_pb = torch.stack(step_radionuclides_column(
+            aero, rho_d, dz_c, surf_type, f_seaice, temp_3d[0] if temp_3d is not None else None, precip_bulk, u_st, dt,
+            water_flux=water_flux, rainout_flux=rainout_flux,
+        ), dim=0)
+    if wet_4 is not None:
+        zero_3 = torch.zeros_like(emis_4[:3])
+        rows = torch.cat([
+            torch.clamp(emis_4, min=0.0), dry_4, wet_4,
+            dust_budget_kgm2s if dust_budget_kgm2s is not None else zero_3, rn_pb if rn_pb is not None else zero_3,
+        ], dim=0)
+        aero.budget_acc = aero.budget_acc + float(dt) * rows.to(aero.budget_acc.dtype)
+        aero.budget_acc_s = aero.budget_acc_s + float(dt)
 
     # Prognostic hydrophobic -> hydrophilic BC aging (tau ~ 1.5 d), BC deposition, & ARG00 CCN activation
     import math as _math

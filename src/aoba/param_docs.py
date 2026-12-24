@@ -522,6 +522,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "海塩・硫酸塩・BC・有機物エアロゾルの降水による除去を、地上降水に比例する一括の係数ではなく、雲内と雲下に分けて計算する（既定 false）。雲内は閉鎖式が各層で作る降水量と捕捉率（Stier et al., 2005）による一次の除去（Jacob et al., 2000; Liu et al., 2001）、雲下は降水の通過量と衝突係数（Croft et al., 2009）による。降水の再蒸発に応じて放出する。enable_mam4_aerosols のときは使わない。",
         "en": "Remove sea salt, sulfate, BC and OC aerosols by separate in-cloud and below-cloud scavenging instead of one bulk coefficient times precipitation (default false). In-cloud removal is a first-order loss driven by the precipitation the closure forms in each layer (Jacob et al., 2000; Liu et al., 2001) with the scavenged shares of Stier et al. (2005); below cloud the falling precipitation collects particles with the coefficients of Croft et al. (2009). Evaporating precipitation releases them. Not used with enable_mam4_aerosols.",
     },
+    "enable_aerosol_budget": {
+        "ja": "海塩・硫酸塩・BC・有機物・ダスト（と 210Pb）の放出、乾性沈着、湿性沈着を毎ステップ積算し、月平均の収支と気柱量を monthly.zarr に書く（既定 false）。false のとき emis_ss と emis_so4 は出力時刻の値のまま。enable_mam4_aerosols のときは使わない。",
+        "en": "Accumulate emission, dry and wet deposition of sea salt, sulfate, BC, OC and dust (and 210Pb) every step, and write their monthly means and the column loads to monthly.zarr (default false). When false, emis_ss and emis_so4 stay snapshots at the output times. Not used with enable_mam4_aerosols.",
+    },
+    "enable_radionuclide_tracers": {
+        "ja": "受動トレーサーの 222Rn と、その壊変で生じる 210Pb を計算する（既定 false、一括のエアロゾルが有効なとき。enable_mam4_aerosols では使わない）。Rn は Jacob et al. (1997) の放出（陸 60°S–60°N で 1 atom cm⁻² s⁻¹、海洋と 60–70° の陸で 0.005、凍結時は 1/3）、Pb は硫酸塩と同じ沈着を受け、鉛直輸送と湿性除去の評価に使う。",
+        "en": "Compute passive 222Rn and its decay product 210Pb (default false; needs the bulk aerosols, not enable_mam4_aerosols). 222Rn uses the Jacob et al. (1997) source (1 atom cm-2 s-1 on land 60S-60N, 0.005 over oceans and land at 60-70 degrees, a third over frozen ground); 210Pb is removed like sulfate. They test vertical transport and wet removal.",
+    },
     "enable_prognostic_ch4_n2o": {
         "ja": "湿地・山火事・土壌・海洋 OMZ からの CH₄ / N₂O 放出と OH・成層圏 UV 消滅を解く温室効果ガス予報を有効化。",
         "en": "Enable prognostic global CH₄ and N₂O budgets balancing natural sources against OH and stratospheric UV sinks.",
