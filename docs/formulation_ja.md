@@ -2826,7 +2826,7 @@ $$
 
 ### 8.9 統一 $24\times 24$ 陸面・地形・海岸線・海洋マイクロサーフェスとフーリエ周期結合 (`src/aoba/microsurface_24.py`, `src/aoba/ocean_coupler.py`)
 
-`enable_microsurface_24 = true` 時、各ホスト SCVT セルは Earth2014 サブグリッド標高・局所斜面勾配・海岸線・沖向き法線を保持する静的な $24\times 24$ 接平面マイクロサーフェスを持ち、生徒 CRM 配列の水平次元を $1\times 1$ に圧縮する（陸面と放射では MAML タイルを保持）。幅 $W_i = \sqrt{A_i}$ のホスト $24\times 24$ パッチを領域幅 $L_{\mathrm{CRM}}$ の二重周期 $24\times 24$ 教師 CRM へ急峻な海岸斜面でのギブス振動なしに射影するため、各物理量 $X$ を厳密セル平均 $\bar{X}$、$C^\infty$ 周期基本余弦モードへ滑らかに写像される非周期一次傾斜 $(g_x\xi + g_y\eta)$、およびスケール比パラメータ $\alpha_i = \operatorname{clamp}(L_{\mathrm{CRM}}/W_i, 0.05, 1.0)$ により 2 次元実フーリエ空間で等方フィルタリングされる周期残差 $X_{\mathrm{per}}$ に分解する：
+`enable_microsurface_24 = true` 時、各ホスト SCVT セルは Earth2014 サブグリッド標高・局所斜面勾配・海岸線・沖向き法線を保持する静的な $24\times 24$ 接平面マイクロサーフェスを持ち、生徒 CRM は陸面と放射における晴天率およびサブグリッド雲・降水非一様性を維持するため $(n_{y,t}, n_{x,t})$ タイル配置を保持する。幅 $W_i = \sqrt{A_i}$ のホスト $24\times 24$ パッチを領域幅 $L_{\mathrm{CRM}}$ の二重周期 $24\times 24$ 教師 CRM へ急峻な海岸斜面でのギブス振動なしに射影するため、各物理量 $X$ を厳密セル平均 $\bar{X}$、$C^\infty$ 周期基本余弦モードへ滑らかに写像される非周期一次傾斜 $(g_x\xi + g_y\eta)$、およびスケール比パラメータ $\alpha_i = \operatorname{clamp}(L_{\mathrm{CRM}}/W_i, 0.05, 1.0)$ により 2 次元実フーリエ空間で等方フィルタリングされる周期残差 $X_{\mathrm{per}}$ に分解する：
 
 $$
 \begin{aligned}

@@ -191,7 +191,7 @@ class AOBAConfig:
     gm_fn10_gamma: float = 1.6               # Ferrari & Nikurashin (2010) cross-jet GM/Redi suppression strength
     gm_eddy_tau_days: float = 540.0          # Exact exponential lag timescale for prognostic E_eddy [days]
     enable_ogcm_scale_aware_redi: bool = True   # Apply the same Hallberg factor to the Redi isopycnal diffusivity
-    enable_microsurface_24: bool = True      # Unified 24x24 microsurface, Fourier periodic teacher coupling & 1x1 student slimming
+    enable_microsurface_24: bool = True      # Unified 24x24 microsurface & Fourier periodic teacher coupling (preserves (ny_t, nx_t) student subgrid heterogeneity)
     enable_ogcm_submeso: bool = True         # Fox-Kemper et al. (2008) mixed-layer submesoscale eddy restratification
     enable_ogcm_tidal_mixing: bool = True    # St. Laurent et al. (2002) bathymetric roughness internal tidal mixing
     enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active whenever 3D OGCM is enabled)
@@ -1994,10 +1994,7 @@ def init_aoba_model(
     m_sub = nc * n_sub
     is_ogcm_only = str(cfg.ocean_mode).strip().lower() == "ogcm_only"
     use_pool = use_sparse_crm_pool(cfg, nc)
-    if use_pool and bool(getattr(cfg, "enable_microsurface_24", True)):
-        ny, nx = (1, 1)
-    else:
-        ny, nx = (ny_t, nx_t) if use_pool else (ny_full, nx_full)
+    ny, nx = (ny_t, nx_t) if use_pool else (ny_full, nx_full)
     n_crm = ny * nx
     m_crm = nc * n_crm
     shape4 = (nz, nc, ny, nx)

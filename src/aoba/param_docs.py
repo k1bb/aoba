@@ -531,8 +531,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Exact exponential relaxation timescale tau_eddy [days] for prognostic subgrid mesoscale eddy kinetic energy E_eddy toward thermal-wind equilibrium E_eq (default 540.0 days), capturing Southern Ocean eddy-compensation lag under transient forcing.",
     },
     "enable_microsurface_24": {
-        "ja": "陸域地形・海岸線・海洋 SST 勾配および未解像沿岸湧昇冷舌を統合した 24×24（AG6 で約 5 km）2D マイクロサーフェスと、デトレンド波数選択 2D フーリエ周期結合（教師 24×24 3D CRM 向け）および非教師 3D CRM の 1×1 スリム化を有効化（既定 true）。",
-        "en": "Enable the unified 24x24 (~5 km at AG6) land-topography-coastline-ocean 2D microsurface, detrended wavenumber-aware 2D Fourier periodic projection onto 24x24 teacher CRMs, and 1x1 slimming of non-teacher student 3D CRM columns (default true).",
+        "ja": "陸域地形・海岸線・海洋 SST 勾配および未解像沿岸湧昇冷舌を統合した 24×24（AG6 で約 5 km）2D マイクロサーフェスと、デトレンド波数選択 2D フーリエ周期結合（教師 24×24 3D CRM 向け）を有効化。生徒 CRM はサブグリッド雲・降水非一様性のために (ny_t, nx_t) タイル構成を保持（既定 true）。",
+        "en": "Enable the unified 24x24 (~5 km at AG6) land-topography-coastline-ocean 2D microsurface and detrended wavenumber-aware 2D Fourier periodic projection onto 24x24 teacher CRMs while preserving (ny_t, nx_t) student subgrid cloud and precipitation heterogeneity (default true).",
     },
     "enable_aerosol_budget": {
         "ja": "海塩・硫酸塩・BC・有機物・ダスト（と 210Pb）の放出、乾性沈着、湿性沈着を毎ステップ積算し、月平均の収支と気柱量を monthly.zarr に書く（既定 false）。false のとき emis_ss と emis_so4 は出力時刻の値のまま。enable_mam4_aerosols のときは使わない。",

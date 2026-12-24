@@ -4,7 +4,7 @@ Covers:
 1. Step 1: Rarefied upper-mesosphere HEVI/FP16 stability safeguards & BNF 0.0018/yr rate cap.
 2. Pillar 1: Prognostic mesoscale eddy energy lag (exact `-expm1`) & FN10 cross-jet GM/Redi suppression.
 3. Pillar 2: Unified 24x24 MicroSurface Fourier periodic projection, coastal upwelling sign,
-   zero-sum child SST-flux differentiation, and `1x1` student CRM slimming in `step_aoba_model`.
+   zero-sum child SST-flux differentiation, and preserving `(ny_t, nx_t)` student CRM tiles in `step_aoba_model`.
 4. Pillar 3: Cross-ridge subgrid blocked-layer edge barrier anisotropy & gray-zone vanishing.
 5. Pillar 4: MYNN dz-aware cloud-top inversion shield CPU/GPU parity & 40S-20S Sc `w_eis_col`.
 """
@@ -217,8 +217,8 @@ def test_pillar2_microsurface_24_fourier_upwelling_and_flux_diff() -> None:
     assert float(rel_err.item()) < 1.0e-6
 
 
-def test_pillar2_student_1x1_slimming_runs_coupled_steps() -> None:
-    """`enable_microsurface_24=True` slims student CRM to `(1, 1)` and advances cleanly."""
+def test_pillar2_microsurface_preserves_subgrid_tiles_and_runs_coupled_steps() -> None:
+    """`enable_microsurface_24=True` preserves `(ny_t, nx_t)` student CRM tiles and advances cleanly."""
     cfg = AOBAConfig(
         glevel=1,
         nz=12,
@@ -244,7 +244,7 @@ def test_pillar2_student_1x1_slimming_runs_coupled_steps() -> None:
     )
     model = init_aoba_model(cfg, device=torch.device("cpu"))
     assert model.microsurface_24 is not None
-    assert tuple(model.crm.rho_d.shape[-2:]) == (1, 1)
+    assert tuple(model.crm.rho_d.shape[-2:]) == (2, 2)
     for _ in range(3):
         diag = step_aoba_model(model, compute_diagnostics=True)
         assert math.isfinite(diag.global_mean_olr_wm2)
