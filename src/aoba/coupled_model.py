@@ -8197,7 +8197,10 @@ def step_aoba_model(
             q_adv[-_n_tail_gcrm:] = _ex_out_smag[3 : 3 + _n_tail_gcrm]
         if has_iso_qp_adv:
             q_adv[_iq_iso - 2], q_adv[_iq_iso - 1] = _ex_out_smag[3 + _n_tail_gcrm], _ex_out_smag[4 + _n_tail_gcrm]
-        apply_scvt_monotone_qn_hyper6(at_s, mesh, dt, c6_q_nd=0.00075, in_place=True)
+        apply_scvt_monotone_qn_hyper6(
+            at_s, mesh, dt, c6_q_nd=0.00075, in_place=True,
+            tracers=(q_adv[_iq_iso : _iq_iso + 3] if has_iso_adv else None),  # water takes its isotopes along
+        )
         if do_mol_diff:
             from aoba.mesosphere import apply_mesospheric_molecular_diffusion
 

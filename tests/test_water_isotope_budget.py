@@ -294,6 +294,46 @@ def test_ratio_limiter_is_bounded_and_conserves_every_column() -> None:
     assert ((out * mass).sum(1) + left - (raw * mass).sum(1)).abs().max() < 1.0e-15
 
 
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+def test_water_moved_by_the_horizontal_filter_takes_its_isotopes_along(dev: str) -> None:
+    """Global isotope mass is conserved, ratios stay within those of the neighbors, and the companion follows `q_n`."""
+    from types import SimpleNamespace
+
+    from aoba.scvt_dynamics import _neighbor_cells, apply_scvt_monotone_qn_hyper6
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("needs a GPU")
+    dtype = torch.float64 if dev == "cpu" else torch.float32
+    mesh = build_scvt_mesh(3, device="cpu", use_earth2014=False).to("cpu", dtype=dtype)
+    nc = int(mesh.area_cell.shape[0])
+    g = torch.Generator().manual_seed(3)
+    u = lambda *s: torch.rand(*s, generator=g, dtype=torch.float64).to(dtype)  # noqa: E731
+    q = 10.0 ** (-6.0 + 4.0 * u(NZ, nc))  # two-grid noise over four decades: the filter acts on most cells
+    r18, rd = 0.95 + 0.05 * u(NZ, nc), 0.3 + 0.8 * u(NZ, nc)
+    rho, dz = 0.2 + u(NZ, nc), 200.0 + 600.0 * u(NZ, nc)
+    before = [r18 * q, rd * q, q.clone(), 0.9 * q]
+    mesh_d = mesh.to(dev, dtype=dtype)
+    tr = [t.to(dev).contiguous() for t in before]
+    st = SimpleNamespace(q_n=q.to(dev).clone(), rho_d=rho.to(dev), dz_c=dz.to(dev))
+    for _ in range(3):
+        apply_scvt_monotone_qn_hyper6(st, mesh_d, dt=720.0, tracers=tr)
+    q_1, tr = st.q_n.cpu(), [t.cpu() for t in tr]
+    tol = 1.0e-12 if dev == "cpu" else 3.0e-6
+    m = (rho * dz * mesh.area_cell).double()
+    assert float((((q_1 - q) * rho * dz).sum(0) / (q * rho * dz).sum(0)).abs().median()) > 1.0e-3  # water did change columns
+    for t0, t1 in zip(before, tr):
+        assert abs(float((t1.double() * m).sum() / (t0.double() * m).sum()) - 1.0) < tol
+    assert float((tr[2] / q_1 - 1.0).abs().max()) < 10.0 * tol and float((tr[3] / q_1 - 0.9).abs().max()) < 10.0 * tol
+    nbr = _neighbor_cells(mesh)
+    for r0, t1 in ((r18, tr[0]), (rd, tr[1])):
+        lo, hi = r0, r0
+        for _ in range(3):
+            lo, hi = torch.minimum(lo, lo[:, nbr].amin(-1)), torch.maximum(hi, hi[:, nbr].amax(-1))
+        r1 = t1 / q_1
+        assert float((lo - r1).max()) < 10.0 * tol and float((r1 - hi).max()) < 10.0 * tol
+
+
 def test_precip_weighted_monthly_means() -> None:
     """Summed steps give sum(P delta)/sum(P): wet steps dominate, dry-step values are ignored, dry cells are NaN."""
     iso = wi.init_water_isotope_state(torch.ones((2, 3), dtype=torch.float64))
@@ -1509,10 +1549,14 @@ def test_suspended_precipitation_isotopes_are_transported_with_q_p(tmp_path, mon
     assert float((iso_2.q_p_18o - 0.97 * at.q_p).abs().max()) < 1.0e-6 * float(before.max())
 
     iso.q_p_18o, iso.q_p_hdo = 0.97 * model.atmos.q_p, 0.80 * model.atmos.q_p
-    seen = []
+    seen, unexplained = [], []
 
-    def spy(iso, *args, q_p_old=None, **kwargs) -> None:
+    def spy(iso, *args, q_p_old=None, **kw) -> None:
         seen.append((iso.q_p_18o.clone(), iso.q_p_hdo.clone(), q_p_old.clone()))
+        # Between transport and closure only evaporation changes the water of a column: nothing moved without isotopes
+        dm = (kw["rho_d"] * kw["dz_c"]).double()
+        gain = ((kw["water_flux"][0].double() - kw["qn_old"].double()) * dm).sum(0) - kw["evap_cell"].double() * kw["dt"]
+        unexplained.append(float((gain.abs() / (kw["qn_old"].double() * dm).sum(0)).max()))
 
     monkeypatch.setattr(wi, "step_water_isotopes", spy)
     monkeypatch.setattr("aoba.coupled_model.can_use_cuda_graph", lambda *a, **k: False)
@@ -1521,3 +1565,4 @@ def test_suspended_precipitation_isotopes_are_transported_with_q_p(tmp_path, mon
     assert float((qp0 - qp).abs().max()) > 0.0
     tol = 2.0e-5 * float(qp0.max())
     assert float((q18 - 0.97 * qp0).abs().max()) < tol and float((qd - 0.80 * qp0).abs().max()) < tol
+    assert unexplained[0] < 1.0e-5

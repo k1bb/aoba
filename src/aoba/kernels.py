@@ -5459,13 +5459,14 @@ def dispatch_scvt_monotone_hyper6_q_metal(
     dt: float,
     c6_q_nd: float,
     in_place: bool = True,
+    tracers: list[torch.Tensor] | None = None,
 ) -> torch.Tensor:
     lib = _get_gpu_lib(q.device)
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     l1 = float(dx2) * run_scvt_scalar_lap_metal(lib, mesh, q)
     l2 = float(dx2) * run_scvt_scalar_lap_metal(lib, mesh, l1)
-    return run_scvt_monotone_hyper6_q_metal(lib, mesh, mc, q, l1, l2, m, dx2, dt, c6_q_nd, in_place=in_place)
+    return run_scvt_monotone_hyper6_q_metal(lib, mesh, mc, q, l1, l2, m, dx2, dt, c6_q_nd, in_place=in_place, tracers=tracers)
 
 
 def dispatch_meso_mol_diff_xyz_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:

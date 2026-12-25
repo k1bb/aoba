@@ -487,6 +487,7 @@ def apply_scvt_monotone_qn_hyper6(
     dt: float,
     c6_q_nd: float = 0.00075,
     in_place: bool = True,
+    tracers: list[torch.Tensor] | None = None,  # [Nz, N_cells] each, updated in place
 ) -> torch.Tensor:
     """Apply monotone, mass-conserving, curvature-gated 6th-order de-zigzag filter on total water `q_n`.
 
@@ -494,6 +495,9 @@ def apply_scvt_monotone_qn_hyper6(
     scalar Laplacian reverses sign (`l1[c0] * l1[c1] < 0`), so monotone fronts, cloud edges, and
     uniform-curvature peaks remain untouched (`flux == 0`) while `2*dx` moisture stripes in divergent
     or subsiding regions decay cleanly with exact dry-mass conservation and guaranteed positivity.
+
+    `tracers` that are carried by `q_n` (water isotopes and their companion water) move with the water flux of the
+    filter, at the ratio of the cell the water leaves. Without this, water would change cells without its isotopes.
     """
     if float(c6_q_nd) <= 0.0 or float(dt) <= 0.0:
         return state.q_n
@@ -508,7 +512,7 @@ def apply_scvt_monotone_qn_hyper6(
         from aoba.kernels import dispatch_scvt_monotone_hyper6_q_metal
 
         q_out = dispatch_scvt_monotone_hyper6_q_metal(
-            mesh, q=q, m=m, dx2=dx2, dt=float(dt), c6_q_nd=float(c6_q_nd), in_place=in_place,
+            mesh, q=q, m=m, dx2=dx2, dt=float(dt), c6_q_nd=float(c6_q_nd), in_place=in_place, tracers=tracers,
         )
         state.q_n = q_out
         return q_out
@@ -528,6 +532,10 @@ def apply_scvt_monotone_qn_hyper6(
     flx = torch.where(gate, -torch.sign(dq) * torch.minimum(flx_raw.abs(), flx_cap), torch.zeros_like(flx_raw))
     inv_m = 1.0 / torch.clamp(m, min=1.0e-7)
     q_new = torch.clamp(q - float(dt) * compute_scvt_divergence(mesh, flx) * inv_m, min=0.0)
+    for tr in tracers or []:
+        r = tr / torch.clamp(q, min=1.0e-12)
+        flx_t = flx * torch.where(flx > 0.0, r[:, c0], r[:, c1])
+        tr.copy_(torch.clamp(tr - float(dt) * compute_scvt_divergence(mesh, flx_t) * inv_m, min=0.0))
     if in_place:
         q.copy_(q_new)
         return q

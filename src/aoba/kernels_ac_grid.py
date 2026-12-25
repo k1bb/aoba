@@ -2654,6 +2654,7 @@ def run_scvt_monotone_hyper6_q_metal(
     dt: float,
     c6_q_nd: float,
     in_place: bool = True,
+    tracers: list[torch.Tensor] | None = None,
 ) -> torch.Tensor:
     nz, nc = q.shape
     ne = int(mc["n_edges"])
@@ -2678,6 +2679,17 @@ def run_scvt_monotone_hyper6_q_metal(
         [nz, nc, ne, 0], [float(dt), 0.0, 0.0, 0.0],
         threads=t_c256, group_size=gs,
     )
+    if tracers:  # carried by the same water flux at the ratio of the donor cell (`flx` > 0 runs from c0 to c1)
+        donor = torch.where(flx > 0.0, mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1])
+        for tr in tracers:
+            tr_c = tr.contiguous()
+            tr_out = torch.empty_like(tr_c)
+            lib.scvt_monotone_hyper6_q_cell(
+                mc["eoc"], mc["div_w"], flx * torch.gather(tr_c / torch.clamp(q_c, min=1.0e-12), 1, donor), m_c, tr_c, tr_out,
+                [nz, nc, ne, 0], [float(dt), 0.0, 0.0, 0.0],
+                threads=t_c256, group_size=gs,
+            )
+            tr.copy_(tr_out)
     if in_place:
         q.copy_(q_out)
         return q
