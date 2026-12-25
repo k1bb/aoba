@@ -2110,7 +2110,7 @@ p_{\mathrm{mort}} &= 1 - (1 - p_{\mathrm{crown}})(1 - p_{\mathrm{camb}})
 \end{aligned} \tag{7.45c}
 $$
 
-Cloud-to-ground lightning $F_{\mathrm{CG}}$ (blended 50/50 with the parent-cell mean and a 7-day dry-lightning holdover EMA, attenuated by $1 - 0.85\,f_{\mathrm{crop}}$ under LULCC, with ignition efficiency $\eta_{\mathrm{ig}} = 0.03$ and peak rate cap $0.45\ \mathrm{yr^{-1}}$) advances Kahan-compensated discrete MAML patch burn-hazard accumulators $H_{\mathrm{fire},m}$, triggers $+0.25$ 2D neighbor ember spotting when $d_{\mathrm{major}} = (R_f + R_b)t_{\mathrm{fire}} \ge 0.40\,\Delta x_{\mathrm{CRM}}$ and $\mathrm{FDI} > 0.25$, emits pyrogenic C, BC/OC smoke, and volatilized N ($55\%$ volatilized, $45\%$ returned to $N_{\min}$ as ash), and resets burnt-patch EEO $\mathrm{LAI}$ and $h_c$:
+Cloud-to-ground lightning $F_{\mathrm{CG}}$ (blended 50/50 with the parent-cell mean and a 7-day dry-lightning holdover EMA, attenuated by $1 - 0.85\,f_{\mathrm{crop}}$ under LULCC, with ignition efficiency $\eta_{\mathrm{ig}} = 0.008$ and peak rate cap $0.45\ \mathrm{yr^{-1}}$) advances Kahan-compensated discrete MAML patch burn-hazard accumulators $H_{\mathrm{fire},m}$, triggers $+0.25$ 2D neighbor ember spotting when $d_{\mathrm{major}} = (R_f + R_b)t_{\mathrm{fire}} \ge 0.40\,\Delta x_{\mathrm{CRM}}$ and $\mathrm{FDI} > 0.25$, emits pyrogenic C, BC/OC smoke, and volatilized N ($55\%$ volatilized, $45\%$ returned to $N_{\min}$ as ash), and resets burnt-patch EEO $\mathrm{LAI}$ and $h_c$:
 
 $$
 \begin{aligned}

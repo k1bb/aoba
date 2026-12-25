@@ -2108,7 +2108,7 @@ p_{\mathrm{mort}} &= 1 - (1 - p_{\mathrm{crown}})(1 - p_{\mathrm{camb}})
 \end{aligned} \tag{7.45c}
 $$
 
-CRM 対地落雷 $F_{\mathrm{CG}}$（親セル平均 50/50 ブレンドに 7 日間乾燥雷 EMA を組み合わせ、LULCC 下では $(1 - 0.85\,f_{\mathrm{crop}})$ で減衰、着火効率 $\eta_{\mathrm{ig}} = 0.03$・最大燃焼率上限 $0.45\ \mathrm{yr^{-1}}$）が Kahan 補償付き離散 MAML パッチ累積ハザード $H_{\mathrm{fire},m}$ を進め、$d_{\mathrm{major}} = (R_f + R_b)t_{\mathrm{fire}} \ge 0.40\,\Delta x_{\mathrm{CRM}}$ かつ $\mathrm{FDI} > 0.25$ 時に 2D 隣接乾燥パッチへ $+0.25$ の飛び火延焼を起こし、燃焼炭素・BC/OC 煙および燃焼窒素（$55\%$ 揮散、$45\%$ 灰分として $N_{\min}$ 還元）を放出するとともに燃焼パッチの EEO $\mathrm{LAI}$ と $h_c$ を直接低下させる：
+CRM 対地落雷 $F_{\mathrm{CG}}$（親セル平均 50/50 ブレンドに 7 日間乾燥雷 EMA を組み合わせ、LULCC 下では $(1 - 0.85\,f_{\mathrm{crop}})$ で減衰、着火効率 $\eta_{\mathrm{ig}} = 0.008$・最大燃焼率上限 $0.45\ \mathrm{yr^{-1}}$）が Kahan 補償付き離散 MAML パッチ累積ハザード $H_{\mathrm{fire},m}$ を進め、$d_{\mathrm{major}} = (R_f + R_b)t_{\mathrm{fire}} \ge 0.40\,\Delta x_{\mathrm{CRM}}$ かつ $\mathrm{FDI} > 0.25$ 時に 2D 隣接乾燥パッチへ $+0.25$ の飛び火延焼を起こし、燃焼炭素・BC/OC 煙および燃焼窒素（$55\%$ 揮散、$45\%$ 灰分として $N_{\min}$ 還元）を放出するとともに燃焼パッチの EEO $\mathrm{LAI}$ と $h_c$ を直接低下させる：
 
 $$
 \begin{aligned}
