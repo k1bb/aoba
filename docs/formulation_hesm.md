@@ -859,7 +859,7 @@ $$
 
 Read-only observatory tools (`inspect_fisheries_and_marine_stocks`, `inspect_livestock_and_feed_balance`, `inspect_groundwater_and_transboundary_rivers`, `inspect_bilateral_trade_and_supply_chains`, `query_urban_heat_and_flood_risk`) allow cabinets to diagnose stock migration, feed deficits, upstream river depletion, mineral bottlenecks, and urban heat/flood exposure strictly from internal AOBA time series.
 
-### H.13 Endogenous Urbanization, 5-Component Simplex & Urban Policy Levers
+## H.18 Endogenous Urbanization, 5-Component Simplex & Urban Policy Levers
 
 When `enable_hesm_urban = true` (`src/aoba/socioecon.py`), each land cell tracks an endogenous urban fraction $f_{\mathrm{urban}}$ scaling with population density $\rho_{\mathrm{pop}}$, GDP per capita $y_{\mathrm{pc}}$, and compact-zoning policy $z_{\mathrm{comp},b} \in [0, 1]$ (Bettencourt, 2013; Gao & O'Neill, 2020), evolving with asymmetric hysteresis ($\tau_{\mathrm{grow}} = 10\ \mathrm{yr}$, $\tau_{\mathrm{shrink}} = 80\ \mathrm{yr}$) via exact exponential relaxation:
 

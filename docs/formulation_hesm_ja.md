@@ -861,7 +861,7 @@ $$
 
 各国は読み取り専用の観測ツール群（`inspect_fisheries_and_marine_stocks`、`inspect_livestock_and_feed_balance`、`inspect_groundwater_and_transboundary_rivers`、`inspect_bilateral_trade_and_supply_chains`、`query_urban_heat_and_flood_risk`）を用いて、AOBA 内部時系列のみから魚類移動、飼料不足、上流取水逼迫、鉱物ボトルネック、および都市熱・洪水リスクを自律的に検証する。
 
-### H.13 内生都市化・5 成分シンプレックス・都市政策レバー
+## H.18 内生都市化・5 成分シンプレックス・都市政策レバー
 
 `enable_hesm_urban = true` 時（`src/aoba/socioecon.py`）、各陸域セルは人口密度 $\rho_{\mathrm{pop}}$、1 人当たり GDP $y_{\mathrm{pc}}$、およびコンパクトシティ規制 $z_{\mathrm{comp},b} \in [0, 1]$ に依存する目標都市率（Bettencourt, 2013; Gao & O'Neill, 2020）へ向かって非対称ヒステリシス（拡張 $\tau_{\mathrm{grow}} = 10\ \mathrm{yr}$・縮小 $\tau_{\mathrm{shrink}} = 80\ \mathrm{yr}$）付きの厳密指数緩和で進化する：
 
