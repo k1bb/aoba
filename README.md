@@ -172,6 +172,8 @@ The **AOBA model** (Python codebase, fused Metal/CUDA GPU kernels, and mathemati
 
 Community feedback—including bug reports, equation or physics corrections, figure/documentation improvements, and feature requests—is warmly welcomed through **[GitHub Issues](https://github.com/k1bb/aoba/issues)** and **[Pull Requests](https://github.com/k1bb/aoba/pulls)** (as well as the built-in feedback tray inside the online textbook).
 
+For architectural invariants, GPU performance and CUDA Graph guidelines, numerical safeguards, and the test suite guide, see **[CONTRIBUTING.md](CONTRIBUTING.md)** ([日本語](CONTRIBUTING_ja.md)) and **[AGENTS.md](AGENTS.md)**.
+
 ## License
 
 MIT License. Copyright (c) 2026 Keiichi Hashimoto.

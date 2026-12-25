@@ -172,6 +172,8 @@ pytest tests/
 
 物理過程・数式導出・数値スキームの誤りのご指摘、図版や解説の改善要望、バグ報告、および新機能のご提案を歓迎しております。**[GitHub Issues](https://github.com/k1bb/aoba/issues)** での起票、**[Pull Requests](https://github.com/k1bb/aoba/pulls)** の送信、またはオンライン教科書右上の「📝 改善要望」トレイからの Issue 送信をぜひご活用ください。
 
+設計上の不変条件・GPU 性能および CUDA Graph の留意点・数値精度規約・テストスイート実行手順については **[CONTRIBUTING_ja.md](CONTRIBUTING_ja.md)**（[English](CONTRIBUTING.md)）および **[AGENTS.md](AGENTS.md)** を参照してください。
+
 ## ライセンス
 
 MIT License. Copyright (c) 2026 Keiichi Hashimoto.
