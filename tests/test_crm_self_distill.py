@@ -2090,6 +2090,207 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         assert float((o_fog_gpu["q_c"].cpu() - o_fog["q_c"]).abs().max().item()) < 1.0e-5
 
 
+def test_replay_push_unbiased_stratified_reservoir_and_shuffle() -> None:
+    """Verify shuffle-before-split eliminates OOD tail concentration and reservoir stays 100% stratified."""
+    from aoba.crm_self_distill import GPUReplayBuffer
+
+    torch.manual_seed(21)
+    nz, b, n_base = 8, 33, 28
+    buf = GPUReplayBuffer(capacity=1024, nz=nz, device=torch.device("cpu"))
+    assert buf.ring_cap == 512 and buf.res_cap == 512
+
+    def _make_batch() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        x = torch.zeros((b, buf.d_in))
+        ctx_p = torch.zeros((b, 10, nz))
+        ctx_p[:, 0] = 1.0      # rho
+        ctx_p[:, 1] = 1000.0   # dz
+        ctx_p[:, 2] = 0.9      # exner
+        ctx_p[:, 3] = 290.0    # thm
+        ctx_p[:, 4] = 0.01     # qn_pre
+        ctx_s = torch.zeros((b, 7))
+        tgt_p = torch.zeros((b, 8, nz))
+        tgt_p[:, 0] = 290.0
+        tgt_p[:, 1] = 0.01
+        tgt_s = torch.zeros((b, 3))
+        # Stratified base rows: LWP ~ 50 g/m2 (q_c = 5e-5 * 1000 = 0.05 kg/m2)
+        tgt_p[:n_base, 3] = 5.0e-6
+        ctx_p[:n_base, 6] = 5.0e-6
+        # Tail OOD rows (last 5 columns): LWP ~ 5000 g/m2
+        tgt_p[n_base:, 3] = 5.0e-4
+        ctx_p[n_base:, 6] = 5.0e-4
+        strat = torch.arange(b) < n_base
+        return x, ctx_p, ctx_s, tgt_p, tgt_s, strat
+
+    # Fill past reservoir capacity so both initial-fill and Vitter steady-state run
+    for _ in range(80):
+        x, cp, cs, tp, ts, st = _make_batch()
+        buf.push(x, cp, cs, tp, ts, strat_mask=st)
+
+    rc = buf.ring_cap
+    res_strat = buf.is_strat[rc : rc + buf.res_size]
+    assert bool(res_strat.all()), "Reservoir admitted non-stratified OOD rows"
+    res_qc_max = float(buf.tgt_p[rc : rc + buf.res_size, 3].max().item())
+    assert res_qc_max < 1.0e-5, f"Reservoir contaminated by OOD tail: max q_c={res_qc_max}"
+
+    # Ring must contain a uniformly shuffled mix (~5/33 = 15% OOD), never 0% or 100%
+    ring_ood_frac = float((~buf.is_strat[: buf.ring_size]).float().mean().item())
+    assert 0.06 < ring_ood_frac < 0.25, f"Ring OOD fraction skewed (not shuffled): {ring_ood_frac:.3f}"
+
+    # state_dict / load_state_dict must preserve is_strat exactly
+    sd = buf.state_dict()
+    buf2 = GPUReplayBuffer(capacity=1024, nz=nz, device=torch.device("cpu"))
+    assert buf2.load_state_dict(sd)
+    assert torch.equal(buf2.is_strat[: buf.ring_size], buf.is_strat[: buf.ring_size])
+    assert torch.equal(buf2.is_strat[rc : rc + buf.res_size], buf.is_strat[rc : rc + buf.res_size])
+
+    # sample(return_strat=True) returns 9-tuple with matching bool strat flags
+    out_s = buf2.sample(64, return_strat=True)
+    assert len(out_s) == 9 and out_s[8].dtype == torch.bool and out_s[8].shape == (64,)
+    assert len(buf2.sample(64)) == 8
+
+
+def test_replay_push_excludes_invalid_and_rolled_back_teachers() -> None:
+    """Verify rolled-back/monster-IWP rows never enter ring or reservoir and online updates stay finite."""
+    from aoba.crm_self_distill import (
+        GPUReplayBuffer,
+        init_crm_self_distill_state,
+        train_student_online,
+    )
+
+    torch.manual_seed(22)
+    nz, b = 8, 32
+    state = init_crm_self_distill_state(
+        n_cells=64, nz=nz, device=torch.device("cpu"), stride=4, warmup_steps=2, dwell_steps=4, replay_size=1024,
+    )
+    x = torch.randn((b, state.net.d_in)) * 0.1
+    ctx_p = torch.zeros((b, 10, nz))
+    ctx_p[:, 0] = 1.0
+    ctx_p[:, 1] = 1000.0
+    ctx_p[:, 2] = torch.linspace(0.95, 0.30, nz).unsqueeze(0)
+    ctx_p[:, 3] = 290.0
+    ctx_p[:, 4] = 0.008
+    ctx_s = torch.zeros((b, 7))
+    ctx_s[:, 0] = 285.0
+    tgt_p = torch.zeros((b, 8, nz))
+    tgt_p[:, 0] = 290.0
+    tgt_p[:, 1] = 0.008
+    tgt_p[:, 4] = 2.0e-6   # clean IWP ~ 16 g/m2
+    tgt_s = torch.zeros((b, 3))
+    tgt_s[:, 0] = 2.0e-5
+
+    # Corrupt 6 rows: 3 rolled-back (valid_mask=False, post==pre, monster IWP=200,000 g/m2)
+    # and 3 passing valid_mask=True but exceeding catastrophe qi ceiling (>0.10 kg/kg)
+    valid_mask = torch.ones((b,), dtype=torch.bool)
+    valid_mask[2:5] = False
+    ctx_p[2:5, 7, 4] = 0.05
+    tgt_p[2:5, 4, 4] = 0.05
+    tgt_s[2:5, :] = 0.0
+    ctx_p[5:8, 7, 4] = 0.115
+    tgt_p[5:8, 4, 4] = 0.115
+
+    # Warm up replay & run online step
+    for _ in range(10):
+        train_student_online(
+            state, x, ctx_p, ctx_s, tgt_p, tgt_s, 720.0,
+            n_grad_steps=1, batch_size=32, valid_mask=valid_mask,
+        )
+
+    rc = state.replay.ring_cap
+    ring_qi_max = float(state.replay.tgt_p[: state.replay.ring_size, 4].max().item())
+    res_qi_max = float(state.replay.tgt_p[rc : rc + state.replay.res_size, 4].max().item())
+    assert ring_qi_max < 1.0e-4, f"Invalid/rolled-back qi leaked into ring: {ring_qi_max}"
+    assert res_qi_max < 1.0e-4, f"Invalid/rolled-back qi leaked into res: {res_qi_max}"
+    for p in state.net.parameters():
+        assert torch.isfinite(p).all()
+
+    # Also verify all-invalid batch leaves replay buffer completely intact (zero-sync fallback)
+    buf = GPUReplayBuffer(capacity=1024, nz=nz, device=torch.device("cpu"))
+    buf.push(x, ctx_p, ctx_s, tgt_p, tgt_s, valid_mask=valid_mask)
+    snap_ring = buf.tgt_p[: buf.ring_size].clone()
+    buf.push(x, ctx_p, ctx_s, tgt_p, tgt_s, valid_mask=torch.zeros((b,), dtype=torch.bool))
+    assert torch.equal(buf.tgt_p[: snap_ring.shape[0]], snap_ring)
+    assert float(buf.tgt_p[: buf.ring_size, 4].max().item()) < 1.0e-4
+
+
+def test_distill_loss_strat_mask_unbiased_global_mean() -> None:
+    """Verify strat_mask restricts global-mean penalties to stratified rows while keeping OOD pointwise grads."""
+    from aoba.crm_self_distill import _compute_distill_loss
+
+    torch.manual_seed(23)
+    nz, b = 6, 8
+    ex = torch.linspace(0.95, 0.40, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dm = torch.full((nz, b), 1000.0)
+    thm_t = torch.full((nz, b), 290.0)
+    qn_t = torch.full((nz, b), 0.008)
+    qp_t = torch.zeros((nz, b))
+    qc_t = torch.full((nz, b), 1.0e-5)
+    qi_t = torch.full((nz, b), 5.0e-6)
+    u_t = torch.zeros((nz, b))
+    v_t = torch.zeros((nz, b))
+    fcld_t = torch.full((nz, b), 0.3)
+    tgt_p = torch.stack([thm_t, qn_t, qp_t, qc_t, qi_t, u_t, v_t, fcld_t], dim=0).permute(2, 0, 1).contiguous()
+    tgt_s = torch.zeros((b, 3))
+    tgt_s[:, 0] = 1.0e-5
+    # Make rows 6, 7 extreme OOD outliers
+    tgt_p[6:, 3] = 5.0e-3
+    tgt_s[6:, 0] = 5.0e-3
+    strat = torch.tensor([True] * 6 + [False] * 2)
+
+    # Prediction matches stratified rows EXACTLY, differs only on OOD rows
+    qc_p = torch.cat([qc_t, qc_t], dim=1).clone().detach().requires_grad_(True)
+    pred_both = {
+        "theta_m": torch.cat([thm_t, thm_t], dim=1),
+        "q_n": torch.cat([qn_t, qn_t], dim=1),
+        "q_p": torch.cat([qp_t, qp_t], dim=1),
+        "q_v": torch.cat([qn_t - qc_t - qi_t, qn_t - qc_t - qi_t], dim=1),
+        "q_c": qc_p,
+        "q_i": torch.cat([qi_t, qi_t], dim=1),
+        "u": torch.cat([u_t, u_t], dim=1),
+        "v": torch.cat([v_t, v_t], dim=1),
+        "f_cld": torch.cat([fcld_t, fcld_t], dim=1),
+        "precip_rain": torch.cat([tgt_s[:, 0], tgt_s[:, 0]], dim=0),
+        "precip_snow": torch.zeros((2 * b,)),
+        "f_prec": torch.zeros((2 * b,)),
+    }
+    loss_m, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, 720.0, dm=dm, pred_both=pred_both, strat_mask=strat,
+    )
+    loss_m.backward()
+    assert qc_p.grad is not None
+    # Stratified rows have zero mean bias and zero pointwise error -> zero gradient on stratified qc
+    assert float(qc_p.grad[:, :6].abs().max().item()) == 0.0, (
+        f"OOD mean-bias leaked gradient into stratified rows: {float(qc_p.grad[:, :6].abs().max().item())}"
+    )
+    # OOD rows still receive non-zero pointwise MSE gradients for active learning
+    assert float(qc_p.grad[:, 6:8].abs().max().item()) > 0.0
+    assert float(qc_p.grad[:, 8:14].abs().max().item()) == 0.0
+    assert float(qc_p.grad[:, 14:16].abs().max().item()) > 0.0
+
+
+def test_rad_replay_push_shuffles_ring_res_split() -> None:
+    """Verify GPURadReplayBuffer.push shuffles before splitting ring and reservoir."""
+    from aoba.crm_self_distill import GPURadReplayBuffer
+
+    torch.manual_seed(24)
+    nz, b = 8, 33
+    buf = GPURadReplayBuffer(capacity=1024, nz=nz, device=torch.device("cpu"))
+    x = torch.zeros((b, buf.d_in))
+    cp = torch.ones((b, nz))
+    cs = torch.zeros((b, 8))
+    tgt_qr = torch.zeros((b, nz))
+    tgt_s = torch.zeros((b, 7))
+    # Tag tail 5 columns with OLR = 999.0 vs base OLR = 240.0
+    tgt_s[:28, 5] = 240.0
+    tgt_s[28:, 5] = 999.0
+    for _ in range(40):
+        buf.push(x, cp, cs, tgt_qr, tgt_s)
+    rc = buf.ring_cap
+    ring_tail_frac = float((buf.tgt_s[: buf.ring_size, 5] > 500.0).float().mean().item())
+    res_tail_frac = float((buf.tgt_s[rc : rc + buf.res_size, 5] > 500.0).float().mean().item())
+    assert 0.06 < ring_tail_frac < 0.25, f"Rad ring tail fraction skewed: {ring_tail_frac:.3f}"
+    assert 0.06 < res_tail_frac < 0.25, f"Rad res tail fraction skewed: {res_tail_frac:.3f}"
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

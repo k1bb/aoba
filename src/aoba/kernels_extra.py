@@ -13349,9 +13349,9 @@ kernel void crm_pool_check_finite_kz_tg(
         if (isnan(rv) || isinf(rv) || !(rv > 1.0e-7f && rv < 100.0f)
             || isnan(tv) || isinf(tv) || !(tv > 50.0f && tv < 1.0e5f)
             || isnan(qnv) || isinf(qnv) || !(qnv >= -1.0e-4f && qnv < 0.95f)
-            || isnan(qpv) || isinf(qpv) || !(qpv >= -1.0e-4f && qpv < 0.95f)
-            || isnan(qcv) || isinf(qcv) || !(qcv >= -1.0e-4f && qcv < 0.95f)
-            || isnan(qiv) || isinf(qiv) || !(qiv >= -1.0e-4f && qiv < 0.95f)
+            || isnan(qpv) || isinf(qpv) || !(qpv >= -1.0e-4f && qpv < 0.10f)
+            || isnan(qcv) || isinf(qcv) || !(qcv >= -1.0e-4f && qcv < 0.10f)
+            || isnan(qiv) || isinf(qiv) || !(qiv >= -1.0e-4f && qiv < 0.10f)
             || isnan(uv) || isinf(uv) || !(fabs(uv) < 500.0f)
             || isnan(vv) || isinf(vv) || !(fabs(vv) < 500.0f)
             || isnan(wv) || isinf(wv) || !(fabs(wv) < 150.0f)) {
@@ -16005,13 +16005,19 @@ def run_crm_pool_sanitize_post_metal(
         _nt = getattr(sub_crm, _na, None)
         if isinstance(_nt, torch.Tensor):
             _cap_n = 1.0e10 if _na == "n_c" else 1.0e9
+            if _na == "n_c":
+                _n_fb = torch.clamp(qc_fb.unsqueeze(-1).unsqueeze(-1) / 4.2e-12, 0.0, _cap_n)
+            elif _na == "n_i":
+                _n_fb = torch.clamp(qi_fb.unsqueeze(-1).unsqueeze(-1) / 1.6e-10, 0.0, _cap_n)
+            else:
+                _n_fb = torch.zeros_like(_nt)
             setattr(
                 sub_crm,
                 _na,
                 torch.where(
                     ok_4d,
                     torch.clamp(torch.nan_to_num(_nt, nan=0.0, posinf=_cap_n, neginf=0.0), 0.0, _cap_n),
-                    torch.zeros_like(_nt),
+                    _n_fb,
                 ),
             )
     if return_ok:

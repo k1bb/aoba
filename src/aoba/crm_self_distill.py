@@ -1574,6 +1574,56 @@ def _resize_spatial_for_buffer(t: torch.Tensor, ny_b: int, nx_b: int, *, is_prob
     return out
 
 
+@torch.no_grad()
+def _compute_replay_valid_col(
+    x: torch.Tensor,          # [B, d_in]
+    ctx_p: torch.Tensor,      # [B, 10, nz]
+    ctx_s: torch.Tensor,      # [B, 7]
+    tgt_p: torch.Tensor,      # [B, 8, nz]
+    tgt_s: torch.Tensor,      # [B, 3]
+    valid_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Zero-sync physical validity, rollback, and column water-budget guard for replay ingestion."""
+    valid_col = (
+        torch.isfinite(x).all(dim=1)
+        & torch.isfinite(ctx_p).all(dim=(1, 2))
+        & torch.isfinite(ctx_s).all(dim=1)
+        & torch.isfinite(tgt_p).all(dim=(1, 2))
+        & torch.isfinite(tgt_s).all(dim=1)
+        & (tgt_p[:, 1].amin(dim=1) >= -1.0e-4)
+        & (tgt_p[:, 1].amax(dim=1) < 0.95)
+        & (tgt_p[:, 2].amin(dim=1) >= -1.0e-4)
+        & (tgt_p[:, 2].amax(dim=1) < 0.10)
+        & ((tgt_s[:, 0] + tgt_s[:, 1]) >= 0.0)
+        & ((tgt_s[:, 0] + tgt_s[:, 1]) < 0.95)
+    )
+    if int(tgt_p.shape[1]) >= 5:
+        valid_col = (
+            valid_col
+            & (tgt_p[:, 3].amin(dim=1) >= -1.0e-4)
+            & (tgt_p[:, 3].amax(dim=1) < 0.10)
+            & (tgt_p[:, 4].amin(dim=1) >= -1.0e-4)
+            & (tgt_p[:, 4].amax(dim=1) < 0.10)
+        )
+    if int(ctx_p.shape[1]) >= 8:
+        valid_col = (
+            valid_col
+            & (ctx_p[:, 6].amax(dim=1) < 0.10)
+            & (ctx_p[:, 7].amax(dim=1) < 0.10)
+        )
+    if int(ctx_p.shape[1]) >= 6 and int(tgt_p.shape[1]) >= 3:
+        dm_c = torch.clamp(ctx_p[:, 0] * ctx_p[:, 1], min=0.0)
+        has_dm = dm_c.sum(dim=1) > 1.0
+        w_pre = (dm_c * (torch.clamp(ctx_p[:, 4], min=0.0) + torch.clamp(ctx_p[:, 5], min=0.0))).sum(dim=1)
+        w_post = (dm_c * (torch.clamp(tgt_p[:, 1], min=0.0) + torch.clamp(tgt_p[:, 2], min=0.0))).sum(dim=1)
+        # Conservation-scaled catastrophe filter independent of climate moisture regime.
+        w_tol = torch.clamp(0.5 * w_pre, min=5.0)
+        valid_col = valid_col & ((~has_dm) | ((w_post - w_pre).abs() < w_tol))
+    if valid_mask is not None:
+        valid_col = valid_col & valid_mask.to(device=x.device, dtype=torch.bool).reshape(-1)
+    return valid_col
+
+
 class GPUReplayBuffer:
     """Zero-CPU-sync GPU ring + reservoir replay buffer preventing seasonal forgetting."""
 
@@ -1614,6 +1664,8 @@ class GPUReplayBuffer:
         self.tgt_p = torch.zeros((self.capacity, 8, self.nz), device=device, dtype=torch.float32)
         # Teacher scalar targets: [precip_rain, precip_snow, f_prec_tgt] -> 3 scalars
         self.tgt_s = torch.zeros((self.capacity, 3), device=device, dtype=torch.float32)
+        # Spatially stratified flag (True for unbiased base-cohort columns, False for OOD active-learning outliers)
+        self.is_strat = torch.ones((self.capacity,), device=device, dtype=torch.bool)
         # Optional 2D/3D spatial maps for SubgridSpatialHead (~16 MB for 65536 x 4 x 4)
         if self.has_spatial:
             self.sub_maps = torch.zeros(
@@ -1660,6 +1712,8 @@ class GPUReplayBuffer:
             "tgt_p_res": self.tgt_p[rc : rc + r1].detach().cpu(),
             "tgt_s_ring": self.tgt_s[:r0].detach().cpu(),
             "tgt_s_res": self.tgt_s[rc : rc + r1].detach().cpu(),
+            "is_strat_ring": self.is_strat[:r0].detach().cpu(),
+            "is_strat_res": self.is_strat[rc : rc + r1].detach().cpu(),
         }
         if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
             out["sub_maps_ring"] = self.sub_maps[:r0].detach().cpu()
@@ -1692,6 +1746,10 @@ class GPUReplayBuffer:
             self.ctx_s[:r0].copy_(sd["ctx_s_ring"][:r0].to(device=self.device, dtype=self.ctx_s.dtype))
             self.tgt_p[:r0].copy_(sd["tgt_p_ring"][:r0].to(device=self.device, dtype=self.tgt_p.dtype))
             self.tgt_s[:r0].copy_(sd["tgt_s_ring"][:r0].to(device=self.device, dtype=self.tgt_s.dtype))
+            if "is_strat_ring" in sd:
+                self.is_strat[:r0].copy_(sd["is_strat_ring"][:r0].to(device=self.device, dtype=torch.bool))
+            else:
+                self.is_strat[:r0].fill_(True)
             if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
                 self.sub_maps[:r0].copy_(sd["sub_maps_ring"][:r0].to(device=self.device, dtype=self.sub_maps.dtype))
                 self.tgt_maps[:r0].copy_(sd["tgt_maps_ring"][:r0].to(device=self.device, dtype=self.tgt_maps.dtype))
@@ -1702,6 +1760,10 @@ class GPUReplayBuffer:
             self.ctx_s[rc : rc + r1].copy_(sd["ctx_s_res"][:r1].to(device=self.device, dtype=self.ctx_s.dtype))
             self.tgt_p[rc : rc + r1].copy_(sd["tgt_p_res"][:r1].to(device=self.device, dtype=self.tgt_p.dtype))
             self.tgt_s[rc : rc + r1].copy_(sd["tgt_s_res"][:r1].to(device=self.device, dtype=self.tgt_s.dtype))
+            if "is_strat_res" in sd:
+                self.is_strat[rc : rc + r1].copy_(sd["is_strat_res"][:r1].to(device=self.device, dtype=torch.bool))
+            else:
+                self.is_strat[rc : rc + r1].fill_(True)
             if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
                 self.sub_maps[rc : rc + r1].copy_(sd["sub_maps_res"][:r1].to(device=self.device, dtype=self.sub_maps.dtype))
                 self.tgt_maps[rc : rc + r1].copy_(sd["tgt_maps_res"][:r1].to(device=self.device, dtype=self.tgt_maps.dtype))
@@ -1725,92 +1787,114 @@ class GPUReplayBuffer:
         sub_maps: torch.Tensor | None = None,     # [B, 6, ny, nx]
         tgt_maps: torch.Tensor | None = None,     # [B, 2, ny, nx]
         tgt_has_map: torch.Tensor | None = None,  # [B, 2]
+        valid_mask: torch.Tensor | None = None,   # [B] bool mask excluding rolled-back/corrupted teachers
+        strat_mask: torch.Tensor | None = None,   # [B] bool mask (True=spatially stratified, False=OOD outlier)
     ) -> None:
         b = int(x.shape[0])
         if b == 0:
             return
-        # Zero-sync physical validity & column water-budget filter guarding replay against CFL outliers
-        valid_col = (
-            torch.isfinite(x).all(dim=1)
-            & torch.isfinite(ctx_p).all(dim=(1, 2))
-            & torch.isfinite(ctx_s).all(dim=1)
-            & torch.isfinite(tgt_p).all(dim=(1, 2))
-            & torch.isfinite(tgt_s).all(dim=1)
-            & (tgt_p[:, 1].amin(dim=1) >= -1.0e-4)
-            & (tgt_p[:, 1].amax(dim=1) < 0.95)
-            & (tgt_p[:, 2].amin(dim=1) >= -1.0e-4)
-            & (tgt_p[:, 2].amax(dim=1) < 0.95)
-            & ((tgt_s[:, 0] + tgt_s[:, 1]) >= 0.0)
-            & ((tgt_s[:, 0] + tgt_s[:, 1]) < 0.95)
+        # Zero-sync physical validity, rollback, & column water-budget filter guarding replay against outliers
+        valid_col = _compute_replay_valid_col(x, ctx_p, ctx_s, tgt_p, tgt_s, valid_mask=valid_mask)
+        is_strat_b = (
+            strat_mask.to(device=x.device, dtype=torch.bool).reshape(-1)
+            if strat_mask is not None
+            else torch.ones((b,), device=x.device, dtype=torch.bool)
         )
-        if int(ctx_p.shape[1]) >= 6 and int(tgt_p.shape[1]) >= 3:
-            dm_c = torch.clamp(ctx_p[:, 0] * ctx_p[:, 1], min=0.0)
-            has_dm = dm_c.sum(dim=1) > 1.0
-            w_pre = (dm_c * (torch.clamp(ctx_p[:, 4], min=0.0) + torch.clamp(ctx_p[:, 5], min=0.0))).sum(dim=1)
-            w_post = (dm_c * (torch.clamp(tgt_p[:, 1], min=0.0) + torch.clamp(tgt_p[:, 2], min=0.0))).sum(dim=1)
-            # Conservation-scaled catastrophe filter independent of climate moisture regime.
-            w_tol = torch.clamp(0.5 * w_pre, min=5.0)
-            valid_col = valid_col & ((~has_dm) | ((w_post - w_pre).abs() < w_tol))
-        has_any = valid_col.any()
-        good_i = torch.argmax(valid_col.to(torch.int32)).unsqueeze(0)
-        x = torch.where(valid_col.unsqueeze(1), x, x.index_select(0, good_i))
-        ctx_p = torch.where(valid_col.view(-1, 1, 1), ctx_p, ctx_p.index_select(0, good_i))
-        ctx_s = torch.where(valid_col.unsqueeze(1), ctx_s, ctx_s.index_select(0, good_i))
-        tgt_p = torch.where(valid_col.view(-1, 1, 1), tgt_p, tgt_p.index_select(0, good_i))
-        tgt_s = torch.where(valid_col.unsqueeze(1), tgt_s, tgt_s.index_select(0, good_i))
+        # Uniform random shuffle BEFORE splitting ring vs reservoir so OOD active-learning columns
+        # placed at the tail of teacher_idx never concentrate in the long-horizon reservoir.
+        perm = torch.randperm(b, device=x.device)
+        x = x.index_select(0, perm)
+        ctx_p = ctx_p.index_select(0, perm)
+        ctx_s = ctx_s.index_select(0, perm)
+        tgt_p = tgt_p.index_select(0, perm)
+        tgt_s = tgt_s.index_select(0, perm)
+        valid_col = valid_col.index_select(0, perm)
+        is_strat_b = is_strat_b.index_select(0, perm)
         if sub_maps is not None:
-            sub_maps = torch.where(valid_col.view(-1, 1, 1, 1), sub_maps, sub_maps.index_select(0, good_i))
+            sub_maps = sub_maps.index_select(0, perm)
         if tgt_maps is not None:
-            tgt_maps = torch.where(valid_col.view(-1, 1, 1, 1), tgt_maps, tgt_maps.index_select(0, good_i))
+            tgt_maps = tgt_maps.index_select(0, perm)
         if tgt_has_map is not None:
-            tgt_has_map = torch.where(valid_col.unsqueeze(1), tgt_has_map, tgt_has_map.index_select(0, good_i))
+            tgt_has_map = tgt_has_map.index_select(0, perm)
+
         # Resolution-invariant steady-state replay horizon: once the ring is warmed up (>= 4096),
         # cap single-step push to 128 randomly subsampled teacher columns so Glevel-5/6 (160-640
         # teachers/step) retain a multi-day recency ring (~4+ days across 8+ cohort rotations)
         # instead of overwriting the ring every ~20 hours.
         if b > 128 and self.ring_size >= 4096:
-            sub_stride = _pick_coprime_stride(b)
-            sub_off = int(self.total_seen % b)
-            sub_idx = _replay_stride_indices(sub_off, sub_stride, 128, b, x.device)
-            x = x[sub_idx]
-            ctx_p = ctx_p[sub_idx]
-            ctx_s = ctx_s[sub_idx]
-            tgt_p = tgt_p[sub_idx]
-            tgt_s = tgt_s[sub_idx]
+            x = x[:128]
+            ctx_p = ctx_p[:128]
+            ctx_s = ctx_s[:128]
+            tgt_p = tgt_p[:128]
+            tgt_s = tgt_s[:128]
+            valid_col = valid_col[:128]
+            is_strat_b = is_strat_b[:128]
             if sub_maps is not None:
-                sub_maps = sub_maps[sub_idx]
+                sub_maps = sub_maps[:128]
             if tgt_maps is not None:
-                tgt_maps = tgt_maps[sub_idx]
+                tgt_maps = tgt_maps[:128]
             if tgt_has_map is not None:
-                tgt_has_map = tgt_has_map[sub_idx]
+                tgt_has_map = tgt_has_map[:128]
             b = 128
         if b > self.ring_cap:
-            perm = torch.randperm(b, device=self.device)[: self.ring_cap]
-            x, ctx_p, ctx_s, tgt_p, tgt_s = x[perm], ctx_p[perm], ctx_s[perm], tgt_p[perm], tgt_s[perm]
+            x = x[: self.ring_cap]
+            ctx_p = ctx_p[: self.ring_cap]
+            ctx_s = ctx_s[: self.ring_cap]
+            tgt_p = tgt_p[: self.ring_cap]
+            tgt_s = tgt_s[: self.ring_cap]
+            valid_col = valid_col[: self.ring_cap]
+            is_strat_b = is_strat_b[: self.ring_cap]
             if sub_maps is not None:
-                sub_maps = sub_maps[perm]
+                sub_maps = sub_maps[: self.ring_cap]
             if tgt_maps is not None:
-                tgt_maps = tgt_maps[perm]
+                tgt_maps = tgt_maps[: self.ring_cap]
             if tgt_has_map is not None:
-                tgt_has_map = tgt_has_map[perm]
+                tgt_has_map = tgt_has_map[: self.ring_cap]
             b = int(x.shape[0])
 
+        has_any = valid_col.any()
+        good_i = torch.argmax(valid_col.to(torch.int32)).unsqueeze(0)
+        res_ok = valid_col & is_strat_b
+        has_res_ok = res_ok.any()
+        good_res_i = torch.argmax(res_ok.to(torch.int32)).unsqueeze(0)
+        fill_fb_i = torch.where(has_res_ok, good_res_i, good_i)
+
+        x_ring_src = torch.where(valid_col.unsqueeze(1), x, x.index_select(0, good_i))
+        ctx_p_ring_src = torch.where(valid_col.view(-1, 1, 1), ctx_p, ctx_p.index_select(0, good_i))
+        ctx_s_ring_src = torch.where(valid_col.unsqueeze(1), ctx_s, ctx_s.index_select(0, good_i))
+        tgt_p_ring_src = torch.where(valid_col.view(-1, 1, 1), tgt_p, tgt_p.index_select(0, good_i))
+        tgt_s_ring_src = torch.where(valid_col.unsqueeze(1), tgt_s, tgt_s.index_select(0, good_i))
+        is_strat_ring_src = torch.where(valid_col, is_strat_b, is_strat_b.index_select(0, good_i))
+        if sub_maps is not None:
+            sm_ring_src = torch.where(valid_col.view(-1, 1, 1, 1), sub_maps, sub_maps.index_select(0, good_i))
+        else:
+            sm_ring_src = None
+        if tgt_maps is not None:
+            tm_ring_src = torch.where(valid_col.view(-1, 1, 1, 1), tgt_maps, tgt_maps.index_select(0, good_i))
+        else:
+            tm_ring_src = None
+        if tgt_has_map is not None:
+            hm_ring_src = torch.where(valid_col.unsqueeze(1), tgt_has_map, tgt_has_map.index_select(0, good_i))
+        else:
+            hm_ring_src = None
+
         # Clamp float16 features safely away from FP16 overflow (max 65504)
-        x_f16 = torch.clamp(x, -100.0, 100.0).to(torch.float16)
+        x_f16 = torch.clamp(x_ring_src, -100.0, 100.0).to(torch.float16)
         use_sp = (
             self.has_spatial
             and self.sub_maps is not None
             and self.tgt_maps is not None
             and self.tgt_has_map is not None
-            and sub_maps is not None
-            and tgt_maps is not None
-            and tgt_has_map is not None
+            and sm_ring_src is not None
+            and tm_ring_src is not None
+            and hm_ring_src is not None
         )
         if use_sp:
+            assert sm_ring_src is not None and tm_ring_src is not None and hm_ring_src is not None
             sm_f16 = torch.clamp(
-                _resize_spatial_for_buffer(sub_maps, self.ny_b, self.nx_b, is_prob=False), -10.0, 10.0
+                _resize_spatial_for_buffer(sm_ring_src, self.ny_b, self.nx_b, is_prob=False), -10.0, 10.0
             ).to(torch.float16)
-            tm_res = _resize_spatial_for_buffer(tgt_maps, self.ny_b, self.nx_b, is_prob=True)
+            tm_res = _resize_spatial_for_buffer(tm_ring_src, self.ny_b, self.nx_b, is_prob=True)
             tm_res = torch.cat([
                 torch.clamp(tm_res[:, :2], 0.0, 1.0),
                 torch.clamp(tm_res[:, 2:], -15.0, 15.0),
@@ -1824,43 +1908,70 @@ class GPUReplayBuffer:
         rem_chunk = n_ring - first_chunk
         w1 = w0 + first_chunk
         self.x[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(x_f16[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.x[w0:w1]))
-        self.ctx_p[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(ctx_p[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_p[w0:w1]))
-        self.ctx_s[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(ctx_s[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_s[w0:w1]))
-        self.tgt_p[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_p[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[w0:w1]))
-        self.tgt_s[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_s[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[w0:w1]))
+        self.ctx_p[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(ctx_p_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_p[w0:w1]))
+        self.ctx_s[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(ctx_s_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_s[w0:w1]))
+        self.tgt_p[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_p_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[w0:w1]))
+        self.tgt_s[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_s_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[w0:w1]))
+        self.is_strat[w0:w1].copy_(torch.where(has_any, is_strat_ring_src[:first_chunk], self.is_strat[w0:w1]))
         if use_sp:
+            assert hm_ring_src is not None
             self.sub_maps[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(sm_f16[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.sub_maps[w0:w1]))
             self.tgt_maps[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tm_f16[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_maps[w0:w1]))
-            self.tgt_has_map[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_has_map[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_has_map[w0:w1]))
+            self.tgt_has_map[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(hm_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_has_map[w0:w1]))
         if rem_chunk > 0:
             self.x[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(x_f16[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.x[0:rem_chunk]))
-            self.ctx_p[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(ctx_p[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_p[0:rem_chunk]))
-            self.ctx_s[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(ctx_s[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_s[0:rem_chunk]))
-            self.tgt_p[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_p[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[0:rem_chunk]))
-            self.tgt_s[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_s[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[0:rem_chunk]))
+            self.ctx_p[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(ctx_p_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_p[0:rem_chunk]))
+            self.ctx_s[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(ctx_s_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_s[0:rem_chunk]))
+            self.tgt_p[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_p_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[0:rem_chunk]))
+            self.tgt_s[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_s_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[0:rem_chunk]))
+            self.is_strat[0:rem_chunk].copy_(torch.where(has_any, is_strat_ring_src[first_chunk:n_ring], self.is_strat[0:rem_chunk]))
             if use_sp:
+                assert hm_ring_src is not None
                 self.sub_maps[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(sm_f16[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.sub_maps[0:rem_chunk]))
                 self.tgt_maps[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tm_f16[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_maps[0:rem_chunk]))
-                self.tgt_has_map[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_has_map[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_has_map[0:rem_chunk]))
+                self.tgt_has_map[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(hm_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_has_map[0:rem_chunk]))
         self.write_ptr = (w0 + n_ring) % self.ring_cap
         self.ring_size = min(self.ring_cap, self.ring_size + n_ring)
 
         # 2. Insert 25% into long-horizon uniform reservoir [ring_cap, capacity)
+        #    Strictly admit valid, spatially stratified columns so the long-term memory remains unbiased.
         n_res = min(b - n_ring, self.res_cap)
         if n_res > 0 and self.res_cap > 0:
             if self.res_size < self.res_cap:
                 take = min(n_res, self.res_cap - self.res_size)
+                sl_r = slice(n_ring, n_ring + take)
+                rok_s = res_ok[sl_r]
+                x_res_f16 = torch.clamp(torch.where(rok_s.unsqueeze(1), x[sl_r], x.index_select(0, fill_fb_i)), -100.0, 100.0).to(torch.float16)
+                cp_res_src = torch.where(rok_s.view(-1, 1, 1), ctx_p[sl_r], ctx_p.index_select(0, fill_fb_i))
+                cs_res_src = torch.where(rok_s.unsqueeze(1), ctx_s[sl_r], ctx_s.index_select(0, fill_fb_i))
+                tp_res_src = torch.where(rok_s.view(-1, 1, 1), tgt_p[sl_r], tgt_p.index_select(0, fill_fb_i))
+                ts_res_src = torch.where(rok_s.unsqueeze(1), tgt_s[sl_r], tgt_s.index_select(0, fill_fb_i))
+                st_res_src = torch.where(rok_s, is_strat_b[sl_r], is_strat_b.index_select(0, fill_fb_i))
                 r0 = self.ring_cap + self.res_size
                 r1 = r0 + take
-                self.x[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(x_f16[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.x[r0:r1]))
-                self.ctx_p[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(ctx_p[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_p[r0:r1]))
-                self.ctx_s[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(ctx_s[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.ctx_s[r0:r1]))
-                self.tgt_p[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tgt_p[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[r0:r1]))
-                self.tgt_s[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tgt_s[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[r0:r1]))
+                self.x[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(x_res_f16, nan=0.0, posinf=0.0, neginf=0.0), self.x[r0:r1]))
+                self.ctx_p[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(cp_res_src, nan=0.0, posinf=0.0, neginf=0.0), self.ctx_p[r0:r1]))
+                self.ctx_s[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(cs_res_src, nan=0.0, posinf=0.0, neginf=0.0), self.ctx_s[r0:r1]))
+                self.tgt_p[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tp_res_src, nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[r0:r1]))
+                self.tgt_s[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(ts_res_src, nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[r0:r1]))
+                self.is_strat[r0:r1].copy_(torch.where(has_any, st_res_src, self.is_strat[r0:r1]))
                 if use_sp:
-                    self.sub_maps[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(sm_f16[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.sub_maps[r0:r1]))
-                    self.tgt_maps[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tm_f16[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_maps[r0:r1]))
-                    self.tgt_has_map[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tgt_has_map[n_ring : n_ring + take], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_has_map[r0:r1]))
+                    assert sub_maps is not None and tgt_maps is not None and tgt_has_map is not None
+                    sm_r_raw = torch.where(rok_s.view(-1, 1, 1, 1), sub_maps[sl_r], sub_maps.index_select(0, fill_fb_i))
+                    tm_r_raw = torch.where(rok_s.view(-1, 1, 1, 1), tgt_maps[sl_r], tgt_maps.index_select(0, fill_fb_i))
+                    hm_r_raw = torch.where(rok_s.unsqueeze(1), tgt_has_map[sl_r], tgt_has_map.index_select(0, fill_fb_i))
+                    sm_r_f16 = torch.clamp(
+                        _resize_spatial_for_buffer(sm_r_raw, self.ny_b, self.nx_b, is_prob=False), -10.0, 10.0
+                    ).to(torch.float16)
+                    tm_r_res = _resize_spatial_for_buffer(tm_r_raw, self.ny_b, self.nx_b, is_prob=True)
+                    tm_r_res = torch.cat([
+                        torch.clamp(tm_r_res[:, :2], 0.0, 1.0),
+                        torch.clamp(tm_r_res[:, 2:], -15.0, 15.0),
+                    ], dim=1) if int(tm_r_res.shape[1]) > 2 else torch.clamp(tm_r_res, 0.0, 1.0)
+                    tm_r_f16 = tm_r_res.to(torch.float16)
+                    self.sub_maps[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(sm_r_f16, nan=0.0, posinf=0.0, neginf=0.0), self.sub_maps[r0:r1]))
+                    self.tgt_maps[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tm_r_f16, nan=0.0, posinf=0.0, neginf=0.0), self.tgt_maps[r0:r1]))
+                    self.tgt_has_map[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(hm_r_raw, nan=0.0, posinf=0.0, neginf=0.0), self.tgt_has_map[r0:r1]))
                 self.res_size += take
             else:
                 # Duplicate-free coprime modulo sweep + exact Vitter acceptance on res_seen (0.02 rolling floor)
@@ -1869,26 +1980,25 @@ class GPUReplayBuffer:
                 )
                 self.res_ptr = (self.res_ptr + n_res * self.res_stride) % self.res_cap
                 p_acc = max(min(1.0, float(self.res_cap) / float(max(self.res_seen + n_res, 1))), 0.02)
-                accept = (torch.rand((n_res,), device=self.device) < p_acc) & has_any
+                accept = (torch.rand((n_res,), device=self.device) < p_acc) & res_ok[n_ring : n_ring + n_res]
                 _reservoir_blend(self.x, idx_r, x_f16[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.ctx_p, idx_r, ctx_p[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.ctx_s, idx_r, ctx_s[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.tgt_p, idx_r, tgt_p[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.tgt_s, idx_r, tgt_s[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.ctx_p, idx_r, ctx_p_ring_src[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.ctx_s, idx_r, ctx_s_ring_src[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.tgt_p, idx_r, tgt_p_ring_src[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.tgt_s, idx_r, tgt_s_ring_src[n_ring : n_ring + n_res], accept)
+                self.is_strat[idx_r] = torch.where(accept, torch.ones_like(accept), self.is_strat[idx_r])
                 if use_sp:
+                    assert hm_ring_src is not None
                     _reservoir_blend(self.sub_maps, idx_r, sm_f16[n_ring : n_ring + n_res], accept)
                     _reservoir_blend(self.tgt_maps, idx_r, tm_f16[n_ring : n_ring + n_res], accept)
-                    _reservoir_blend(self.tgt_has_map, idx_r, tgt_has_map[n_ring : n_ring + n_res], accept)
+                    _reservoir_blend(self.tgt_has_map, idx_r, hm_ring_src[n_ring : n_ring + n_res], accept)
             self.res_seen += n_res
 
         self.total_seen += b
 
     def sample(
-        self, batch_size: int
-    ) -> tuple[
-        torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-        torch.Tensor | None, torch.Tensor | None, torch.Tensor | None,
-    ]:
+        self, batch_size: int, *, return_strat: bool = False
+    ) -> tuple[Any, ...]:
         # Always sample exact `batch_size` (with replacement when buffer is still filling)
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
         n = max(int(batch_size), 1)
@@ -1905,7 +2015,7 @@ class GPUReplayBuffer:
         sm = self.sub_maps.index_select(0, idx).to(torch.float32) if self.sub_maps is not None else None
         tm = self.tgt_maps.index_select(0, idx).to(torch.float32) if self.tgt_maps is not None else None
         hm = self.tgt_has_map.index_select(0, idx) if self.tgt_has_map is not None else None
-        return (
+        out = (
             self.x.index_select(0, idx).to(torch.float32),
             self.ctx_p.index_select(0, idx),
             self.ctx_s.index_select(0, idx),
@@ -1915,6 +2025,9 @@ class GPUReplayBuffer:
             tm,
             hm,
         )
+        if return_strat:
+            return (*out, self.is_strat.index_select(0, idx))
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -2419,6 +2532,7 @@ def _compute_distill_loss(
     qsat_in: torch.Tensor | None = None,   # [nz, B] saturation q_sat [kg kg^-1] for RH-normalized upper-trop loss
     pred_both: dict[str, torch.Tensor] | None = None,
     k_top_crm: int | None = None,
+    strat_mask: torch.Tensor | None = None,  # [B] bool/float unbiased spatially stratified mask
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Strictly proper MSE conditional-mean loss across both epistemic heads (no log1p/Huber Jensen bias)."""
     if pred_both is None:
@@ -2508,20 +2622,35 @@ def _compute_distill_loss(
     p_tot_t_mmd = torch.clamp((tgt_s[:, 0] + tgt_s[:, 1]) * 86400.0, min=0.0)
     p_tot_t2 = torch.cat([p_tot_t_mmd, p_tot_t_mmd], dim=0)
     p_tot_p2 = torch.clamp((pb_loc["precip_rain"] + pb_loc["precip_snow"]) * 86400.0, min=0.0)
-    l_p_mean = ((p_tot_p2 - p_tot_t2).mean() * 0.5).square() * 4.0
+    if strat_mask is not None:
+        w_s = torch.cat([strat_mask, strat_mask], dim=0).to(device=tp.device, dtype=tp.dtype)
+        w_sum = w_s.sum()
+        use_w = w_sum >= 1.0
+        inv_w = 1.0 / torch.clamp(w_sum, min=1.0)
+        def _smean_1d(v: torch.Tensor) -> torch.Tensor:
+            return torch.where(use_w, (v * w_s).sum() * inv_w, v.mean())
+        def _smean_2d(v: torch.Tensor) -> torch.Tensor:
+            return torch.where(use_w, (v * w_s.unsqueeze(0)).sum(dim=1) * inv_w, v.mean(dim=1))
+    else:
+        def _smean_1d(v: torch.Tensor) -> torch.Tensor:
+            return v.mean()
+        def _smean_2d(v: torch.Tensor) -> torch.Tensor:
+            return v.mean(dim=1)
+
+    l_p_mean = (_smean_1d(p_tot_p2 - p_tot_t2) * 0.5).square() * 4.0
     loss = loss + 1.20 * F.mse_loss(p_tot_p2 * 0.1, p_tot_t2 * 0.1) + l_p_mean
 
     f_cld_t2 = torch.cat([tp[7], tp[7]], dim=1)
-    l_t_mean = (t_p2 - t_t2).mean(dim=1).square().mean() * 6.0
-    l_qn_mean = ((qn_p2 - qn_t2) * 1.0e3).mean(dim=1).square().mean() * 6.0
-    l_fcld_mean = ((pb_loc["f_cld"] - f_cld_t2).mean(dim=1) * 5.0).square().mean() * 4.0
+    l_t_mean = _smean_2d(t_p2 - t_t2).square().mean() * 6.0
+    l_qn_mean = (_smean_2d(qn_p2 - qn_t2) * 1.0e3).square().mean() * 6.0
+    l_fcld_mean = (_smean_2d(pb_loc["f_cld"] - f_cld_t2) * 5.0).square().mean() * 4.0
     if nz_loc >= 3:
         b1 = max(nz_loc // 3, 1)
         b2 = max((2 * nz_loc) // 3, b1 + 1)
         l_fcld_band = 2.0 * (
-            ((pb_loc["f_cld"][:b1] - f_cld_t2[:b1]).mean(dim=1) * 5.0).square().mean()
-            + ((pb_loc["f_cld"][b1:b2] - f_cld_t2[b1:b2]).mean(dim=1) * 5.0).square().mean()
-            + ((pb_loc["f_cld"][b2:] - f_cld_t2[b2:]).mean(dim=1) * 5.0).square().mean()
+            (_smean_2d(pb_loc["f_cld"][:b1] - f_cld_t2[:b1]) * 5.0).square().mean()
+            + (_smean_2d(pb_loc["f_cld"][b1:b2] - f_cld_t2[b1:b2]) * 5.0).square().mean()
+            + (_smean_2d(pb_loc["f_cld"][b2:] - f_cld_t2[b2:]) * 5.0).square().mean()
         )
     else:
         l_fcld_band = z_sc
@@ -2540,7 +2669,7 @@ def _compute_distill_loss(
         s_conv2 = torch.clamp((ex2 - 0.50) / 0.14, min=0.0, max=1.0).square()
         rh_err = (qn_p2 - qn_t2) / qsat2
         l_rh = (s_conv2 * rh_err.square()).mean()
-        l_rh_mean = (s_conv2 * rh_err).mean(dim=1).square().mean() * 20.0
+        l_rh_mean = _smean_2d(s_conv2 * rh_err).square().mean() * 20.0
         loss = loss + 6.0 * l_rh + l_rh_mean
 
     if dm_loc is not None:
@@ -2560,21 +2689,21 @@ def _compute_distill_loss(
         )
         l_rwp_lin = (
             F.mse_loss(rwp_lin_p2 / 100.0, rwp_lin_t2 / 100.0)
-            + ((rwp_lin_p2 - rwp_lin_t2).mean() / 50.0).square()
+            + (_smean_1d(rwp_lin_p2 - rwp_lin_t2) / 50.0).square()
         )
-        l_lwp_mean = ((lwp_lin_p2 - lwp_lin_t2).mean() / 25.0).square() * 0.8
-        l_iwp_mean = ((iwp_lin_p2 - iwp_lin_t2).mean() / 20.0).square() * 0.8
+        l_lwp_mean = (_smean_1d(lwp_lin_p2 - lwp_lin_t2) / 25.0).square() * 0.8
+        l_iwp_mean = (_smean_1d(iwp_lin_p2 - iwp_lin_t2) / 20.0).square() * 0.8
         qc_t2_lev = torch.cat([tp[3], tp[3]], dim=1)
         qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
-        l_qc_lev_mean = ((dm2 * (pb_loc["q_c"] - qc_t2_lev)).mean(dim=1) * 1.0e3 / 5.0).square().mean() * 0.2
-        l_qi_lev_mean = ((dm2 * (pb_loc["q_i"] - qi_t2_lev)).mean(dim=1) * 1.0e3 / 2.0).square().mean() * 0.2
+        l_qc_lev_mean = (_smean_2d(dm2 * (pb_loc["q_c"] - qc_t2_lev)) * 1.0e3 / 5.0).square().mean() * 0.2
+        l_qi_lev_mean = (_smean_2d(dm2 * (pb_loc["q_i"] - qi_t2_lev)) * 1.0e3 / 2.0).square().mean() * 0.2
         loss = loss + 0.8 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean
         if t_in_loc is not None:
             t_in2_c = torch.cat([t_in_loc, t_in_loc], dim=1)
             dm_col2 = torch.clamp(dm2.sum(dim=0), min=1.0)
             cdT_t = ((dm2 * (t_t2 - t_in2_c)).sum(dim=0) / dm_col2) * (86400.0 / dt)
             cdT_p = ((dm2 * (t_p2 - t_in2_c)).sum(dim=0) / dm_col2) * (86400.0 / dt)
-            loss = loss + 0.5 * F.mse_loss(cdT_p, cdT_t) + 0.8 * (cdT_p - cdT_t).mean().square()
+            loss = loss + 0.5 * F.mse_loss(cdT_p, cdT_t) + 0.8 * _smean_1d(cdT_p - cdT_t).square()
 
     with torch.no_grad():
         b_loc = int(t_tgt.shape[1])
@@ -2638,11 +2767,23 @@ def train_student_online(
     tgt_has_map_fresh: torch.Tensor | None = None,  # [B_t, 2]
     n_grad_steps: int = 2,
     batch_size: int = 512,
+    valid_mask: torch.Tensor | None = None,
+    strat_mask: torch.Tensor | None = None,
 ) -> None:
     """Push fresh teacher CRM pairs to GPU replay buffer and execute online AdamW updates."""
+    b_fresh = int(x_fresh.shape[0])
+    valid_f = _compute_replay_valid_col(
+        x_fresh, ctx_p_fresh, ctx_s_fresh, tgt_p_fresh, tgt_s_fresh, valid_mask=valid_mask
+    )
+    strat_f = (
+        strat_mask.to(device=x_fresh.device, dtype=torch.bool).reshape(-1)
+        if strat_mask is not None
+        else torch.ones((b_fresh,), device=x_fresh.device, dtype=torch.bool)
+    )
     state.replay.push(
         x_fresh, ctx_p_fresh, ctx_s_fresh, tgt_p_fresh, tgt_s_fresh,
         sub_maps=sub_maps_fresh, tgt_maps=tgt_maps_fresh, tgt_has_map=tgt_has_map_fresh,
+        valid_mask=valid_f, strat_mask=strat_f,
     )
     # On restart resume (`steps_seen >= warmup_steps`), refill the empty GPU replay buffer with
     # globally diverse teacher samples before running AdamW updates on pretrained weights.
@@ -2667,7 +2808,6 @@ def train_student_online(
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     state.net.train()
-    b_fresh = int(x_fresh.shape[0])
     if (
         n_steps == 1
         and state.steps_seen >= max(state.warmup_steps + 120, 120)
@@ -2677,6 +2817,16 @@ def train_student_online(
         batch_size = min(int(batch_size), 256)
     fresh_cap = (batch_size // 2) if (state.steps_seen < state.warmup_steps + 24) else (batch_size // 4)
     half_b = min(fresh_cap, b_fresh)
+    # Zero-sync substitution of rolled-back/invalid fresh rows with a uniformly random valid fresh row
+    has_vf = valid_f.any()
+    f_perm = torch.randperm(b_fresh, device=x_fresh.device)
+    good_f = f_perm[torch.argmax(valid_f[f_perm].to(torch.int32))].unsqueeze(0)
+    x_f_clean = torch.where(valid_f.unsqueeze(1), x_fresh, x_fresh.index_select(0, good_f))
+    cp_f_clean = torch.where(valid_f.view(-1, 1, 1), ctx_p_fresh, ctx_p_fresh.index_select(0, good_f))
+    cs_f_clean = torch.where(valid_f.unsqueeze(1), ctx_s_fresh, ctx_s_fresh.index_select(0, good_f))
+    tp_f_clean = torch.where(valid_f.view(-1, 1, 1), tgt_p_fresh, tgt_p_fresh.index_select(0, good_f))
+    ts_f_clean = torch.where(valid_f.unsqueeze(1), tgt_s_fresh, tgt_s_fresh.index_select(0, good_f))
+    st_f_clean = torch.where(valid_f, strat_f, strat_f.index_select(0, good_f))
     use_sp = (
         state.replay.has_spatial
         and sub_maps_fresh is not None
@@ -2684,16 +2834,21 @@ def train_student_online(
         and tgt_has_map_fresh is not None
     )
     if use_sp:
-        sm_fresh_b = _resize_spatial_for_buffer(sub_maps_fresh, state.replay.ny_b, state.replay.nx_b, is_prob=False)
-        tm_fresh_b = _resize_spatial_for_buffer(tgt_maps_fresh, state.replay.ny_b, state.replay.nx_b, is_prob=True)
+        assert sub_maps_fresh is not None and tgt_maps_fresh is not None and tgt_has_map_fresh is not None
+        sm_f_c = torch.where(valid_f.view(-1, 1, 1, 1), sub_maps_fresh, sub_maps_fresh.index_select(0, good_f))
+        tm_f_c = torch.where(valid_f.view(-1, 1, 1, 1), tgt_maps_fresh, tgt_maps_fresh.index_select(0, good_f))
+        hm_f_clean = torch.where(valid_f.unsqueeze(1), tgt_has_map_fresh, tgt_has_map_fresh.index_select(0, good_f))
+        sm_fresh_b = _resize_spatial_for_buffer(sm_f_c, state.replay.ny_b, state.replay.nx_b, is_prob=False)
+        tm_fresh_b = _resize_spatial_for_buffer(tm_f_c, state.replay.ny_b, state.replay.nx_b, is_prob=True)
     else:
         sm_fresh_b = None
         tm_fresh_b = None
+        hm_f_clean = None
 
     amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
 
     def _one_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
-        xb_i, cpb_i, csb_i, tpb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
+        xb_i, cpb_i, csb_i, tpb_i, tsb_i, strat_i = inp[0], inp[1], inp[2], inp[3], inp[4], inp[5]
         if amp_dtype is not None:
             with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
                 pa_raw, sa_raw, pb_raw, sb_raw, h_lat = state.net.forward_with_latent(xb_i)
@@ -2732,6 +2887,7 @@ def train_student_online(
             None, None, tpb_i, tsb_i, ex_b, dt,
             dm=dm_b, qn_in=qn_ls_b, t_in=t_in_b, qsat_in=qsat_in_b, pred_both=pred_both,
             k_top_crm=state.k_top_crm,
+            strat_mask=strat_i,
         )
 
         # Dead-zone range regularizer (zero pull toward sigmoid(0)=0.5; only bounds extreme logits)
@@ -2740,19 +2896,19 @@ def train_student_online(
             + F.relu(s_both.abs() - 10.0).square().mean()
         )
 
-        if len(inp) == 8:
+        if len(inp) == 9:
             if amp_dtype is not None:
                 with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
-                    sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[5])
+                    sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[6])
                 sc_pred = sc_pred.float()
                 sp_pred = sp_pred.float()
                 dt_cp_pred = dt_cp_pred.float()
                 dq_cp_pred = dq_cp_pred.float()
                 ug_pred = ug_pred.float()
             else:
-                sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[5])
+                sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[6])
             loss_sp = _compute_spatial_placement_loss(
-                sc_pred, sp_pred, inp[6], inp[7],
+                sc_pred, sp_pred, inp[7], inp[8],
                 dthm_cp=dt_cp_pred, dqv_cp=dq_cp_pred, u_gust=ug_pred,
             )
             loss_i = loss_i + 0.6 * loss_sp
@@ -2774,30 +2930,42 @@ def train_student_online(
     for _ in range(n_steps):
         # Mix 50% fresh teacher columns + 50% long-horizon replay columns
         f_idx = torch.randint(0, b_fresh, (half_b,), device=x_fresh.device)
-        xr, cpr, csr, tpr, tsr, smr, tmr, hmr = state.replay.sample(batch_size - half_b)
-        xb = torch.cat([x_fresh.index_select(0, f_idx), xr], dim=0)
-        cpb = torch.cat([ctx_p_fresh.index_select(0, f_idx), cpr], dim=0)
-        csb = torch.cat([ctx_s_fresh.index_select(0, f_idx), csr], dim=0)
-        tpb = torch.cat([tgt_p_fresh.index_select(0, f_idx), tpr], dim=0)
-        tsb = torch.cat([tgt_s_fresh.index_select(0, f_idx), tsr], dim=0)
+        n_rep = batch_size - half_b
+        xr, cpr, csr, tpr, tsr, smr, tmr, hmr, str_r = state.replay.sample(n_rep, return_strat=True)
+        # If every fresh column was rolled back/invalid, substitute the fresh slice from replay (zero sync).
+        fb_r_idx = torch.arange(half_b, device=x_fresh.device) % max(n_rep, 1)
+        x_f_sel = torch.where(has_vf, x_f_clean.index_select(0, f_idx), xr.index_select(0, fb_r_idx))
+        cp_f_sel = torch.where(has_vf, cp_f_clean.index_select(0, f_idx), cpr.index_select(0, fb_r_idx))
+        cs_f_sel = torch.where(has_vf, cs_f_clean.index_select(0, f_idx), csr.index_select(0, fb_r_idx))
+        tp_f_sel = torch.where(has_vf, tp_f_clean.index_select(0, f_idx), tpr.index_select(0, fb_r_idx))
+        ts_f_sel = torch.where(has_vf, ts_f_clean.index_select(0, f_idx), tsr.index_select(0, fb_r_idx))
+        st_f_sel = torch.where(has_vf, st_f_clean.index_select(0, f_idx), str_r.index_select(0, fb_r_idx))
+
+        xb = torch.cat([x_f_sel, xr], dim=0)
+        cpb = torch.cat([cp_f_sel, cpr], dim=0)
+        csb = torch.cat([cs_f_sel, csr], dim=0)
+        tpb = torch.cat([tp_f_sel, tpr], dim=0)
+        tsb = torch.cat([ts_f_sel, tsr], dim=0)
+        strat_b = torch.cat([st_f_sel, str_r], dim=0).to(torch.float32)
 
         has_sp_batch = (
             use_sp
             and sm_fresh_b is not None
             and tm_fresh_b is not None
+            and hm_f_clean is not None
             and smr is not None
             and tmr is not None
             and hmr is not None
         )
         if has_sp_batch:
-            assert sm_fresh_b is not None and tm_fresh_b is not None and tgt_has_map_fresh is not None
+            assert sm_fresh_b is not None and tm_fresh_b is not None and hm_f_clean is not None
             assert smr is not None and tmr is not None and hmr is not None
-            smb = torch.cat([sm_fresh_b.index_select(0, f_idx), smr], dim=0)
-            tmb = torch.cat([tm_fresh_b.index_select(0, f_idx), tmr], dim=0)
-            hmb = torch.cat([tgt_has_map_fresh.index_select(0, f_idx), hmr], dim=0)
-            step_in = [xb, cpb, csb, tpb, tsb, smb, tmb, hmb]
+            smb = torch.cat([torch.where(has_vf, sm_fresh_b.index_select(0, f_idx), smr.index_select(0, fb_r_idx)), smr], dim=0)
+            tmb = torch.cat([torch.where(has_vf, tm_fresh_b.index_select(0, f_idx), tmr.index_select(0, fb_r_idx)), tmr], dim=0)
+            hmb = torch.cat([torch.where(has_vf, hm_f_clean.index_select(0, f_idx), hmr.index_select(0, fb_r_idx)), hmr], dim=0)
+            step_in = [xb, cpb, csb, tpb, tsb, strat_b, smb, tmb, hmb]
         else:
-            step_in = [xb, cpb, csb, tpb, tsb]
+            step_in = [xb, cpb, csb, tpb, tsb, strat_b]
 
         if use_cg_train:
             g_key = (
@@ -2806,7 +2974,7 @@ def train_student_online(
                 int(xb.shape[0]),
                 int(xb.shape[1]),
                 bool(has_sp_batch),
-                tuple(step_in[5].shape) if has_sp_batch else (),
+                tuple(step_in[6].shape) if has_sp_batch else (),
                 round(float(dt), 6),
                 int(state.k_top_crm) if state.k_top_crm is not None else -1,
             )
@@ -3231,6 +3399,7 @@ def evaluate_crm_shadow_on_teachers(
     max_eval_cols: int = 512,
     buoy_flux_sfc: torch.Tensor | None = None,   # [N_t] surface kinematic buoyancy flux [m^2 s^-3]
     m_org: torch.Tensor | None = None,           # [N_t] SCVT-advected convective organization index [0, 1]
+    valid_mask: torch.Tensor | None = None,      # [N_t] bool mask excluding rolled-back teacher slots
 ) -> None:
     """Evaluate the pre-update CRM student in shadow mode on active teacher columns (zero CPU-GPU sync).
 
@@ -3293,6 +3462,8 @@ def evaluate_crm_shadow_on_teachers(
             buoy_flux_sfc = buoy_flux_sfc[sl]
         if m_org is not None:
             m_org = m_org[sl]
+        if valid_mask is not None:
+            valid_mask = valid_mask[sl]
         n_t = int(x_t.shape[0])
 
     _do_map = (t_cell_idx is not None and int(t_cell_idx.numel()) == n_t)
@@ -3341,6 +3512,7 @@ def evaluate_crm_shadow_on_teachers(
         t_cell_idx_i: torch.Tensor | None,
         buoy_flux_sfc_i: torch.Tensor | None,
         m_org_i: torch.Tensor | None,
+        valid_mask_i: torch.Tensor | None,
         smap_sum_in: torch.Tensor | None,
         smap_cnt_in: torch.Tensor | None,
     ) -> list[torch.Tensor]:
@@ -3356,7 +3528,19 @@ def evaluate_crm_shadow_on_teachers(
 
         # --- 1. Host Atmosphere coupling fidelity (mass-weighted column metrics) ---
         dm = torch.clamp(rho_d_i * dz_c_i, min=1.0e-6)
-        w_m = dm / torch.clamp(dm.sum(), min=1.0e-6)
+        if valid_mask_i is not None:
+            vm_1d = valid_mask_i.to(device=dm.device, dtype=dm.dtype).reshape(-1)
+            vm_sum = vm_1d.sum()
+            has_vm = vm_sum >= 0.5
+            vm_eff = torch.where(has_vm, vm_1d, torch.ones_like(vm_1d))
+            inv_vm = 1.0 / torch.clamp(vm_eff.sum(), min=1.0)
+        else:
+            vm_1d = torch.ones((n_t,), device=dm.device, dtype=dm.dtype)
+            has_vm = torch.ones((), device=dm.device, dtype=torch.bool)
+            vm_eff = vm_1d
+            inv_vm = 1.0 / max(float(n_t), 1.0)
+        dm_v = dm * vm_eff.unsqueeze(0)
+        w_m = dm_v / torch.clamp(dm_v.sum(), min=1.0e-6)
 
         d_thm = stu_out["theta_m"] - thm_t_post_i
         atm_rmse_thm = torch.sqrt(torch.clamp((w_m * d_thm * d_thm).sum(), min=0.0))
@@ -3370,7 +3554,7 @@ def evaluate_crm_shadow_on_teachers(
         atm_rmse_qci = torch.sqrt(torch.clamp((w_m * d_qci * d_qci).sum(), min=0.0))
 
         d_fcld = stu_out["f_cld"] - f_cld_t_i
-        atm_rmse_fcld = torch.sqrt(torch.clamp((d_fcld * d_fcld).mean(), min=0.0))
+        atm_rmse_fcld = torch.sqrt(torch.clamp(((d_fcld * d_fcld).mean(dim=0) * vm_eff).sum() * inv_vm, min=0.0))
 
         d_u = stu_out["u"] - u_t_post_i
         d_v = stu_out["v"] - v_t_post_i
@@ -3379,10 +3563,10 @@ def evaluate_crm_shadow_on_teachers(
         p_stu_c = (stu_out["precip_rain"] + stu_out["precip_snow"]) * C.SECONDS_PER_DAY
         p_tea_c = (rain_t_cell_i + snow_t_cell_i) * C.SECONDS_PER_DAY
         d_pc = p_stu_c - p_tea_c
-        atm_rmse_prec = torch.sqrt(torch.clamp((d_pc * d_pc).mean(), min=0.0))
-        atm_bias_prec = d_pc.mean()
-        atm_corr_prec = _pearson_corr_1d(p_stu_c, p_tea_c)
-        atm_unc_mean = stu_unc.mean()
+        atm_rmse_prec = torch.sqrt(torch.clamp((d_pc * d_pc * vm_eff).sum() * inv_vm, min=0.0))
+        atm_bias_prec = (d_pc * vm_eff).sum() * inv_vm
+        atm_corr_prec = _pearson_corr_1d(p_stu_c, p_tea_c, mask=(vm_eff if valid_mask_i is not None else None))
+        atm_unc_mean = (stu_unc * vm_eff).sum() * inv_vm
 
         # --- 2. Land-Surface tile coupling fidelity (reconstructing exact MAML tile forcing) ---
         if rain_t_tile_i is not None and snow_t_tile_i is not None and thm0_t_tile_i is not None and qv0_t_tile_i is not None:
@@ -3435,11 +3619,11 @@ def evaluate_crm_shadow_on_teachers(
                 wind0_stu_tile = torch.hypot(stu_out["u"][0], stu_out["v"][0]).view(n_t, 1, 1)
 
             if land_mask_tile_i is not None:
-                lm_raw = (land_mask_tile_i > 0.5).to(dtype=thm0_stu_tile.dtype)
+                lm_raw = (land_mask_tile_i > 0.5).to(dtype=thm0_stu_tile.dtype) * vm_eff.view(n_t, 1, 1)
                 n_land = lm_raw.sum()
-                lm = torch.where(n_land > 0.5, lm_raw, torch.ones_like(lm_raw))
+                lm = torch.where(n_land > 0.5, lm_raw, vm_eff.view(n_t, 1, 1).expand_as(thm0_stu_tile))
             else:
-                lm = torch.ones_like(thm0_stu_tile)
+                lm = vm_eff.view(n_t, 1, 1).expand_as(thm0_stu_tile)
                 n_land = lm.sum()
             w_l = lm / torch.clamp(lm.sum(), min=1.0)
 
@@ -3504,10 +3688,10 @@ def evaluate_crm_shadow_on_teachers(
             col_dprec = d_pc.abs().float()
             col_unc = stu_unc.float()
             idx_l = t_cell_idx_i.to(device=dev_loc, dtype=torch.int64)
-            ones_c = torch.ones((n_t,), device=dev_loc, dtype=torch.float32)
-            smap_sum[0].index_add_(0, idx_l, col_dthm)
-            smap_sum[1].index_add_(0, idx_l, col_dprec)
-            smap_sum[2].index_add_(0, idx_l, col_unc)
+            ones_c = vm_1d.to(dtype=torch.float32) if valid_mask_i is not None else torch.ones((n_t,), device=dev_loc, dtype=torch.float32)
+            smap_sum[0].index_add_(0, idx_l, col_dthm * ones_c)
+            smap_sum[1].index_add_(0, idx_l, col_dprec * ones_c)
+            smap_sum[2].index_add_(0, idx_l, col_unc * ones_c)
             smap_cnt[0].index_add_(0, idx_l, ones_c)
             if (
                 rain_t_tile_i is not None
@@ -3519,7 +3703,7 @@ def evaluate_crm_shadow_on_teachers(
             ):
                 lm_cell = (land_mask_tile_i > 0.5).to(torch.float32) if land_mask_tile_i is not None else torch.ones_like(thm0_t_tile_i, dtype=torch.float32)
                 lcnt_c = lm_cell.sum(dim=(-2, -1))
-                has_l = (lcnt_c > 0.5).to(torch.float32)
+                has_l = (lcnt_c > 0.5).to(torch.float32) * ones_c
                 wl_c = lm_cell / torch.clamp(lcnt_c.view(n_t, 1, 1), min=1.0)
                 col_lth0 = torch.sqrt(torch.clamp((wl_c * d_th0 * d_th0).sum(dim=(-2, -1)), min=0.0)).float() * has_l
                 col_lp = torch.sqrt(torch.clamp((wl_c * d_pt * d_pt).sum(dim=(-2, -1)), min=0.0)).float() * has_l
@@ -3549,6 +3733,7 @@ def evaluate_crm_shadow_on_teachers(
             ("t_cell_idx", t_cell_idx if _do_map else None),
             ("buoy_flux_sfc", buoy_flux_sfc),
             ("m_org", m_org),
+            ("valid_mask", valid_mask),
             ("smap_sum", state.shadow_map_sum if _do_map else None),
             ("smap_cnt", state.shadow_map_cnt if _do_map else None),
         ]
@@ -3578,6 +3763,7 @@ def evaluate_crm_shadow_on_teachers(
             _do_map,
             buoy_flux_sfc is not None,
             m_org is not None,
+            valid_mask is not None,
         )
 
         def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -3598,6 +3784,7 @@ def evaluate_crm_shadow_on_teachers(
                 opt_out["thm0_t_tile"], opt_out["qv0_t_tile"], opt_out["wind0_t_tile"],
                 opt_out["land_mask_tile"], opt_out["shf_tile"], opt_out["evap_tile"],
                 opt_out["t_cell_idx"], opt_out["buoy_flux_sfc"], opt_out["m_org"],
+                opt_out["valid_mask"],
                 opt_out["smap_sum"], opt_out["smap_cnt"],
             )
 
@@ -3614,11 +3801,16 @@ def evaluate_crm_shadow_on_teachers(
             sub_maps_t, rain_t_tile, snow_t_tile, thm0_t_tile, qv0_t_tile, wind0_t_tile,
             land_mask_tile, shf_tile, evap_tile,
             t_cell_idx if _do_map else None, buoy_flux_sfc, m_org,
+            valid_mask,
             state.shadow_map_sum if _do_map else None,
             state.shadow_map_cnt if _do_map else None,
         )
 
-    state.shadow_metrics_gpu = res_sh[0]
+    if valid_mask is not None and state.shadow_metrics_gpu is not None:
+        _has_vm_any = valid_mask.to(device=res_sh[0].device, dtype=torch.bool).any()
+        state.shadow_metrics_gpu = torch.where(_has_vm_any, res_sh[0], state.shadow_metrics_gpu)
+    else:
+        state.shadow_metrics_gpu = res_sh[0]
     state.shadow_step = int(step_count)
     if _do_map:
         state.shadow_map_sum = res_sh[1]
@@ -4169,23 +4361,31 @@ class GPURadReplayBuffer:
         b = int(x.shape[0])
         if b == 0:
             return
+        # Uniform random shuffle BEFORE splitting ring vs reservoir so OOD tail columns
+        # never concentrate in the long-horizon reservoir.
+        perm = torch.randperm(b, device=self.device)
+        x = x.index_select(0, perm)
+        cp_layer = cp_layer.index_select(0, perm)
+        ctx_s = ctx_s.index_select(0, perm)
+        tgt_qrad = tgt_qrad.index_select(0, perm)
+        tgt_s = tgt_s.index_select(0, perm)
         # Resolution-invariant steady-state replay horizon: once the ring is warmed up (>= 4096),
         # cap single-step push to 128 randomly subsampled teacher columns so Glevel-5/6 (160-640
         # teachers/step) retain a multi-day recency ring (~4+ days across 8+ cohort rotations)
         # instead of overwriting the ring every ~20 hours.
         if b > 128 and self.ring_size >= 4096:
-            sub_stride = _pick_coprime_stride(b)
-            sub_off = int(self.total_seen % b)
-            sub_idx = _replay_stride_indices(sub_off, sub_stride, 128, b, x.device)
-            x = x[sub_idx]
-            cp_layer = cp_layer[sub_idx]
-            ctx_s = ctx_s[sub_idx]
-            tgt_qrad = tgt_qrad[sub_idx]
-            tgt_s = tgt_s[sub_idx]
+            x = x[:128]
+            cp_layer = cp_layer[:128]
+            ctx_s = ctx_s[:128]
+            tgt_qrad = tgt_qrad[:128]
+            tgt_s = tgt_s[:128]
             b = 128
         if b > self.ring_cap:
-            perm = torch.randperm(b, device=self.device)[: self.ring_cap]
-            x, cp_layer, ctx_s, tgt_qrad, tgt_s = x[perm], cp_layer[perm], ctx_s[perm], tgt_qrad[perm], tgt_s[perm]
+            x = x[: self.ring_cap]
+            cp_layer = cp_layer[: self.ring_cap]
+            ctx_s = ctx_s[: self.ring_cap]
+            tgt_qrad = tgt_qrad[: self.ring_cap]
+            tgt_s = tgt_s[: self.ring_cap]
             b = int(x.shape[0])
 
         x_f16 = torch.clamp(x, -100.0, 100.0).to(torch.float16)

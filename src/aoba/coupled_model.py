@@ -3549,6 +3549,23 @@ def _compute_crm_dyn_substeps(cfg: AOBAConfig, dt: float) -> int:
     return max(int(cfg.n_crm_dyn_substeps), int(n_cfl), 1)
 
 
+def _get_pool_strat_mask(pool: Any, crm_distill: Any, n_act: int, dev: torch.device) -> torch.Tensor | None:
+    """Zero-sync cached bool mask distinguishing spatially stratified teachers (True) from OOD slots (False)."""
+    strat_flags = getattr(pool, "slot_is_strat_cpu", None) if pool is not None else None
+    if strat_flags is not None and len(strat_flags) >= n_act:
+        s_key = tuple(bool(x) for x in strat_flags[:n_act])
+        sc = getattr(pool, "_strat_mask_cache", None)
+        if sc is None or sc[0] != s_key or sc[1].device != dev:
+            sm = torch.tensor(s_key, device=dev, dtype=torch.bool)
+            pool._strat_mask_cache = (s_key, sm)  # type: ignore[attr-defined]
+            return sm
+        return sc[1]
+    n_base = getattr(crm_distill, "last_n_base", None)
+    if n_base is not None and 0 < int(n_base) < n_act:
+        return torch.arange(n_act, device=dev, dtype=torch.int64) < int(n_base)
+    return None
+
+
 def harvest_pending_async_teacher(model: AOBAState) -> None:
     """Wait on any in-flight async OSSP Teacher stream, apply pool writeback, shadow metrics & online training.
 
@@ -3590,7 +3607,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
     ) = tea_out[:31]
     p_core_out = tea_out[31:42]
     p_opt_out = tea_out[42 : 42 + n_opt]
-    rho_t_mean, qp_t_post, qv_t_post, gw_tx_t_cg, gw_ty_t_cg = tea_out[-5:]
+    rho_t_mean, qp_t_post, qv_t_post, gw_tx_t_cg, gw_ty_t_cg, ok_t_post = tea_out[-6:]
 
     p_core_dsts = (
         pool.crm.rho_d, pool.crm.u, pool.crm.v, pool.crm.w, pool.crm.theta_m,
@@ -3662,6 +3679,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
             _sh_loc = _m_loc
             _skip_shadow_immature = _skip_immature_all
 
+    _strat_t_full = _get_pool_strat_mask(pool, model.crm_distill, n_pool_act, t_idx.device)
     if not _skip_shadow_immature and bool(model.cfg.enable_distill_shadow_diag) and (
         step_count_launch < 8 or (step_count_launch % 4 == 0)
     ):
@@ -3702,6 +3720,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 step_count=step_count_launch,
                 buoy_flux_sfc=buoy_t.index_select(0, _sh_loc),
                 m_org=m_org_t.index_select(0, _sh_loc),
+                valid_mask=ok_t_post.index_select(0, _sh_loc),
             )
         else:
             evaluate_crm_shadow_on_teachers(
@@ -3723,6 +3742,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 step_count=step_count_launch,
                 buoy_flux_sfc=buoy_t,
                 m_org=m_org_t,
+                valid_mask=ok_t_post,
             )
 
     if model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
@@ -3749,6 +3769,8 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 sub_maps_fresh=(sub_maps_t_pre.index_select(0, _m_loc) if sub_maps_t_pre is not None else None),
                 tgt_maps_fresh=(tgt_maps_t.index_select(0, _m_loc) if tgt_maps_t is not None else None),
                 tgt_has_map_fresh=(has_map_t.index_select(0, _m_loc) if has_map_t is not None else None),
+                valid_mask=ok_t_post.index_select(0, _m_loc),
+                strat_mask=(_strat_t_full.index_select(0, _m_loc) if _strat_t_full is not None else None),
             )
         else:
             train_student_online(
@@ -3757,6 +3779,8 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 sub_maps_fresh=sub_maps_t_pre,
                 tgt_maps_fresh=tgt_maps_t,
                 tgt_has_map_fresh=has_map_t,
+                valid_mask=ok_t_post,
+                strat_mask=_strat_t_full,
             )
 
     if k_top_crm_sp is not None:
@@ -8788,11 +8812,11 @@ def step_aoba_model(
                     & torch.isfinite(sub_crm.q_n).all(dim=(0, 2, 3))
                     & ((sub_crm.q_n >= -1.0e-4) & (sub_crm.q_n < 0.95)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_p).all(dim=(0, 2, 3))
-                    & ((sub_crm.q_p >= -1.0e-4) & (sub_crm.q_p < 0.95)).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_p >= -1.0e-4) & (sub_crm.q_p < 0.10)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_c).all(dim=(0, 2, 3))
-                    & ((sub_crm.q_c >= -1.0e-4) & (sub_crm.q_c < 0.95)).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_c >= -1.0e-4) & (sub_crm.q_c < 0.10)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_i).all(dim=(0, 2, 3))
-                    & ((sub_crm.q_i >= -1.0e-4) & (sub_crm.q_i < 0.95)).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_i >= -1.0e-4) & (sub_crm.q_i < 0.10)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.u).all(dim=(0, 2, 3))
                     & (sub_crm.u.abs() < 500.0).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.v).all(dim=(0, 2, 3))
@@ -8844,13 +8868,19 @@ def step_aoba_model(
                 for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
                     _nt = getattr(sub_crm, _na, None)
                     if isinstance(_nt, torch.Tensor):
+                        if _na == "n_c":
+                            _n_fb = torch.clamp(qc_fb.unsqueeze(-1).unsqueeze(-1) / 4.2e-12, 0.0, 1.0e10)
+                        elif _na == "n_i":
+                            _n_fb = torch.clamp(qi_fb.unsqueeze(-1).unsqueeze(-1) / 1.6e-10, 0.0, 1.0e9)
+                        else:
+                            _n_fb = torch.zeros_like(_nt)
                         setattr(
                             sub_crm,
                             _na,
                             torch.where(
                                 ok_4d,
                                 torch.clamp(torch.nan_to_num(_nt, nan=0.0, posinf=1.0e15, neginf=0.0), min=0.0),
-                                torch.zeros_like(_nt),
+                                _n_fb,
                             ),
                         )
                 rain_c_out = torch.where(ok_1d, rain_col, torch.zeros_like(rain_col))
@@ -8915,7 +8945,7 @@ def step_aoba_model(
                 rho_fb: torch.Tensor | None = None,
                 gw_tx: torch.Tensor | None = None,
                 gw_ty: torch.Tensor | None = None,
-            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, tuple[torch.Tensor, ...], torch.Tensor | None, torch.Tensor | None]:
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, tuple[torch.Tensor, ...], torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
                 post_res = dispatch_crm_pool_sanitize_post_metal(
                     sub_crm,
                     thm_fb, qn_fb, qp_fb, qv_fb, qc_fb, qi_fb, u_fb, v_fb,
@@ -8956,7 +8986,7 @@ def step_aoba_model(
                         torch.clamp(torch.nan_to_num(gw_ty, nan=0.0, posinf=0.0, neginf=0.0), -0.25, 0.25),
                         torch.zeros_like(gw_ty),
                     )
-                return rc_out, sc_out, rs_out, ss_out, post_m, gw_tx_out, gw_ty_out
+                return rc_out, sc_out, rs_out, ss_out, post_m, gw_tx_out, gw_ty_out, ok_1d
 
             _has_stu_2d_cache = bool(
                 has_pool
@@ -9264,11 +9294,11 @@ def step_aoba_model(
                             )
                             gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                             gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
-                            pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg, _post_m_cg, gw_tx_t_cg, gw_ty_t_cg = _sanitize_and_post_means_shadow_crm(
-                                sub_c, thm_mt, qn_mt, qp_tp, qv_mt, qc_mt, qi_mt, u_mt, v_mt,
+                            pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg, _post_m_cg, gw_tx_t_cg, gw_ty_t_cg, ok_t_cg = _sanitize_and_post_means_shadow_crm(
+                                sub_c, athm_t, aqn_t, aqp_t, aqv_t, aqc_t, aqi_t, uhn_t, vhn_t,
                                 sp_t_cg.precip_rain, sp_t_cg.precip_snow,
                                 sp_t_cg.precip_rain_sub, sp_t_cg.precip_snow_sub,
-                                rho_fb=rho_tp, gw_tx=gw_tx_t_cg, gw_ty=gw_ty_t_cg,
+                                rho_fb=arho_t, gw_tx=gw_tx_t_cg, gw_ty=gw_ty_t_cg,
                             )
                             rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t = _post_m_cg
                             if pr_rs_cg is not None and pr_ss_cg is not None:
@@ -9319,7 +9349,7 @@ def step_aoba_model(
                                 rn_tl, sn_tl, th0_tl, qv0_tl,
                                 thm_po, qn_po, qc_po, qi_po, u_po, v_po, pr_r_cg, pr_s_cg, f_cl_t,
                                 rho_tp, ex_mt, temp_mt[0], thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
-                            ] + p_core_out + p_opt_out + [rt_m, qp_po, qv_po, gw_tx_t_cg, gw_ty_t_cg]
+                            ] + p_core_out + p_opt_out + [rt_m, qp_po, qv_po, gw_tx_t_cg, gw_ty_t_cg, ok_t_cg]
 
                         _shf_cp_all = _sub_to_cell(sfc_diag_sub.shf, nc, n_sub)
                         _lhf_cp_all = _sub_to_cell(sfc_diag_sub.lhf, nc, n_sub)
@@ -9810,11 +9840,14 @@ def step_aoba_model(
                     )
                     gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                     gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
-                    pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg, _post_m_cg, gw_tx_t_cg, gw_ty_t_cg = _sanitize_and_post_means_shadow_crm(
-                        sub_c, thm_mt, qn_mt, qp_tp, qv_mt, qc_mt, qi_mt, u_mt, v_mt,
+                    pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg, _post_m_cg, gw_tx_t_cg, gw_ty_t_cg, ok_t_cg = _sanitize_and_post_means_shadow_crm(
+                        sub_c,
+                        athm_i[:, t_idx_i], aqn_i[:, t_idx_i], aqp_i[:, t_idx_i],
+                        aqv_i[:, t_idx_i], aqc_i[:, t_idx_i], aqi_i[:, t_idx_i],
+                        uhn_i[:, t_idx_i], vhn_i[:, t_idx_i],
                         sp_t_cg.precip_rain, sp_t_cg.precip_snow,
                         sp_t_cg.precip_rain_sub, sp_t_cg.precip_snow_sub,
-                        rho_fb=rho_tp,
+                        rho_fb=arho_i[:, t_idx_i],
                         gw_tx=gw_tx_t_cg,
                         gw_ty=gw_ty_t_cg,
                     )
@@ -9870,7 +9903,7 @@ def step_aoba_model(
                         rn_tl, sn_tl, th0_tl, qv0_tl,
                         thm_po, qn_po, qc_po, qi_po, u_po, v_po, pr_r_cg, pr_s_cg, f_cl_t,
                         rho_tp, ex_mt, temp_mt[0], thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
-                    ] + p_core_out + p_opt_out + ([kh_m] if _want_kh_iso else []) + [rt_m, qp_po, qv_po, gw_tx_t_cg, gw_ty_t_cg]
+                    ] + p_core_out + p_opt_out + ([kh_m] if _want_kh_iso else []) + [rt_m, qp_po, qv_po, gw_tx_t_cg, gw_ty_t_cg, ok_t_cg]
 
                 if not _use_split_lt:
                     _in_qn_4 = _qn_mean_cache.unsqueeze(0) if (_has_stu_2d_cache and _qn_mean_cache is not None) else crm.q_n
@@ -9916,8 +9949,8 @@ def step_aoba_model(
                     ) = ossp_t_out[47:58]
                     for _ok, _ov in zip(_opt_crm_keys, ossp_t_out[58 : 58 + len(_opt_crm_keys)]):
                         setattr(pool.crm, _ok, _ov)
-                    kh_mynn_sd = ossp_t_out[-6] if _want_kh_iso else None
-                    rho_t_mean, qp_t_post, qv_t_post, _gw_tx_t, _gw_ty_t = ossp_t_out[-5:]
+                    kh_mynn_sd = ossp_t_out[-7] if _want_kh_iso else None
+                    rho_t_mean, qp_t_post, qv_t_post, _gw_tx_t, _gw_ty_t, ok_t_post = ossp_t_out[-6:]
                     sub_crm_t = pool.crm
                     rho_pre_sd = atmos.rho_d
                     qp_pre_sd = atmos.q_p
@@ -10256,14 +10289,17 @@ def step_aoba_model(
                         crm_azimuth_rad=_az_t,
                     )
                     _post_m_noncg = None
+                    ok_t_post = None
                     if shadow_pool:
-                        sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub, _post_m_noncg, sp_t.gw_tau_x, sp_t.gw_tau_y = (
+                        sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub, _post_m_noncg, sp_t.gw_tau_x, sp_t.gw_tau_y, ok_t_post = (
                             _sanitize_and_post_means_shadow_crm(
-                                sub_crm_t, thm_mynn_t, qn_mynn_t, qp_t_pre,
-                                qv_mynn_t, qc_mynn_t, qi_mynn_t, u_mynn_t, v_mynn_t,
+                                sub_crm_t,
+                                atmos.theta_m[:, t_idx], atmos.q_n[:, t_idx], atmos.q_p[:, t_idx],
+                                atmos.q_v[:, t_idx], atmos.q_c[:, t_idx], atmos.q_i[:, t_idx],
+                                u_host_new[:, t_idx], v_host_new[:, t_idx],
                                 sp_t.precip_rain, sp_t.precip_snow,
                                 sp_t.precip_rain_sub, sp_t.precip_snow_sub,
-                                rho_fb=rho_t_pre,
+                                rho_fb=atmos.rho_d[:, t_idx],
                                 gw_tx=sp_t.gw_tau_x,
                                 gw_ty=sp_t.gw_tau_y,
                             )
@@ -10373,6 +10409,7 @@ def step_aoba_model(
                     )
                     shadow_pool = False
                     _post_m_noncg = None
+                    ok_t_post = None
                     for opt_attr in ("n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g"):
                         src_f = getattr(sub_crm_t, opt_attr, None)
                         if src_f is not None:
@@ -10502,6 +10539,9 @@ def step_aoba_model(
                         _sh_loc = _m_loc
                         _skip_shadow_immature = _skip_immature_all
 
+                _strat_t_full = _get_pool_strat_mask(
+                    pool if has_pool else None, model.crm_distill, int(t_idx.numel()), t_idx.device
+                )
                 if not _skip_shadow_immature and bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
                     _u0_sh_c, _v0_sh_c = _center_crm_uv0(sub_crm_t.u[0], sub_crm_t.v[0])
                     wind0_t_tile = _crm3d_to_tile3d(
@@ -10534,6 +10574,7 @@ def step_aoba_model(
                             step_count=model.step_count,
                             buoy_flux_sfc=buoy_cbl_pre_w.index_select(0, _sh_t),
                             m_org=m_org_sd.index_select(0, _sh_t),
+                            valid_mask=(ok_t_post.index_select(0, _sh_loc) if ok_t_post is not None else None),
                         )
                     else:
                         evaluate_crm_shadow_on_teachers(
@@ -10555,6 +10596,7 @@ def step_aoba_model(
                             step_count=model.step_count,
                             buoy_flux_sfc=buoy_cbl_pre_w[t_idx],
                             m_org=m_org_sd[t_idx],
+                            valid_mask=ok_t_post,
                         )
                 if (has_pool or sparse_warmup_crm) and model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
                     n_cgrad = 4
@@ -10582,6 +10624,8 @@ def step_aoba_model(
                         sub_maps_fresh=(sub_maps_t_pre.index_select(0, _m_loc) if sub_maps_t_pre is not None else None),
                         tgt_maps_fresh=(tgt_maps_t.index_select(0, _m_loc) if tgt_maps_t is not None else None),
                         tgt_has_map_fresh=(has_map_t.index_select(0, _m_loc) if has_map_t is not None else None),
+                        valid_mask=(ok_t_post.index_select(0, _m_loc) if ok_t_post is not None else None),
+                        strat_mask=(_strat_t_full.index_select(0, _m_loc) if _strat_t_full is not None else None),
                     )
                 else:
                     train_student_online(
@@ -10590,6 +10634,8 @@ def step_aoba_model(
                         sub_maps_fresh=sub_maps_t_pre,
                         tgt_maps_fresh=tgt_maps_t,
                         tgt_has_map_fresh=has_map_t,
+                        valid_mask=ok_t_post,
+                        strat_mask=_strat_t_full,
                     )
 
                 if k_top_crm_sp is not None:
