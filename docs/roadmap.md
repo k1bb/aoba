@@ -2,7 +2,7 @@
 
 > **Language**: English | [日本語 (roadmap_ja.md)](roadmap_ja.md)
 
-This document summarizes the architecture and verification gates of **AOBA** (**A**b initio **O**cean–**B**iosphere–**A**tmosphere Human–Earth System Model) across `v3.2.0` and `v3.3+` (Sections 1–5), defines the flagship physical ESM experimental program for post-bias-correction science integrations (Section 6), and specifies the moist Large-Eddy Simulation (LES) mode and MYNN master length-scale ($L_M$) evaluation program (Section 7).
+This document summarizes the architecture and verification gates of **AOBA** (**A**b initio **O**cean–**B**iosphere–**A**tmosphere Human–Earth System Model) across `v3.2.0` and `v3.3+` (Sections 1–5), defines the flagship physical ESM experimental program for post-bias-correction science integrations (Section 6), and specifies the AOBA-driven offline moist LES / `1.25 km` CRM twin evaluation of MYNN Level-4 closure approximations and the master length scale $L_M$ (Section 7).
 
 ### Implemented Baseline (`v3.2.0` Core & `v3.3+` Themes A–H Modules)
 
@@ -291,60 +291,75 @@ Every quadrant of the factor-separation matrix supports a distinct, scientifical
 
 ---
 
-## 7. Moist LES Mode Implementation and Research Plan: First-Principles Evaluation of the MYNN Master Length Scale ($L_M$)
+## 7. Moist LES Mode Implementation and Research Plan: AOBA-Driven Offline Twin Evaluation of MYNN Level-4 Approximations and Master Length Scale ($L_M$)
 
 ### 7.1 Motivation and Research Questions
 
-The fidelity of boundary-layer clouds, shallow cumulus, marine stratocumulus, and deep convective entrainment in cloud-resolving models (CRMs, $\Delta x \sim 1\text{--}4\ \mathrm{km}$) and global superparameterization (SP/OSSP) depends strongly on the **master turbulent length scale $L_M$** of the subgrid turbulence closure (MYNN Level 2.5/3; Nakanishi & Niino, 2004, 2009). In the standard MYNN formulation, $L_M$ is diagnosed as the harmonic combination of the surface-layer scale $L_S$, the turbulent boundary-layer depth scale $L_T$, and the buoyancy stability scale $L_B$:
+The goal of this research program is to build a moist, universally robust MYNN turbulence closure that remains free of numerical or physical failure across the full range of atmospheric regimes encountered by an Earth system model (and to identify cleanly where the existing MYNN Level 2.5/3 formulation is already sufficient without modification). The standard MYNN closure (Nakanishi & Niino, 2004, 2009) applies sequential simplifications to the Mellor (1973) full second-moment equations (Level 4), with constants and length scales calibrated primarily against dry boundary-layer LES. Its master turbulent length scale $L_M$ is diagnosed as the harmonic combination of the surface-layer scale $L_S$, the turbulent boundary-layer depth scale $L_T$, and the buoyancy stability scale $L_B$:
 
 $$
 \frac{1}{L_M} = \frac{1}{L_S} + \frac{1}{L_T} + \frac{1}{L_B}.
 $$
 
-Cross-model comparisons have historically struggled to isolate three structural uncertainties in $L_M$ from differences in dynamical cores and cloud microphysics:
+Using an identical dynamical core (RK3-HEVI), 6-class 2-moment microphysics, and radiation scheme, three distinct physical questions are isolated:
 
-1. **Gray-Zone Resolution Dependence ($\Delta x \sim 0.5\text{--}4\ \mathrm{km}$)**: When horizontal grid spacing approaches boundary-layer depth $z_i$, one-dimensional vertical MYNN mixing overlaps with partially resolved three-dimensional convective thermals and rolls, causing turbulent transport double counting.
-2. **Moist Buoyancy and Latent-Heating Validity**: Because the Nakanishi & Niino (2004, 2009) length-scale constants were calibrated primarily against dry boundary-layer LES, the accuracy of $L_T$ and $L_B$ inside saturated cloudy updrafts, evaporative downdrafts, and radiatively cooled stratocumulus tops requires direct quantitative evaluation.
-3. **Physical Sufficiency of Moist LES over DNS**: Atmospheric boundary layers and convective clouds operate at Reynolds numbers $\mathrm{Re} = U L / \nu \sim 10^8\text{--}10^9$ with Kolmogorov microscales $\eta \sim 0.5\text{--}1\ \mathrm{mm}$, requiring $\mathcal{O}(\mathrm{Re}^{9/4}) \sim 10^{18}\text{--}10^{20}$ grid points for full-domain Direct Numerical Simulation (DNS)—physically impossible on any foreseeable hardware. Because the energy dissipation rate $\varepsilon$ in high-$\mathrm{Re}$ turbulence is governed by the inertial cascade from energy-containing eddies rather than molecular viscosity $\nu$ (the dissipation anomaly / zeroth law of turbulence), LES with grid spacing $\Delta$ firmly inside the inertial subrange resolving $> 80\%$ of total TKE (Pope, 2000; $z_i / \Delta \gtrsim 15\text{--}25$) provides a physically complete reference for $\varepsilon$, subgrid fluxes, and $L_M$. (Microscale centimeter-to-meter cloud-edge molecular mixing and droplet collision physics remain a separate local-DNS problem; Mellado, 2017.)
+1. **Validity of Approximations from Mellor (1973) Level 4 to Level 3 / Level 2.5**: Evaluate term by term the Rotta pressure–strain and pressure–scalar redistribution closures, the omission of third-moment turbulent transport and realizability boundaries in the algebraic Level 2.5 stability functions ($S_M, S_H$), partial-condensation conversion from conserved-variable covariances ($\overline{w'\theta_l'}, \overline{w'q_t'}, \overline{\theta_l'^2}, \overline{q_t'^2}, \overline{\theta_l'q_t'}$) to the moist buoyancy flux $(g/\theta_0)\overline{w'\theta_v'}$, and gray-zone ($\Delta x = 1.25\ \mathrm{km}$) double counting against partially resolved 3D convection.
+2. **Validity of the Master Length-Scale Law $L_M$**: Test independently whether the harmonic length-scale diagnostic holds without systematic breakdown inside saturated cloudy updrafts, evaporative cold pools, radiatively cooled stratocumulus inversions, sea-ice leads, and heterogeneous land surfaces.
+3. **Physical Sufficiency of Moist LES over DNS**: Atmospheric boundary layers and convective clouds operate at Reynolds numbers $\mathrm{Re} = U L / \nu \sim 10^8\text{--}10^9$ with Kolmogorov microscales $\eta \sim 0.5\text{--}1\ \mathrm{mm}$, requiring $\mathcal{O}(\mathrm{Re}^{9/4}) \sim 10^{18}\text{--}10^{20}$ grid points for full-domain Direct Numerical Simulation (DNS)—physically infeasible on any foreseeable hardware. Because the energy dissipation rate $\varepsilon$ in high-$\mathrm{Re}$ turbulence is governed by the inertial cascade from energy-containing eddies rather than molecular viscosity $\nu$ (the dissipation anomaly / zeroth law of turbulence), LES with grid spacing $\Delta$ firmly inside the inertial subrange resolving $> 80\%$ of total TKE (Pope, 2000; $z_i / \Delta \gtrsim 15\text{--}25$) provides a physically complete reference for $\varepsilon$ and second-moment budgets required to evaluate Level 4 approximations and $L_M$. (Microscale centimeter-to-meter cloud-edge molecular mixing and droplet collision physics remain a separate local-DNS problem; Mellado, 2017.)
 
-Extending AOBA's existing periodic 3D embedded CRM (compressible nonhydrostatic RK3-HEVI dynamics, 6-class 2-moment microphysics, RRTMGP radiation) into a moist LES mode creates a **single-codebase twin benchmark** in which dynamics, microphysics, and radiation are strictly identical between the moist LES reference and the CRM+MYNN target.
-
-### 7.2 Moist LES Implementation Specification (Single-Codebase Extension)
+### 7.2 Moist LES Mode and Child-Domain Environmental Forcing Recorder
 
 - **Selectable 3D Subgrid Turbulence Closure (`crm_sgs_scheme`)**:
   - Alongside existing 1D/2.5D MYNN (`"mynn"`), add two TOML-configurable 3D LES closures: (i) buoyancy-stratified Smagorinsky–Lilly (`"smagorinsky_lilly"`; Lilly, 1962) and (ii) prognostic 1.5-order subgrid TKE (`"deardorff_tke"`; Deardorff, 1980).
   - Define the anisotropic filter width $\Delta = (\Delta x\,\Delta y\,\Delta z)^{1/3}$ with the Deardorff (1980) stable-stratification length limiter $l_{\mathrm{SGS}} = \min(\Delta,\, 0.76\,\sqrt{e_{\mathrm{SGS}}} / N_m)$ using the moist Brunt–Väisälä frequency $N_m$.
   - Implement the full 3D symmetric stress tensor $\tau_{ij} = -2 K_m (S_{ij} - \frac{1}{3}\delta_{ij} S_{kk})$ and 3D scalar flux divergence inside single-source fused Metal/CUDA kernels (`src/aoba/kernels_crm.py`) with zero hot-path Python loops or CPU–GPU synchronizations.
-- **Standalone High-Resolution Moist LES Driver**:
-  - Extend the standalone periodic 3D CRM driver with vertical grid stretching (for sharp cloud-top inversions and surface layers), large-scale forcing profiles (subsidence $w_{\mathrm{LS}}$, horizontal advective tendencies, geostrophic wind), and online spatial coarse-graining Zarr v3 diagnostics.
+- **Global Child-Domain Forcing Recorder and Offline Twin Driver**:
+  - During standard global coupled AOBA (`AG6z64 + OG7z64`) integrations, archive in Zarr v3 the full set of large-scale environmental conditions supplied to every child domain: initial and background vertical profiles $(\rho_d, \theta_m, q_v, q_c, q_i, q_p, u, v)$, parent-grid advective and radiative tendencies, 2D MAML surface sensible/latent heat and momentum flux heterogeneity, roughness and albedo fields, and Coriolis parameter $f$.
+  - Feed identical archived forcing snapshots offline into both the moist LES configuration and the standard `1.25 km` (`24 × 24`) CRM+MYNN configuration via a unified standalone driver supporting vertical grid stretching, large-scale subsidence $w_{\mathrm{LS}}$, online spatial coarse-graining second-moment diagnostics, and 2D horizontal MPI/NCCL halo-exchange domain decomposition so moist LES scales across multi-GPU nodes and future high-memory accelerators alongside single-GPU runs.
   - Register all SGS parameters ($C_s$, $C_k$, $C_\varepsilon$, $\mathrm{Pr}_t$) in `config/aoba_default.toml` and `src/aoba/params.py` with zero hardcoded literals.
 
-### 7.3 Compute Budget and Four-Regime Moist LES Benchmark Suite
+### 7.3 Three-Stage Offline Twin Experiment Design Driven by Global AOBA Forcings
 
-On a single NVIDIA A100-40GB GPU, VRAM limits single-device integrations to approximately **$512 \times 512 \times 128$** grid points ($\approx 3.35 \times 10^7$ cells, `~29 GB` VRAM). Within this single-GPU envelope (while retaining an MPI domain-decomposition path when simultaneous $30 \times 30\ \mathrm{km}$ breadth and $\Delta x \approx 15\text{--}25\ \mathrm{m}$ resolution are desired), four domain-adapted LES cases span the full spectrum of boundary-layer and convective regimes:
+Relying solely on idealized canonical cases risks missing transitional and extreme atmospheric states where MYNN fails in global climate simulations. Archiving all child-domain forcings from a standard AOBA run and replaying them offline in paired moist LES and `1.25 km` CRM integrations closes that gap:
+
+```mermaid
+flowchart LR
+    A["Stage 1: Global AOBA Run (AG6z64+OG7z64)"] -->|"Archive all child-domain forcings"| B["Environmental Forcing Archive (Representative + Extreme Cases)"]
+    B -->|"Replay identical forcing offline"| C["Moist LES (Full 30x30km Child Box, dx=10-50m, Multi-GPU)"]
+    B -->|"Replay identical forcing offline"| D["Child CRM (24x24, dx=1.25km + MYNN)"]
+    C -->|"1.25km coarse-graining & 2nd-moment budgets"| E["Level 4->2.5/3 & L_M Validation"]
+    D --> E
+    E -->|"Minimal revision where broken (retain where valid)"| F["Robust Moist MYNN -> Global AOBA"]
+```
+
+- **Stage 1 (Global Child-Domain Forcing Archive and Regime Selection)**: Record child-domain forcings across the seasonal cycle of a standard AOBA integration and select via stratified clustering a representative ensemble spanning trade-wind shallow cumulus, marine stratocumulus, tropical deep convection and squall lines, cold-air outbreaks, sea-ice leads, dry convective boundary layers, nocturnal stable boundary layers, and heterogeneous MAML land/coastal surfaces. Augment the ensemble with targeted **edge/failure-candidate cases** exhibiting strong wind shear, sharp inversions, rapid phase changes, or active MYNN realizability clamps.
+- **Stage 2 (Paired Offline Moist LES vs. `1.25 km` CRM Twin Runs)**: Under identical environmental forcing, RK3-HEVI dynamics, 6-class 2-moment microphysics, and radiation—and without restricting runs to a single GPU or A100-class VRAM—use multi-GPU 2D horizontal domain decomposition (or future high-memory accelerator nodes) to integrate (i) moist LES spanning the **exact same $30 \times 30\ \mathrm{km}$ ($24 \times 1.25\ \mathrm{km}$) periodic horizontal domain and 2D MAML surface heterogeneity** as AOBA's operational child CRM at $\Delta x \approx 10\text{--}50\ \mathrm{m}$ (e.g., $600^2\text{--}3000^2 \times 128\text{--}256$ stretched vertical levels), eliminating domain-truncation mismatch, alongside (ii) the standard `24 × 24` ($\Delta x = 1.25\ \mathrm{km}$) CRM+MYNN child configuration. Four canonical community benchmarks serve as external validation anchors:
 
 | Case | Target Regime (Canonical Protocol) | Domain Size ($L_x \times L_y \times L_z$) | Resolution ($\Delta x, \Delta z$) | MYNN Aspect Under Evaluation |
 | :--- | :--- | :--- | :--- | :--- |
-| **LES-DC** | Deep convection and cold pools (RCE / GATE; Bryan et al., 2003) | $32 \times 32 \times 20\ \mathrm{km}$ | $\Delta x \approx 62.5\ \mathrm{m}$<br>$\Delta z = 40\text{--}250\ \mathrm{m}$ | Deep convective core and cold-pool gust-front $L_T, L_B$ and gray-zone double counting |
-| **LES-Cu** | Trade-wind shallow cumulus (BOMEX / RICO; Siebesma et al., 2003) | $12.8 \times 12.8 \times 4\ \mathrm{km}$ | $\Delta x = 25\ \mathrm{m}$<br>$\Delta z \approx 25\ \mathrm{m}$ | Cloud-base transition layer, lateral entrainment, moist $L_T$, and subgrid cloud fraction |
+| **LES-DC** | Deep convection and cold pools (RCE / GATE; Bryan et al., 2003) | $32 \times 32 \times 20\ \mathrm{km}$ | $\Delta x \approx 62.5\ \mathrm{m}$<br>$\Delta z = 40\text{--}250\ \mathrm{m}$ | Deep convective core and cold-pool Level 4 closures, $L_T, L_B$, and double counting |
+| **LES-Cu** | Trade-wind shallow cumulus (BOMEX / RICO; Siebesma et al., 2003) | $12.8 \times 12.8 \times 4\ \mathrm{km}$ | $\Delta x = 25\ \mathrm{m}$<br>$\Delta z \approx 25\ \mathrm{m}$ | Cloud-base transition layer, lateral entrainment, moist $L_T$, and partial condensation |
 | **LES-Sc** | Marine stratocumulus (DYCOMS-II; Stevens et al., 2005) | $6.4 \times 6.4 \times 1.5\ \mathrm{km}$ | $\Delta x = 12.5\ \mathrm{m}$<br>$\Delta z = 5\ \mathrm{m}$ near cloud top | Cloud-top radiative cooling, inversion entrainment $L_B$, and buoyancy-flux closure |
 | **LES-SBL** | Nocturnal stable boundary layer (GABLS1; Beare et al., 2006) | $1.0 \times 1.0 \times 0.4\ \mathrm{km}$ | $\Delta x = 2.0\ \mathrm{m}$<br>$\Delta z = 2\text{--}3\ \mathrm{m}$ | Strong-stability $L_B$ ceiling, critical Richardson behavior, and low-level jet |
 
-### 7.4 Coarse-Graining *a priori* and *a posteriori* Evaluation Protocol
+### 7.4 Decoupled Evaluation Protocol for Level-4 Approximations and $L_M$
 
-1. **Direct Extraction of Effective Length Scale (*a priori*)**:
-   Spatially box-filter 3D moist LES fields onto CRM grid spacings $\Delta_{\mathrm{CRM}} \in \{0.25, 0.5, 1.0, 2.0, 4.0\}\ \mathrm{km}$ ($\widetilde{\phi}$), compute subfilter TKE $e_{\mathrm{sub}} = \frac{1}{2}(\widetilde{u_i u_i} - \widetilde{u}_i \widetilde{u}_i) + \widetilde{e}_{\mathrm{SGS}}$ and total dissipation rate $\varepsilon_{\mathrm{tot}} = \varepsilon_{\mathrm{res}} + \widetilde{\varepsilon}_{\mathrm{SGS}}$, and diagnose the exact effective MYNN length scale:
+1. **Term-by-Term Audit of Level 4 to Level 3 / Level 2.5 Approximations**:
+   Spatially box-filter 3D moist LES fields onto the AOBA child-domain spacing $\Delta_{\mathrm{CRM}} = 1.25\ \mathrm{km}$ (and comparison scales $\{0.25, 0.5, 1.0, 2.0, 4.0\}\ \mathrm{km}$, denoted $\widetilde{\phi}$) to compute exact subfilter Reynolds stresses $\tau_{ij} = \widetilde{u_i u_j} - \widetilde{u}_i\widetilde{u}_j$, conserved-scalar fluxes and variances ($\theta_l, q_t$), pressure–strain and pressure–scalar correlations, third-moment transport, and moist buoyancy flux $\widetilde{w\theta_v} - \widetilde{w}\widetilde{\theta}_v$. Substituting the LES-diagnosed effective length scale $L_{\mathrm{eff}}$ directly into the Level 2.5/3 algebraic stability functions ($S_M, S_H$) and partial-condensation conversion isolates **structural Level-4 approximation errors and realizability violations free of length-scale error**.
+2. **Independent Evaluation of Effective Length Scale $L_{\mathrm{eff}}$ vs. MYNN $L_M$**:
+   From subfilter TKE $e_{\mathrm{sub}} = \frac{1}{2}(\widetilde{u_i u_i} - \widetilde{u}_i \widetilde{u}_i) + \widetilde{e}_{\mathrm{SGS}}$ and total dissipation rate $\varepsilon_{\mathrm{tot}} = \varepsilon_{\mathrm{res}} + \widetilde{\varepsilon}_{\mathrm{SGS}}$, compute the exact effective MYNN length scale:
 
    $$
    L_{\mathrm{eff}}(z; \Delta_{\mathrm{CRM}}) = \frac{\left(2 e_{\mathrm{sub}}\right)^{3/2}}{B_1\,\varepsilon_{\mathrm{tot}}},
    $$
 
-   where $B_1 = 24.0$ is the MYNN dissipation closure constant (Nakanishi & Niino, 2009). Compare $L_{\mathrm{eff}}(z; \Delta_{\mathrm{CRM}})$ directly against MYNN $L_M$ (and individual components $L_S, L_T, L_B$) evaluated on the identical coarse-grained state across all four regimes and filter widths to quantify structural biases and formulate a scale-aware length-scale law $L_M(\Delta_{\mathrm{CRM}}, z_i, N_m)$.
-2. **Twin-Core *a posteriori* Verification and OSSP Integration**:
-   Implement the revised scale-aware $L_M$ formulation in AOBA's CRM ($\Delta x = 1.25\ \mathrm{km}, 4.0\ \mathrm{km}$), verify *a posteriori* reduction of biases in cloud water, cloud fraction, vertical mass flux, and entrainment rate against the four LES benchmarks, and propagate the validated closure to the global coupled `AG6z64 + OG7z64` OSSP teacher CRM.
+   where $B_1 = 24.0$ is the MYNN dissipation closure constant (Nakanishi & Niino, 2009). Compare $L_{\mathrm{eff}}(z; \Delta_{\mathrm{CRM}})$ against MYNN $L_M$ (and individual components $L_S, L_T, L_B$) across every archived regime, edge case, and filter scale to quantify moist-buoyancy and gray-zone biases.
+3. **Minimal-Revision *a posteriori* Verification and Global Integration**:
+   Retain existing MYNN formulations unaltered wherever they agree with LES within uncertainty, and introduce realizability-preserving moist or scale-aware revisions strictly where Level-4 approximations or $L_M$ exhibit systematic breakdown. Verify *a posteriori* error reduction and stability (cloud water, cloud fraction, vertical mass flux, entrainment rate) across the full offline `1.25 km` ensemble before promoting the updated closure to the global coupled `AG6z64 + OG7z64` OSSP teacher CRM.
 
 ### 7.5 Implementation and Execution Schedule
 
-1. **Phase 1 — 3D LES SGS Kernels and Dry Validation (~2 weeks)**: Implement fused Metal/CUDA kernels for `crm_sgs_scheme` (`"deardorff_tke"`, `"smagorinsky_lilly"`) and the stretched-grid standalone driver; verify dry convective boundary-layer and `LES-SBL` (GABLS1) statistics against published LES ensembles (Beare et al., 2006).
-2. **Phase 2 — Moist Three-Regime LES Reference Database (~1 month)**: Integrate `LES-Cu` (BOMEX/RICO), `LES-Sc` (DYCOMS-II), and `LES-DC` (RCE/cold pools) at $512 \times 512 \times 128$ on ES4 A100 nodes, confirming $-5/3$ inertial-subrange spectra and $> 80\%$ resolved TKE fractions.
-3. **Phase 3 — Coarse-Grained $L_{\mathrm{eff}}$ Analysis and Scale-Aware MYNN Revision (~2 weeks)**: Derive and validate the scale-aware moist $L_M$ formulation across filter scales $\Delta_{\mathrm{CRM}}$ and integrate into AOBA's embedded CRM and global OSSP teacher.
+1. **Phase 1 — 3D LES SGS Kernels, Forcing Recorder, and Offline Replay Driver (~2 weeks)**: Implement fused Metal/CUDA kernels for `crm_sgs_scheme` (`"deardorff_tke"`, `"smagorinsky_lilly"`), the Zarr v3 global child-domain forcing recorder, and the 2D MPI/NCCL halo-exchange offline twin replay driver; verify dry convective boundary-layer and `LES-SBL` (GABLS1) statistics against published LES ensembles (Beare et al., 2006).
+2. **Phase 2 — Global AOBA Forcing Archive and Regime Extraction (~1 week)**: Archive child-domain environmental forcings across a standard global AOBA seasonal cycle and extract the stratified representative and edge/failure-candidate ensemble.
+3. **Phase 3 — Offline Moist LES vs. `1.25 km` CRM Twin Database (~1 month)**: On a multi-GPU cluster, integrate the extracted ensemble (full $30 \times 30\ \mathrm{km}$ moist LES paired with `24 × 24` [`1.25 km`] CRM) and the four canonical anchor cases (`LES-DC`, `LES-Cu`, `LES-Sc`, `LES-SBL`), confirming $-5/3$ inertial-subrange spectra and $> 80\%$ resolved TKE fractions.
+4. **Phase 4 — Decoupled Level-4 / $L_M$ Audit, Minimal Revision, and Global Validation (~2 weeks)**: Separate Level-4 approximation errors from $L_M$ errors via coarse-grained second-moment budgets, implement targeted updates only where breakdowns occur (or confirm adequacy of existing formulations), and validate *a posteriori* across the offline ensemble and coupled global AOBA.

@@ -2,7 +2,7 @@
 
 > **言語 (Language)**: [English (roadmap.md)](roadmap.md) | 日本語
 
-本ドキュメントは、**AOBA**（**A**b initio **O**cean–**B**iosphere–**A**tmosphere Human–Earth System Model）の `v3.2.0` 以降における拡張設計・検証ゲート（第 1〜5 節）、バイアス補正完了後に実施する物理 ESM フラッグシップ実験計画（第 6 節）、および埋め込み 3D CRM 基盤を拡張した湿潤 LES モードと MYNN 混合長スケール $L_M$ 検証計画（第 7 節）を定義します。
+本ドキュメントは、**AOBA**（**A**b initio **O**cean–**B**iosphere–**A**tmosphere Human–Earth System Model）の `v3.2.0` 以降における拡張設計・検証ゲート（第 1〜5 節）、バイアス補正完了後に実施する物理 ESM フラッグシップ実験計画（第 6 節）、および全球子領域の環境強制アーカイブを用いたオフライン湿潤 LES / `1.25 km` CRM ツイン実験による MYNN 近似階層（Level 4 → 2.5/3）・混合長スケール $L_M$ 検証計画（第 7 節）を定義します。
 
 ### 実装済みベースライン（`v3.2.0` コアおよび `v3.3+` テーマ A〜H モジュール）
 
@@ -284,60 +284,75 @@ $$
 
 ---
 
-## 7. 湿潤 LES モード実装・研究計画：単一力学コアによる MYNN 混合長スケール（$L_M$）の第一原理検証
+## 7. 湿潤 LES モード実装・研究計画：全球子領域環境強制アーカイブに基づく MYNN 近似階層（Level 4 → 2.5/3）と混合長スケール（$L_M$）の第一原理検証
 
-### 7.1 動機と科学的な問い
+### 7.1 目的と科学的な問い
 
-雲解像モデル（CRM, $\Delta x \sim 1\text{--}4\ \mathrm{km}$）および全球超パラメタリゼーション（SP/OSSP）における境界層・浅積雲・層積雲・深積雲エントレインメントの再現精度は、サブグリッド乱流クロージャ（MYNN Level 2.5/3; Nakanishi & Niino, 2004, 2009）の**マスター混合長スケール $L_M$** に強く支配される。現行の MYNN 定式化では、接地層スケール $L_S$、乱流境界層スケール $L_T$、および安定成層・浮力スケール $L_B$ の調和平均によって $L_M$ を診断する：
+本研究の目的は、地球システムモデルが遭遇する湿潤条件・極端条件を含むあらゆる大気レジームで破綻しない MYNN 乱流クロージャを構築すること（および現行 MYNN Level 2.5/3 のまま妥当である範囲を第一原理的に確定すること）にある。現行の MYNN（Nakanishi & Niino, 2004, 2009）は Mellor (1973) のフル 2 次モーメント方程式（Level 4）に段階的近似を施し、主に乾燥境界層 LES で定数・長さスケールを校正したスキームである。マスター混合長スケール $L_M$ は、接地層スケール $L_S$、乱流境界層スケール $L_T$、および安定成層・浮力スケール $L_B$ の調和平均として診断される：
 
 $$
 \frac{1}{L_M} = \frac{1}{L_S} + \frac{1}{L_T} + \frac{1}{L_B}.
 $$
 
-しかし、以下の 3 点は従来の別モデル間比較では力学コアや雲微物理の差異と切り分けが困難であった：
+同一の力学コア（RK3-HEVI）・6 クラス 2 モーメント微物理・放射のもとで以下の 3 点を切り分ける：
 
-1. **グレーゾーン（$\Delta x \sim 0.5\text{--}4\ \mathrm{km}$）における $L_M$ の解像度依存性**: 水平格子幅が境界層厚 $z_i$ と同程度になると、MYNN が想定する 1D 鉛直統計平均と陽に解像され始めた 3D 対流・ロール渦が二重計上（double counting）を起こす。
-2. **湿潤浮力と凝結潜熱が $L_B$・$L_T$ に与える影響**: 乾燥境界層を主対象に校正された Nakanishi & Niino (2004, 2009) の長さスケール則が、飽和凝結・蒸発冷却・雲頂放射冷却を伴う浅積雲・層積雲・深積雲コア内部でも成立するかは自明でない。
-3. **DNS ではなく湿潤 LES で十分かつ適切である物理的根拠**: 大気境界層・積雲対流のレイノルズ数は $\mathrm{Re} = U L / \nu \sim 10^8\text{--}10^9$、コルモゴロフ微細スケールは $\eta \sim 0.5\text{--}1\ \mathrm{mm}$ であり、全領域の直接数値シミュレーション（DNS）には $\mathcal{O}(\mathrm{Re}^{9/4}) \sim 10^{18}\text{--}10^{20}$ 格子が必要で物理的に実行不能である。一方、高 $\mathrm{Re}$ 乱流のエネルギー散逸率 $\varepsilon$ は分子粘性 $\nu$ ではなくエネルギー含有渦からのカスケード律速（散逸異常・乱流の第 0 法則）によって決まるため、格子幅 $\Delta$ が慣性小領域に入り全 TKE の 80% 以上を陽に解像する LES（Pope, 2000; 目安 $z_i / \Delta \gtrsim 15\text{--}25$）によって、$L_M$ 検証に必要な $\varepsilon$ およびサブグリッドフラックスを第一原理的に確定できる（※雲端の数 cm〜数 m における液滴衝突・分子混合のみを対象とする場合は別途局所 DNS の課題となる; Mellado, 2017）。
+1. **Mellor (1973) Level 4 から Level 3 / Level 2.5 への近似妥当性**: Rotta 圧力歪み・圧力スカラー再配分近似、Level 2.5 代数安定度関数（$S_M, S_H$）における 3 次モーメント乱流輸送の省略と実現可能性（realizability）境界、保存量共分散（$\overline{w'\theta_l'}, \overline{w'q_t'}, \overline{\theta_l'^2}, \overline{q_t'^2}, \overline{\theta_l'q_t'}$）から湿潤浮力生成項 $(g/\theta_0)\overline{w'\theta_v'}$ への部分凝結変換、およびグレーゾーン（$\Delta x = 1.25\ \mathrm{km}$）での 3D 解像対流との二重計上の有無を項別に評価する。
+2. **マスター混合長スケール $L_M$ の診断則**: 上記の調和平均則が、飽和雲コア、蒸発コールドプール、雲頂放射冷却逆転層、海氷縁リード、および複雑陸面でも系統的破綻なく成立するかを独立に検証する。
+3. **DNS ではなく湿潤 LES で十分かつ適切である物理的根拠**: 大気境界層・積雲対流のレイノルズ数は $\mathrm{Re} = U L / \nu \sim 10^8\text{--}10^9$、コルモゴロフ微細スケールは $\eta \sim 0.5\text{--}1\ \mathrm{mm}$ であり、全領域の直接数値シミュレーション（DNS）には $\mathcal{O}(\mathrm{Re}^{9/4}) \sim 10^{18}\text{--}10^{20}$ 格子が必要で物理的に実行不能である。一方、高 $\mathrm{Re}$ 乱流のエネルギー散逸率 $\varepsilon$ は分子粘性 $\nu$ ではなくエネルギー含有渦からのカスケード律速（散逸異常・乱流の第 0 法則）によって決まるため、格子幅 $\Delta$ が慣性小領域に入り全 TKE の 80% 以上を陽に解像する LES（Pope, 2000; 目安 $z_i / \Delta \gtrsim 15\text{--}25$）によって、Level 4 近似評価および $L_M$ 検証に必要な $\varepsilon$ と 2 次モーメント収支を第一原理的に確定できる（※雲端の数 cm〜数 m における液滴衝突・分子混合のみを対象とする場合は別途局所 DNS の課題となる; Mellado, 2017）。
 
-AOBA の埋め込み 3D 周期境界 CRM（圧縮性非静力学 RK3-HEVI・6 クラス 2 モーメント微物理・RRTMGP 放射）をそのまま湿潤 LES モードへ拡張することで、**力学コア・雲微物理・放射スキームを完全に同一に保ったまま、湿潤 LES（真値）と CRM+MYNN（検証対象）の差分だけを純粋に抽出するツイン実験環境**を構築する。
-
-### 7.2 湿潤 LES モードの実装仕様（単一コードベース拡張）
+### 7.2 湿潤 LES モードと子領域環境強制レコーダの実装仕様
 
 - **3D 等方/異方サブグリッド乱流クロージャの選択スイッチ（`crm_sgs_scheme`）**:
   - 現行の 1D/2.5D MYNN（`"mynn"`）に加え、3D サブグリッドモデルとして (i) 浮力成層補正付き Smagorinsky–Lilly（`"smagorinsky_lilly"`; Lilly, 1962）および (ii) 予報サブグリッド TKE 1.5 次クロージャ（`"deardorff_tke"`; Deardorff, 1980）を TOML パラメータ制御で追加する。
   - 格子フィルタ幅は異方格子補正 $\Delta = (\Delta x\,\Delta y\,\Delta z)^{1/3}$ とし、安定成層下では Deardorff (1980) の浮力制限長 $l_{\mathrm{SGS}} = \min(\Delta,\, 0.76\,\sqrt{e_{\mathrm{SGS}}} / N_m)$（湿潤 Brunt–Väisälä 振動数 $N_m$ を使用）を適用する。
   - 単一ソース融合 Metal/CUDA カーネル（`src/aoba/kernels_crm.py`）に 3D 対称応力テンソル $\tau_{ij} = -2 K_m (S_{ij} - \frac{1}{3}\delta_{ij} S_{kk})$ と 3D スカラーフラックス発散を組み込み、ホットパスにおける Python ループおよび CPU–GPU 同期ゼロを維持する。
-- **高解像度スタンドアロン湿潤 LES ランナー**:
-  - 既存の単体 3D 周期 CRM 実行経路を拡張し、鉛直ストレッチ格子（雲頂逆転層・接地層への局所細分化）、大気大循環強制（大規模鉛直速度 $w_{\mathrm{LS}}$・水平移流傾向・地衡風強制）、およびオンライン空間粗視化（coarse-graining）診断出力（Zarr v3）を統合する。
+- **全球子領域環境強制レコーダとオフライン・ツインドライバ**:
+  - 通常の全球結合 AOBA（`AG6z64 + OG7z64`）積分中に、全子領域へ渡される大規模環境条件（初期・背景鉛直プロファイル $(\rho_d, \theta_m, q_v, q_c, q_i, q_p, u, v)$、親格子大規模移流・放射傾向、MAML 2D 地表面顕熱・潜熱・運動量フラックス不均一性、粗度・アルベド、およびコリオリパラメータ $f$）を Zarr v3 形式で記録する。
+  - 記録した同一の環境強制アーカイブを、オフラインの湿潤 LES と `1.25 km` 標準子領域 CRM（`24 × 24`）の双方へそのまま入力し、鉛直ストレッチ格子・大規模鉛直速度 $w_{\mathrm{LS}}$・オンライン空間粗視化 2 次モーメント診断を同一ドライバ上で実行できるようにする。単一 GPU 実行に加え、2D 水平 MPI/NCCL ハロー交換による領域分割を組み込み、将来の大容量アクセラレータおよびマルチ GPU クラスタ上で子領域全体（$30 \times 30\ \mathrm{km}$）を高解像度積分できる設計とする。
   - すべての SGS 定数（$C_s$, $C_k$, $C_\varepsilon$, $\mathrm{Pr}_t$ 等）は `config/aoba_default.toml` および `src/aoba/params.py` に登録し、ソースコード直書きを排除する。
 
-### 7.3 計算資源見積もりと 4 レジーム LES ベンチマークスイート
+### 7.3 全球 AOBA 環境強制アーカイブ駆動の 3 段階オフライン・ツイン実験設計
 
-単一 NVIDIA A100-40GB 上での実用的最大格子数は約 **$512 \times 512 \times 128$**（$\approx 3.35 \times 10^7$ 格子点、VRAM 約 `29 GB`）である。この単一 GPU メモリ上限のもとで、領域サイズを対象境界層・雲レジームに合わせて設定する 4 ケースの LES ベンチマークスイートを実行する（複数 GPU・MPI 領域分割により $30 \times 30\ \mathrm{km}$ 広域と $\Delta x \approx 15\text{--}25\ \mathrm{m}$ の同時達成へ拡張する経路も保持する）：
+理想化された標準ケースだけに頼ると、実大気で MYNN が破綻する遷移・極端条件を見落とす恐れがある。そのため、全球 AOBA の通常実行から全子領域の環境条件を網羅的にアーカイブした上で、同一環境強制のもとで湿潤 LES と `1.25 km` CRM のオフライン・ツイン計算を行う：
+
+```mermaid
+flowchart LR
+    A["Stage 1: 全球 AOBA 通常ラン (AG6z64+OG7z64)"] -->|"全子領域の大規模環境条件を記録"| B["子領域環境強制アーカイブ (代表レジーム + 極端・破綻候補)"]
+    B -->|"同一環境強制でオフライン積分"| C["湿潤 LES (30x30km 子領域一致, dx=10-50m, マルチGPU対応)"]
+    B -->|"同一環境強制でオフライン積分"| D["現行子領域 CRM (24x24, dx=1.25km + MYNN)"]
+    C -->|"1.25km 粗視化・2次モーメント収支"| E["Level 4->2.5/3 近似検証 & L_M 検証"]
+    D --> E
+    E -->|"破綻域のみ最小限改訂 (妥当域は維持)"| F["ロバスト湿潤 MYNN -> 全球 AOBA 還元"]
+```
+
+- **Stage 1（全球子領域環境条件の網羅記録とレジーム抽出）**: 季節サイクルを通じた全子領域の環境強制をアーカイブし、層化クラスタリングで代表レジーム（貿易風浅積雲、海洋性層積雲、熱帯深積雲・スコールライン、寒気吹き出し、海氷縁リード、乾燥対流境界層、夜間安定境界層、MAML 陸面・都市海岸線）を抽出する。同時に、強シア、急峻逆転層、急激な相変化、MYNN 実現可能性クランプ作動セルなどの**破綻候補（エッジケース）**を重点抽出する。
+- **Stage 2（同一環境条件下での湿潤 LES vs. `1.25 km` CRM オフライン・ツイン計算）**: 抽出した各環境条件のもとで、力学コア（RK3-HEVI）・6 クラス 2 モーメント微物理・放射を完全一致させたまま、単一 GPU や特定世代（A100 等）のメモリ容量に縛られないマルチ GPU 2D 水平領域分割（または将来の大容量 GPU ノード）を用いて、(i) AOBA の `24 × 24`（$\Delta x = 1.25\ \mathrm{km}$）子領域と**完全に同一の $30 \times 30\ \mathrm{km}$ 周期水平領域および 2D MAML 地表面不均一性**を $\Delta x \approx 10\text{--}50\ \mathrm{m}$（例：$600^2\text{--}3000^2 \times 128\text{--}256$ 鉛直ストレッチ層）で解像する湿潤 LES と、(ii) 現行標準の `24 × 24`（$\Delta x = 1.25\ \mathrm{km}$）CRM+MYNN をオフライン並行積分し、領域サイズの違いによるバイアスを原理的に排除する。併せて、以下の国際標準 4 ケースを外部検証アンカーとして実行する：
 
 | ケース | 対象レジーム（標準プロトコル） | 領域サイズ ($L_x \times L_y \times L_z$) | 解像度 ($\Delta x, \Delta z$) | 検証対象とする MYNN 要素 |
 | :--- | :--- | :--- | :--- | :--- |
-| **LES-DC** | 深積雲対流・コールドプール（RCE / GATE 型; Bryan et al., 2003） | $32 \times 32 \times 20\ \mathrm{km}$ | $\Delta x \approx 62.5\ \mathrm{m}$<br>$\Delta z = 40\text{--}250\ \mathrm{m}$ | 深い湿潤対流コア・コールドプール前面の $L_T, L_B$ とグレーゾーン二重計上 |
-| **LES-Cu** | 貿易風浅積雲（BOMEX / RICO 型; Siebesma et al., 2003） | $12.8 \times 12.8 \times 4\ \mathrm{km}$ | $\Delta x = 25\ \mathrm{m}$<br>$\Delta z \approx 25\ \mathrm{m}$ | 雲底移行層・側方エントレインメントにおける湿潤 $L_T$ と雲量診断 |
+| **LES-DC** | 深積雲対流・コールドプール（RCE / GATE 型; Bryan et al., 2003） | $32 \times 32 \times 20\ \mathrm{km}$ | $\Delta x \approx 62.5\ \mathrm{m}$<br>$\Delta z = 40\text{--}250\ \mathrm{m}$ | 深い湿潤対流コア・コールドプール前面の Level 4 近似・$L_T, L_B$ と二重計上 |
+| **LES-Cu** | 貿易風浅積雲（BOMEX / RICO 型; Siebesma et al., 2003） | $12.8 \times 12.8 \times 4\ \mathrm{km}$ | $\Delta x = 25\ \mathrm{m}$<br>$\Delta z \approx 25\ \mathrm{m}$ | 雲底移行層・側方エントレインメントにおける湿潤 $L_T$ と部分凝結変換 |
 | **LES-Sc** | 海洋性層積雲（DYCOMS-II 型; Stevens et al., 2005） | $6.4 \times 6.4 \times 1.5\ \mathrm{km}$ | $\Delta x = 12.5\ \mathrm{m}$<br>雲頂付近 $\Delta z = 5\ \mathrm{m}$ | 雲頂放射冷却・逆転層エントレインメントにおける $L_B$ と浮力フラックス閉包 |
 | **LES-SBL** | 夜間安定境界層（GABLS1 型; Beare et al., 2006） | $1.0 \times 1.0 \times 0.4\ \mathrm{km}$ | $\Delta x = 2.0\ \mathrm{m}$<br>$\Delta z = 2\text{--}3\ \mathrm{m}$ | 強安定成層下の $L_B$ 上限・臨界リチャードソン数・低層ジェット |
 
-### 7.4 粗視化解析による *a priori*・*a posteriori* 検証プロトコル
+### 7.4 Level 4 近似階層と混合長スケール $L_M$ の分離検証プロトコル
 
-1. **真の散逸率と有効混合長スケールの直接抽出（*a priori* 検証）**:
-   湿潤 LES の 3D 出力を CRM 格子幅 $\Delta_{\mathrm{CRM}} \in \{0.25, 0.5, 1.0, 2.0, 4.0\}\ \mathrm{km}$ へ空間ボックスフィルタリング（$\widetilde{\phi}$）し、フィルタ済み TKE $e_{\mathrm{sub}} = \frac{1}{2}(\widetilde{u_i u_i} - \widetilde{u}_i \widetilde{u}_i) + \widetilde{e}_{\mathrm{SGS}}$ および総エネルギー散逸率 $\varepsilon_{\mathrm{tot}} = \varepsilon_{\mathrm{res}} + \widetilde{\varepsilon}_{\mathrm{SGS}}$ から、MYNN 散逸関係式に対応する**真の有効混合長スケール $L_{\mathrm{eff}}$** を直接評価する：
+1. **Level 4 → Level 3 / Level 2.5 クロージャ近似の項別検証**:
+   湿潤 LES の 3D 出力を AOBA 子領域幅 $\Delta_{\mathrm{CRM}} = 1.25\ \mathrm{km}$（および比較用の $\{0.25, 0.5, 1.0, 2.0, 4.0\}\ \mathrm{km}$）へ空間ボックスフィルタリング（$\widetilde{\phi}$）し、サブフィルタレイノルズ応力 $\tau_{ij} = \widetilde{u_i u_j} - \widetilde{u}_i\widetilde{u}_j$、保存スカラーフラックス・分散（$\theta_l, q_t$）、圧力歪み・圧力スカラー相関、3 次モーメント輸送、および真の湿潤浮力フラックス $\widetilde{w\theta_v} - \widetilde{w}\widetilde{\theta}_v$ を直接算出する。まず次項で LES から抽出した真の有効混合長 $L_{\mathrm{eff}}$ を代入した状態で Level 2.5/3 の代数安定度関数（$S_M, S_H$）と部分凝結浮力変換の予測フラックスを評価し、**長さスケールの誤差を混入させずに Level 4 からの近似誤差・実現可能性破綻だけを切り分ける**。
+2. **真の有効混合長スケール $L_{\mathrm{eff}}$ と MYNN $L_M$ の独立検証**:
+   フィルタ済み TKE $e_{\mathrm{sub}} = \frac{1}{2}(\widetilde{u_i u_i} - \widetilde{u}_i \widetilde{u}_i) + \widetilde{e}_{\mathrm{SGS}}$ および総エネルギー散逸率 $\varepsilon_{\mathrm{tot}} = \varepsilon_{\mathrm{res}} + \widetilde{\varepsilon}_{\mathrm{SGS}}$ から、MYNN 散逸関係式に対応する真の有効混合長スケール $L_{\mathrm{eff}}$ を直接評価する：
 
    $$
    L_{\mathrm{eff}}(z; \Delta_{\mathrm{CRM}}) = \frac{\left(2 e_{\mathrm{sub}}\right)^{3/2}}{B_1\,\varepsilon_{\mathrm{tot}}},
    $$
 
-   ここで $B_1 = 24.0$ は MYNN の散逸定数（Nakanishi & Niino, 2009）である。この $L_{\mathrm{eff}}(z; \Delta_{\mathrm{CRM}})$ と、同一の粗視化プロファイルから診断した MYNN の $L_M$（および $L_S, L_T, L_B$ 各成分）を全 4 レジーム・全 $\Delta_{\mathrm{CRM}}$ にわたって定量比較し、スケール認識型混合長則 $L_M(\Delta_{\mathrm{CRM}}, z_i, N_m)$ の系統誤差を特定する。
-2. **同一力学コアによる *a posteriori* 検証と全球 OSSP への還元**:
-   *a priori* 解析から導出した改良型・スケール認識型 $L_M$（例：グレーゾーン混合長遷移則および湿潤浮力長補正）を AOBA の CRM（$\Delta x = 1.25\ \mathrm{km}, 4.0\ \mathrm{km}$）へ実装し、4 ケースの LES 基準プロファイル（雲水量・雲量・鉛直質量フラックス・エントレインメント率）に対する *a posteriori* 誤差削減を検証した上で、全球結合 `AG6z64 + OG7z64`（OSSP 教師 CRM）へ反映する。
+   ここで $B_1 = 24.0$ は MYNN の散逸定数（Nakanishi & Niino, 2009）である。全抽出レジーム・全破綻候補・全 $\Delta_{\mathrm{CRM}}$ にわたり $L_{\mathrm{eff}}$ と MYNN の $L_M$（および $L_S, L_T, L_B$ 各成分）を比較し、湿潤浮力やグレーゾーン解像度に対する系統誤差を特定する。
+3. **最小改訂原則に基づく *a posteriori* 検証と全球還元**:
+   現行 MYNN が LES 不確実性内で妥当なレジームでは無用な複雑化を避けて定式化を維持し、Level 4 近似または $L_M$ に系統的破綻が確認された箇所のみ実現可能性を保証する湿潤・スケール認識型アップデートを導入する。同一の環境強制アーカイブ上のオフライン `1.25 km` CRM 全アンサンブルで *a posteriori* 誤差削減と無破綻性（雲水量・雲量・鉛直質量フラックス・エントレインメント率）を確認したのち、全球結合 `AG6z64 + OG7z64`（OSSP 教師 CRM）へ還元する。
 
 ### 7.5 実装・実験スケジュール
 
-1. **Phase 1：3D LES SGS カーネル実装と乾燥検証（〜2 週間）**: `crm_sgs_scheme`（`"deardorff_tke"`, `"smagorinsky_lilly"`）の融合 Metal/CUDA カーネルと単体高解像度ランナーを実装し、乾燥対流境界層および `LES-SBL`（GABLS1）で既報 LES アンサンブル（Beare et al., 2006）と整合することを確認する。
-2. **Phase 2：湿潤 3 レジーム LES 基準データベース構築（〜1 ヶ月）**: ES4 A100 ノード上で `LES-Cu`（BOMEX/RICO）・`LES-Sc`（DYCOMS-II）・`LES-DC`（RCE/コールドプール）を $512 \times 512 \times 128$ 格子で積分し、解像度収束（慣性小領域 $-5/3$ スペクトルと解像 TKE 比 $> 80\%$）を確認する。
-3. **Phase 3：粗視化 $L_{\mathrm{eff}}$ 解析とスケール認識型 MYNN $L_M$ 改訂（〜2 週間）**: 複数 $\Delta_{\mathrm{CRM}}$ に対する $L_{\mathrm{eff}}$ と MYNN $L_M$ の乖離を定式化し、スケール認識型 $L_M$ を AOBA 埋め込み CRM および全球 OSSP 教師へ統合・検証する。
+1. **Phase 1：3D LES SGS カーネル・強制レコーダ・オフライン再生ドライバ実装（〜2 週間）**: `crm_sgs_scheme`（`"deardorff_tke"`, `"smagorinsky_lilly"`）の融合 Metal/CUDA カーネル、全球子領域環境強制レコーダ（Zarr v3）、および 2D MPI/NCCL ハロー交換対応のオフライン・ツイン再生ドライバを実装し、乾燥対流境界層および `LES-SBL`（GABLS1）で既報 LES アンサンブル（Beare et al., 2006）と整合することを確認する。
+2. **Phase 2：全球 AOBA 環境強制アーカイブ構築とレジーム抽出（〜1 週間）**: 通常の全球 AOBA ランから季節サイクルを通じた全子領域の環境条件を記録し、層化代表レジームと極端・破綻候補ケースを抽出する。
+3. **Phase 3：湿潤 LES vs. `1.25 km` CRM オフライン・ツイン積分データベース構築（〜1 ヶ月）**: マルチ GPU クラスタ上で、抽出アンサンブル（子領域と同一の $30 \times 30\ \mathrm{km}$ 領域を解像する湿潤 LES vs. `24 × 24`［`1.25 km`］CRM）および国際標準 4 ケース（`LES-DC`, `LES-Cu`, `LES-Sc`, `LES-SBL`）を並行積分し、慣性小領域 $-5/3$ スペクトルと解像 TKE 比 $> 80\%$ を確認する。
+4. **Phase 4：Level 4 → 2.5/3 近似項と $L_M$ の分離検証・最小改訂・全球還元（〜2 週間）**: 粗視化 2 次モーメント収支から Level 4 近似誤差と $L_M$ 誤差を分離診断し、破綻域への最小限アップデート（または現行妥当性の実証）をオフライン全アンサンブルおよび全球 AOBA 結合ランで検証する。
