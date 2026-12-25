@@ -47,6 +47,7 @@ Core time-stepping runs in `float32` for memory-bandwidth efficiency across cons
   - Zalesak FCT flux-form transport for tracers,
   - semi-implicit or implicit solves (`(I + dt * L)`) for stiff drag, diffusion, and settling, and
   - exact exponential integration (`-expm1(-k * dt)`) for linear relaxation, decay, and scavenging.
+- **No clamp-driven physics (formulation bounds vs. emergency safety valves)**: Use `max`, `min`, `clamp`/`clip`, and bounded activation ceilings inside tendencies or ML closures only when they represent a genuine governing physical, chemical, ecological, or exact conservation law (such as Farquhar co-limitation $\min(A_c, A_j, A_p)$, exact mass/energy partition fractions in $[0, 1]$, non-negativity $q \ge 0$, Second-Law radiative bounds, or FCT Courant emptying bounds). Numerical safety valves (overflow/underflow `exp` guards, `isfinite` checks, extreme Mach breakdown limits) must sit far outside physically reachable states—including intense convection and warm/paleo/planetary climates—and operate with near-zero hit rate during normal runs. Do not add arbitrary magic caps (e.g., fixed upper limits on $q_v$, hydrometeors, or $|w|$) that clip extremes or break conservation, and do not allow state variables, tendencies, or ML outputs to steadily saturate a guard; treat recurring hits as a missing physical pathway, formulation error, or stability (e.g., CFL) bug and fix the root cause.
 
 ## 4. Parameter Registry, Literature Registry & Bilingual Documentation
 

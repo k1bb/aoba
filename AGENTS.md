@@ -22,6 +22,7 @@ Instructions for AI coding agents and automated contributors working in this rep
 
 - **`float32` safeguards**: Use increment/flux-difference tridiagonal diffusion, Neumaier/Kahan summation (`_kahan_add`) for slow tendencies on large reservoirs, anomaly-form advection, `float64` hydrostatic initialization and global reductions, and exact `-torch.expm1(-k * dt)` / `log1p`.
 - **No explicit Forward Euler**: Never use `x += dt * f(x)` for oscillatory, advective, dispersive, Coriolis, wave, or stiff tendencies. Use RK3-HEVI, Zalesak FCT, semi-implicit/implicit solves, or exact exponential integration.
+- **No clamp-driven physics**: Use `max`/`min`/`clamp` or bounded activation ceilings as active tendency operators **only** when part of the governing physical/mathematical formulation (e.g., Farquhar `min(A_c, A_j, A_p)`, exact `[0, 1]` mass/energy partitions, `q >= 0` non-negativity, FCT Courant bounds). Numerical overflow/NaN safety valves must sit far outside reachable physical regimes (including extreme storms and warm/paleo/planetary climates) with ~0% hit rate in operation. Never add arbitrary magic caps or let tendencies/ML outputs steadily saturate a guard—treat recurring guard hits as formulation or CFL bugs and fix the root cause.
 
 ## Parameters, References & Bilingual Docs
 

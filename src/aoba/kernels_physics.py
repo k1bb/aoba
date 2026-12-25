@@ -8806,7 +8806,7 @@ inline void aoba_qsat_cc_step(
 }
 
 kernel void crm_distill_closure_col(
-    device const float* raw_prof     [[buffer(0)]],  // [N, 8, nz] or [8, nz, N]
+    device const float* raw_prof     [[buffer(0)]],  // [N, 9, nz] or [9, nz, N]
     device const float* raw_scal     [[buffer(1)]],  // [N, 3]
     device const float* rho_d        [[buffer(2)]],  // [nz, N]
     device const float* dz_c         [[buffer(3)]],  // [nz, N]
@@ -8852,7 +8852,7 @@ kernel void crm_distill_closure_col(
     ulong N_u = ulong(N);
     ulong nz_u = ulong(nz);
     ulong c_u = ulong(c);
-    ulong rp_base = c_u * 8ul * nz_u;
+    ulong rp_base = c_u * 9ul * nz_u;
     ulong rs_base = c_u * 3ul;
     ulong plane = nz_u * N_u;
 #define RP_LOAD(f_idx, k_idx) (is_soa ? raw_prof[(ulong(f_idx) * nz_u + ulong(k_idx)) * N_u + c_u] : raw_prof[rp_base + ulong(f_idx) * nz_u + ulong(k_idx)])
@@ -8879,6 +8879,7 @@ kernel void crm_distill_closure_col(
     float fv_below = tau_y * dt;
     float q_out_pl_cur = 0.0f;
     float q_ice_pl_cur = 0.0f;
+    float dq_det_pl_cur = 0.0f;
     float the_cmax = 0.0f;
 
     for (uint k = 0u; k < kl; ++k) {
@@ -8913,6 +8914,9 @@ kernel void crm_distill_closure_col(
         float fv_int_k = 0.0f;
         float q_out_pl_next = 0.0f;
         float q_ice_pl_next = 0.0f;
+        float dq_det_pl_next = 0.0f;
+        float m_in_k = m_prev;
+        float m_out_k = 0.0f;
 
         if (k + 1u < kl) {
             ulong idx1 = ulong(k + 1u) * N_u + c_u;
@@ -8958,6 +8962,7 @@ kernel void crm_distill_closure_col(
 
             float f_out_u = aoba_sigmoid(RP_LOAD(2u, k + 1u));
             float dq_out_u = f_out_u * dq_cond_u;
+            float dq_det_u = (1.0f - f_out_u) * dq_cond_u;
             float q_u_next = max(q_u_mix - dq_out_u, 0.0f);
             float l_out_u = l_v0 + f_sed * (1.0f - om_u1) * l_f0;
             float th_u_next = th_u_mix + (l_out_u / (cp_d * ex_k1)) * dq_out_u;
@@ -8973,6 +8978,8 @@ kernel void crm_distill_closure_col(
             float inv_dm1 = 1.0f / dm_k1;
             q_out_pl_next = (m_up_k * dq_out_u) * inv_dm1;
             q_ice_pl_next = (m_up_k * dq_out_u * (1.0f - om_u1)) * inv_dm1;
+            dq_det_pl_next = dq_det_u;
+            m_out_k = m_up_k;
 
             if (has_flux) {
                 out_flux[1u * plane + idx] = m_up_k;
@@ -9017,7 +9024,10 @@ kernel void crm_distill_closure_col(
         float s_q = disp_k * qn_tr;
         float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
         float q_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam0) * aoba_softplus(z_sub)) : q_eq;
-        float q_cond_tot = min(qn_tr, max(q_eq, q_cond_pdf));
+        float q_cld_det_k = (max(m_in_k - m_out_k, 0.0f) * dq_det_pl_cur) * inv_dm_k;
+        float q_cld_src = min(qn_tr, qc0 + qi0 + q_cld_det_k);
+        float f_ret_k = aoba_sigmoid(RP_LOAD(8u, k));
+        float q_cond_tot = min(qn_tr, max(q_eq, f_ret_k * q_cld_src + q_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);
 
@@ -9066,6 +9076,7 @@ kernel void crm_distill_closure_col(
         fv_below = fv_int_k;
         q_out_pl_cur = q_out_pl_next;
         q_ice_pl_cur = q_ice_pl_next;
+        dq_det_pl_cur = dq_det_pl_next;
     }
 
     // Pass 2 (top-down over 0..kl-1): wet-bulb evaporation, Stefan melting, exact enthalpy & theta_m update
@@ -10645,11 +10656,11 @@ kernel void crm_spatial_head_eval(
 }
 
 kernel void crm_ens_mean_unc_transpose(
-    device const float* pa          [[buffer(0)]],   // [B_c, 8, nz]
+    device const float* pa          [[buffer(0)]],   // [B_c, 9, nz]
     device const float* sa          [[buffer(1)]],   // [B_c, 3]
-    device const float* pb          [[buffer(2)]],   // [B_c, 8, nz]
+    device const float* pb          [[buffer(2)]],   // [B_c, 9, nz]
     device const float* sb          [[buffer(3)]],   // [B_c, 3]
-    device float* p_mean_soa        [[buffer(4)]],   // [8, nz, N_tot]
+    device float* p_mean_soa        [[buffer(4)]],   // [9, nz, N_tot]
     device float* s_mean            [[buffer(5)]],   // [N_tot, 3]
     device float* unc_out           [[buffer(6)]],   // [N_tot]
     constant ulong4& u_dim          [[buffer(7)]],   // [B_c, nz, N_tot, col_off]
@@ -10677,8 +10688,9 @@ kernel void crm_ens_mean_unc_transpose(
     uint col_g = col_off + b_base + l;
     bool col_ok = (l < b_rows);
 
-    for (uint fi = 0u; fi < 2u; ++fi) {
+    for (uint fi = 0u; fi < 3u; ++fi) {
         uint f = w + fi * 4u;
+        if (f >= 9u) continue;
         for (uint k0 = 0u; k0 < nz; k0 += 32u) {
             uint k_len = min(32u, nz - k0);
             uint k_r = k0 + l;
@@ -10687,7 +10699,7 @@ kernel void crm_ens_mean_unc_transpose(
                 float mv = 0.0f;
                 float dv = 0.0f;
                 if (k_ok) {
-                    uint src_i = ((b_base + r) * 8u + f) * nz + k_r;
+                    uint src_i = ((b_base + r) * 9u + f) * nz + k_r;
                     float a = pa[src_i];
                     float b = pb[src_i];
                     a = (isnan(a) || isinf(a)) ? 0.0f : a;
@@ -10724,7 +10736,7 @@ kernel void crm_ens_mean_unc_transpose(
             s_mean[dst_s + j] = 0.5f * (a + b);
             u_scal += fabs(a - b);
         }
-        unc_out[col_g] = u_prof_sum / (8.0f * float(nz)) + u_scal * (1.0f / 3.0f);
+        unc_out[col_g] = u_prof_sum / (9.0f * float(nz)) + u_scal * (1.0f / 3.0f);
     }
 }
 

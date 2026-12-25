@@ -23,7 +23,7 @@ def test_exact_column_conservation_closure() -> None:
     nz, n_col = 32, 64
     dt = 600.0
 
-    raw_prof = torch.randn(n_col, 8, nz) * 2.0
+    raw_prof = torch.randn(n_col, 9, nz) * 2.0
     raw_scal = torch.randn(n_col, 3) * 2.0
 
     rho_d = torch.linspace(1.2, 0.05, nz).unsqueeze(1).expand(nz, n_col).clone()
@@ -1199,7 +1199,7 @@ def test_ossp_learnable_closure_prior_grads_and_mps_parity() -> None:
 
     # 3. CPU vs MPS parity under random logits + exact conservation
     with torch.no_grad():
-        rp_in = torch.randn(n, 8, nz) * 0.5
+        rp_in = torch.randn(n, 9, nz) * 0.5
         rs_in = torch.randn(n, 3) * 0.5
         rq_in = torch.randn(n, nz) * 2.0
         rsc_in = torch.randn(n, 7) * 0.5
@@ -1374,7 +1374,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 60
+    assert CRM_DISTILL_CLOSURE_VERSION == 61
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1417,7 +1417,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
     tgt_s[is_conv, 2] = 0.30
 
     # Optimize raw logits directly through v58 closure + strictly proper MSE loss
-    rp = torch.zeros((1, 8, nz), requires_grad=False)
+    rp = torch.zeros((1, 9, nz), requires_grad=False)
     rp_p = rp.clone()
     rp_p[:, 1, :] = -6.0
     rp_p[:, 3, :] = -1.5
@@ -1457,7 +1457,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 60
+    assert CRM_DISTILL_CLOSURE_VERSION == 61
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1475,7 +1475,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
     z_b = torch.zeros((b,))
     tsfc = torch.full((b,), 295.0)
     torch.manual_seed(99)
-    rp = torch.randn((b, 8, nz)) * 4.0
+    rp = torch.randn((b, 9, nz)) * 4.0
     rs = torch.randn((b, 3)) * 2.0
 
     # 1. Exact Galilean invariance on interior wind increments
@@ -1530,7 +1530,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 60
+    assert CRM_DISTILL_CLOSURE_VERSION == 61
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1682,7 +1682,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 60
+    assert CRM_DISTILL_CLOSURE_VERSION == 61
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1702,7 +1702,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
     tsfc = torch.full((b,), 295.0)
 
     # 1. Extreme rp[3] = +20.0 at RH=30% MUST stay bounded by CV <= 1 logistic tail (no LWP runaway)
-    rp_ext = torch.zeros((b, 8, nz))
+    rp_ext = torch.zeros((b, 9, nz))
     rp_ext[:, 0, :] = -10.0
     rp_ext[:, 1, :] = -10.0
     rp_ext[:, 2, :] = -10.0
@@ -1723,7 +1723,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
     assert z_0 < -4.0
 
     # 2. Zero f_cld -> q_cld gradient leakage AND un-attenuated thin-cloud f_cld at 1e-9 < q_cld < 1e-7
-    rp_thin = torch.zeros((1, 8, 1))
+    rp_thin = torch.zeros((1, 9, 1))
     rp_thin[0, 1, 0] = -20.0
     rp_thin[0, 2, 0] = -20.0
     rp_thin[0, 3, 0] = -20.0
@@ -1800,6 +1800,107 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         opt_r.step()
     assert float(r_olr) < 2.0, f"Rad v6 OLR RMSE too large under 50 K/day spike: {float(r_olr):.2f}"
     assert float(r_asr) < 2.0, f"Rad v6 ASR RMSE too large under 50 K/day spike: {float(r_asr):.2f}"
+
+
+def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
+    """Verify CRM v61 straight-through sub-ULP condensation gradients and zero-sync replay outlier filtering."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        GPUReplayBuffer,
+        apply_exact_conservation_closure,
+    )
+
+    assert CRM_DISTILL_CLOSURE_VERSION >= 61
+
+    # 1. Sub-threshold initial q_cond_raw < 1e-9 outputs exact 0.0 forward but non-zero backward gradient into rp[3]
+    rho_1 = torch.full((4, 1), 1.0)
+    dz_1 = torch.full((4, 1), 500.0)
+    ex_1 = torch.tensor([[0.99], [0.97], [0.95], [0.93]])
+    t_1 = torch.full((4, 1), 285.0)
+    p_1 = C.P_REF * torch.pow(ex_1, 3.5)
+    es_1 = C.E_TRIPLE * torch.exp(17.67 * (t_1 - C.T_FREEZE) / (t_1 - 29.65))
+    qs_1 = C.EPS_WATER * es_1 / (p_1 - es_1)
+    qn_sub = 0.85 * qs_1
+    thm_sub = (t_1 * (1.0 + C.RV_OVER_RD * qn_sub)) / ex_1
+    rp_st = torch.zeros((1, 9, 4), requires_grad=True)
+    with torch.no_grad():
+        rp_st[:, 1, :] = -20.0  # isolate subgrid PDF condensation from plume ascent/detrainment
+        rp_st[:, 3, :] = -3.8   # low initial dispersion so q_cond_raw < 1e-9 while z_sub > -60
+        rp_st[:, 8, :] = -20.0
+    rs_st = torch.zeros((1, 3))
+    z_col = torch.zeros((4, 1))
+    z_b = torch.zeros((1,))
+    o_st = apply_exact_conservation_closure(
+        rp_st, rs_st, rho_1, dz_1, ex_1, torch.full((1,), 285.0),
+        thm_sub, qn_sub, z_col, z_col, z_col, z_col, z_col,
+        z_b, z_b, z_b, z_b, 720.0,
+    )
+    assert float(o_st["q_c"].abs().max().item()) == 0.0
+    o_st["q_c"].sum().backward()
+    assert rp_st.grad is not None and torch.isfinite(rp_st.grad[:, 3, :]).all()
+    assert float(rp_st.grad[:, 3, :].abs().min().item()) > 0.0, "Sub-ULP cutoff killed dispersion gradient"
+
+    # 2. GPUReplayBuffer.push filters unphysical/non-conservative outliers (q>=0.95, P>=0.95, |dW|>max(5, 0.5*W_pre))
+    nz = 8
+    buf = GPUReplayBuffer(capacity=1024, nz=nz, device=torch.device("cpu"))
+    b = 8
+    x_ok = torch.zeros((b, buf.d_in))
+    cp_ok = torch.zeros((b, 10, nz))
+    cp_ok[:, 0, :] = 1.0      # rho = 1 kg/m3
+    cp_ok[:, 1, :] = 500.0    # dz = 500 m
+    cp_ok[:, 4, :] = 0.005    # qn_pre
+    cs_ok = torch.zeros((b, 7))
+    tp_ok = torch.zeros((b, 8, nz))
+    tp_ok[:, 1, :] = 0.005    # qn_post == qn_pre (conserved)
+    ts_ok = torch.full((b, 3), 1.0e-5)
+
+    # Inject catastrophic CFL blowups on half the batch
+    tp_bad = tp_ok.clone()
+    ts_bad = ts_ok.clone()
+    tp_bad[0, 1, 0] = 0.98    # unphysical q_n >= 0.95 kg/kg
+    tp_bad[1, 2, 0] = 0.97    # unphysical q_p >= 0.95 kg/kg
+    ts_bad[2, 0] = 0.98       # unphysical precipitation >= 0.95 kg/m2/s
+    tp_bad[3, 1, :] = 0.015   # +40 kg/m2 (+200%) non-conservative jump
+
+    buf.push(x_ok, cp_ok, cs_ok, tp_bad, ts_bad)
+    _, _, _, tp_s, ts_s, _, _, _ = buf.sample(256)
+    assert float(tp_s[:, 1].amax().item()) < 0.01
+
+    # 3. Upper-tropospheric dry anvil retention (RH = 25%) via f_ret=sigmoid(rp[8]) keeps sig(rp[3:disp]) << 0.5
+    rho_a = torch.full((2, 1), 0.35)
+    dz_a = torch.full((2, 1), 500.0)
+    ex_a = torch.tensor([[0.72], [0.70]])
+    t_a = torch.full((2, 1), 228.0)
+    p_a = C.P_REF * torch.pow(ex_a, 3.5)
+    es_a = C.E_TRIPLE * torch.exp(21.875 * (t_a - C.T_FREEZE) / (t_a - 7.66))
+    qs_a = C.EPS_WATER * es_a / (p_a - es_a)
+    qi_a = torch.full((2, 1), 2.8e-6)
+    qn_a = 0.25 * qs_a + qi_a
+    thm_a = (t_a * (1.0 + C.RV_OVER_RD * (0.25 * qs_a))) / ex_a
+    rp_a = torch.zeros((1, 9, 2))
+    rp_a[:, 0, :] = -6.0
+    rp_a[:, 1, :] = -8.0
+    rp_a[:, 2, :] = -8.0
+    rp_a[:, 3, :] = -4.0   # sig(-4) = 0.018 << 0.5 (never slammed into 0.5513 ceiling)
+    rp_a[:, 4, :] = 6.0
+    rp_a[:, 8, :] = 6.0    # retain existing anvil ice
+    o_a = apply_exact_conservation_closure(
+        rp_a, torch.tensor([[-8.0, 0.0, 0.0]]), rho_a, dz_a, ex_a, torch.full((1,), 285.0),
+        thm_a, qn_a, torch.zeros_like(qn_a), torch.zeros_like(qn_a), qi_a,
+        torch.zeros_like(qn_a), torch.zeros_like(qn_a), z_b, z_b, z_b, z_b, 720.0,
+    )
+    assert float(o_a["q_i"].min().item()) > 0.98 * 2.8e-6, "Existing dry-air anvil was destroyed"
+    assert float(torch.sigmoid(rp_a[:, 3, :]).max().item()) < 0.05
+    assert float(tp_s[:, 2].amax().item()) < 0.01
+    assert float((ts_s[:, 0] + ts_s[:, 1]).amax().item()) < 1.0e-3
+
+    # All-invalid push leaves existing clean buffer completely unpoisoned
+    tp_allbad = tp_ok.clone()
+    tp_allbad[:, 1, 0] = float("nan")
+    buf.push(x_ok, cp_ok, cs_ok, tp_allbad, ts_ok)
+    _, _, _, tp_s2, ts_s2, _, _, _ = buf.sample(256)
+    assert torch.isfinite(tp_s2).all() and torch.isfinite(ts_s2).all()
+    assert float(tp_s2[:, 1].amax().item()) < 0.01
 
 
 if __name__ == "__main__":

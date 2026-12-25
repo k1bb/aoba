@@ -1690,11 +1690,11 @@ def _resolve_crm_adv_dt_cap(is_2d_crm: bool, z_crm_top: float, dx_min: float) ->
         dt_cap_base = 17.5 if is_meso_top else (24.0 if is_trop_lid else 25.0)
         u_ref_cfl = 110.0 if is_meso_top else (70.0 if is_trop_lid else 90.0)
         return min(dt_cap_base, 0.85 * dx_min / u_ref_cfl)
-    # 3D CRMs apply Courant-limited WS3 momentum advection and FCT substepping when dt_adv > 24 s,
-    # allowing tropospheric-lid (<= 35 km) RK3-HEVI dynamics to run safely at n_sub=16 (dt_cap_3d=45 s)
-    # while finer grids scale proportionally with dx_min.
-    dt_cap_3d = 17.5 if is_meso_top else (45.0 if is_trop_lid else 25.0)
-    u_l1_3d = 88.0 if is_meso_top else (23.5 if is_trop_lid else 68.0)
+    # 3D CRMs apply Courant-limited WS3 momentum advection and FCT substepping when dt_adv > 24 s;
+    # keep the reference speed matched to actual subtropical/polar jet winds inside active CRM layers
+    # so 3D RK3-HEVI dynamics stay Courant-stable without clamping.
+    dt_cap_3d = 17.5 if is_meso_top else 24.0
+    u_l1_3d = 110.0 if is_meso_top else (85.0 if is_trop_lid else 95.0)
     return min(dt_cap_3d, 0.85 * dx_min / u_l1_3d)
 
 

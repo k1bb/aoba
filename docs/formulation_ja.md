@@ -2715,8 +2715,11 @@ $$
 
 $$
 \begin{aligned}
+q_{\mathrm{cld,det},k} &= \begin{cases} 0, & k = 0, \\ \dfrac{\max(m_{\mathrm{up},k-1/2} - m_{\mathrm{up},k+1/2},\ 0)\,\Delta q_{\mathrm{det},u,k-1/2}}{\Delta m_k}, & k \ge 1, \end{cases} \\
+q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n + q_{\mathrm{cld,det},k}\big), \\
 s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
-q_{\mathrm{cond},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{cond,pdf},k})\big)\,\mathbb{I}[q_{\mathrm{cond},k} > 10^{-9}], \\
+q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ \sigma(r_{8,k})\,q_{\mathrm{cld,src},k} + q_{\mathrm{cond,pdf},k})\big), \\
+q_{\mathrm{cond},k} &= q_{\mathrm{cond,raw},k} + \operatorname{sg}\!\left(q_{\mathrm{cond,raw},k}\,\mathbb{I}[q_{\mathrm{cond,raw},k} > 10^{-9}] - q_{\mathrm{cond,raw},k}\right), \\
 f_{\mathrm{ice},k} &= \begin{cases} 1, & T_{\mathrm{eq},k} \le T_{\mathrm{ice,all}}, \\ \sigma(r_{4,k}), & T_{\mathrm{ice,all}} < T_{\mathrm{eq},k} < T_{\mathrm{freeze}}, \\ 0, & T_{\mathrm{eq},k} \ge T_{\mathrm{freeze}}, \end{cases} \\
 q_{\mathrm{out,strat},k} &= \sigma(r_{2,k})\,q_{\mathrm{cond},k}, \qquad q_{\mathrm{cld},k} = q_{\mathrm{cond},k} - q_{\mathrm{out,strat},k}, \\
 q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1} = q_{\mathrm{cld},k}\,f_{\mathrm{ice},k}, \qquad f_{\mathrm{cld},k} = \mathbb{I}\!\left[\operatorname{detach}(q_{\mathrm{cld},k}) > 10^{-9}\right]\,\sigma(r_{7,k})
@@ -2776,11 +2779,11 @@ $$
 \end{aligned} \tag{8.15c}
 $$
 
-裾の重い雲凝結物・降水分布上で不偏な条件付き期待値を得るため、CRM 代理モデルは 2 つの認識ヘッド $h \in \{a, b\}$ 上で厳密適切 MSE 損失（スケール済みプロファイル、境界層重み付き気温、鉛直温度勾配 $\Delta_z T$、降水・$f_{\mathrm{prec}}$、列平均 $\overline{T}$・$\overline{q_n}$、1 ステップ傾向 $\Delta q_n$・$\Delta T$、相対湿度正規化上部対流圏水分、線形 LWP/IWP/RWP 経路、および気柱平均加熱率）と、$[-10, 10]$ 内で勾配を一切持たないデッドゾーンロジットペナルティを最小化する：
+裾の重い雲凝結物・降水分布上で不偏な条件付き期待値を得るため、CRM 代理モデルは 2 つの認識ヘッド $h \in \{a, b\}$ 上で厳密適切 MSE 損失（スケール済みプロファイル、境界層重み付き気温、鉛直差分 $\Delta_z T, \Delta_z q_n, \Delta_z q_c, \Delta_z q_i, \Delta_z f_{\mathrm{cld}}$、降水・$f_{\mathrm{prec}}$、列平均 $\overline{T}$・$\overline{q_n}$、3 高度帯別雲量平均 $\overline{f}_{\mathrm{cld},b}$、1 ステップ傾向 $\Delta q_n$・$\Delta T$、相対湿度正規化上部対流圏水分、線形 LWP/IWP/RWP 経路、および気柱平均加熱率）と、$[-10, 10]$ 内で勾配を一切持たないデッドゾーンロジットペナルティを最小化する：
 
 $$
 \begin{aligned}
-\mathcal{L}_{\mathrm{CRM}} &= \sum_{m=0}^{7} w_m\,\mathrm{MSE}\big(\hat{P}_m, P_m^{\mathrm{tgt}}\big) + 2\,\mathrm{MSE}_w(\hat{T}, T^{\mathrm{tgt}}) + 1.2\,\mathrm{MSE}(\Delta_z\hat{T}, \Delta_z T^{\mathrm{tgt}}) + \mathcal{L}_{\mathrm{scal}} + \mathcal{L}_{\mathrm{mean}} + \mathcal{L}_{\Delta} + \mathcal{L}_{\mathrm{RH}} + \mathcal{L}_{\mathrm{path}} \\
+\mathcal{L}_{\mathrm{CRM}} &= \sum_{m=0}^{7} w_m\,\mathrm{MSE}\big(\hat{P}_m, P_m^{\mathrm{tgt}}\big) + 2\,\mathrm{MSE}_w(\hat{T}, T^{\mathrm{tgt}}) + 1.2\,\mathrm{MSE}(\Delta_z\hat{T}, \Delta_z T^{\mathrm{tgt}}) + \mathcal{L}_{\Delta_z q} + \mathcal{L}_{\mathrm{scal}} + \mathcal{L}_{\mathrm{mean}} + \mathcal{L}_{\mathrm{band},f} + \mathcal{L}_{\Delta} + \mathcal{L}_{\mathrm{RH}} + \mathcal{L}_{\mathrm{path}} \\
 &\quad + 0.6\,\mathcal{L}_{\mathrm{spatial}} + 10^{-4}\Big(\overline{\max(|p_{\mathrm{both}}| - 10,\ 0)^2} + \overline{\max(|s_{\mathrm{both}}| - 10,\ 0)^2}\Big)
 \end{aligned} \tag{8.15d}
 $$

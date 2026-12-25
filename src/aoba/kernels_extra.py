@@ -12930,10 +12930,10 @@ kernel void crm_pool_reanchor_pre_tg(
             rho_d[idx] = rv;
             r_v[p] = rv;
 
-            float tv = aoba_sane(theta_m[idx], 300.0f, 150.0f, 600.0f);
-            float qvv = aoba_sane(q_v[idx], 0.0f, 0.0f, 0.06f);
-            float qcv = aoba_sane(q_c[idx], 0.0f, 0.0f, 0.015f);
-            float qiv = aoba_sane(q_i[idx], 0.0f, 0.0f, 0.015f);
+            float tv = aoba_sane(theta_m[idx], 300.0f, 50.0f, 1.0e5f);
+            float qvv = max(aoba_sane(q_v[idx], 0.0f, 0.0f, 0.95f), 0.0f);
+            float qcv = max(aoba_sane(q_c[idx], 0.0f, 0.0f, 0.95f), 0.0f);
+            float qiv = max(aoba_sane(q_i[idx], 0.0f, 0.0f, 0.95f), 0.0f);
             thm_v[p] = tv;
             qv_v[p] = qvv;
             qc_v[p] = qcv;
@@ -12943,41 +12943,41 @@ kernel void crm_pool_reanchor_pre_tg(
 
             float qpv;
             if ((flags & 1u) != 0u) {
-                float qrv = clamp(aoba_sane(q_r[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f, 0.02f);
-                float qsv = clamp(aoba_sane(q_s[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f, 0.02f);
-                float qgv = clamp(aoba_sane(q_g[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f, 0.02f);
+                float qrv = max(aoba_sane(q_r[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f);
+                float qsv = max(aoba_sane(q_s[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f);
+                float qgv = max(aoba_sane(q_g[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f);
                 q_r[idx] = qrv; q_s[idx] = qsv; q_g[idx] = qgv;
                 qpv = qrv + qsv + qgv;
                 q_p[idx] = qpv;
             } else {
-                qpv = aoba_sane(q_p[idx], 0.0f, 0.0f, 0.02f);
+                qpv = max(aoba_sane(q_p[idx], 0.0f, 0.0f, 0.95f), 0.0f);
                 q_p[idx] = qpv;
             }
             qp_v[p] = qpv;
 
             if ((flags & 2u) != 0u) {
-                float ncv = clamp(max(aoba_sane(n_c[idx], 0.0f, -3.4e38f, 3.4e38f), qcv / 4.2e-12f), 0.0f, 1.0e10f);
+                float ncv = max(aoba_sane(n_c[idx], 0.0f, 0.0f, 1.0e15f), qcv / 4.2e-12f);
                 n_c[idx] = ncv;
             }
             if ((flags & 4u) != 0u) {
-                float niv = clamp(max(aoba_sane(n_i[idx], 0.0f, -3.4e38f, 3.4e38f), qiv / 1.6e-10f), 0.0f, 1.0e9f);
+                float niv = max(aoba_sane(n_i[idx], 0.0f, 0.0f, 1.0e15f), qiv / 1.6e-10f);
                 n_i[idx] = niv;
             }
 
             if (has_ktop && k >= k_top_crm + 1u) {
                 w[idx] = 0.0f;
             } else {
-                w[idx] = clamp(aoba_sane(w[idx], 0.0f, -35.0f, 35.0f), -35.0f, 35.0f);
+                w[idx] = clamp(aoba_sane(w[idx], 0.0f, -150.0f, 150.0f), -150.0f, 150.0f);
             }
             if (k == nz - 1u) {
                 ulong top_idx = ulong(nz) * M_u + ulong(slot) * ulong(stride_c) + ulong(loc);
-                w[top_idx] = has_ktop ? 0.0f : clamp(aoba_sane(w[top_idx], 0.0f, -35.0f, 35.0f), -35.0f, 35.0f);
+                w[top_idx] = has_ktop ? 0.0f : clamp(aoba_sane(w[top_idx], 0.0f, -150.0f, 150.0f), -150.0f, 150.0f);
             }
 
             sum_r += rv;
             sum_rthm += rv * tv;
             sum_rqci += rv * (qcv + qiv);
-            sum_rqvc += rv * clamp(qvv, 0.0f, 0.06f);
+            sum_rqvc += rv * qvv;
         } else {
             thm_v[p] = 0.0f; qv_v[p] = 0.0f; qc_v[p] = 0.0f; qi_v[p] = 0.0f; qp_v[p] = 0.0f;
         }
@@ -13033,8 +13033,8 @@ kernel void crm_pool_reanchor_pre_tg(
         for (uint p = 0u; p < 4u; ++p) {
             uint loc = lid + p * bdim;
             if (loc < stride_c) {
-                float ta = clamp(thm_v[p] - thm_cm, -12.0f, 12.0f);
-                float qa = clamp(qv_v[p], 0.0f, 0.06f) - qv_cm;
+                float ta = thm_v[p] - thm_cm;
+                float qa = max(qv_v[p], 0.0f) - qv_cm;
                 thm_an[p] = ta;
                 qv_an[p] = qa;
                 sum_ran += r_v[p] * ta;
@@ -13059,22 +13059,20 @@ kernel void crm_pool_reanchor_pre_tg(
         }
         float thm_tgt = thm_cm + alpha_nudg * (thm_h[hk] - thm_cm);
         float thm_an_mean = sm0[0] * inv_sc * inv_rt;
-        float qn_h_k = clamp(qv_h[hk], 0.0f, 0.06f) + clamp(qc_h[hk], 0.0f, 0.015f) + clamp(qi_h[hk], 0.0f, 0.015f);
+        float qn_h_k = max(qv_h[hk], 0.0f) + max(qc_h[hk], 0.0f) + max(qi_h[hk], 0.0f);
         float qv_tgt_tea = max(qn_h_k - q_cond_tea, 0.0f);
-        float tb = clamp(qv_cm + alpha_nudg * (clamp(qv_tgt_tea, 0.0f, 0.06f) - qv_cm), 0.0f, 0.06f);
+        float tb = max(qv_cm + alpha_nudg * (qv_tgt_tea - qv_cm), 0.0f);
         float min_an = sm1[0];
-        float max_an = sm2[0];
+        // Lower-bound-only positivity contraction preserves column water without arbitrary upper clipping.
         float alpha_lo = (min_an < -1.0e-12f) ? clamp(tb / max(-min_an, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
-        float alpha_hi = (max_an >  1.0e-12f) ? clamp((0.06f - tb) / max(max_an, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
-        float alpha_c = min(alpha_lo, alpha_hi);
 
         #pragma unroll
         for (uint p = 0u; p < 4u; ++p) {
             uint loc = lid + p * bdim;
             if (loc < stride_c) {
                 ulong idx = k_off + ulong(loc);
-                float th_n = max(thm_tgt + (thm_an[p] - thm_an_mean), 100.0f);
-                float qv_n = clamp(tb + alpha_c * qv_an[p], 0.0f, 0.06f);
+                float th_n = max(thm_tgt + (thm_an[p] - thm_an_mean), 50.0f);
+                float qv_n = max(tb + alpha_lo * qv_an[p], 0.0f);
                 float qn_n = qv_n + qc_v[p] + qi_v[p];
                 theta_m[idx] = th_n; thm_v[p] = th_n;
                 q_v[idx] = qv_n;     qv_v[p] = qv_n;
@@ -13091,8 +13089,8 @@ kernel void crm_pool_reanchor_pre_tg(
         uint loc = lid + p * bdim;
         if (loc < stride_c) {
             ulong idx = k_off + ulong(loc);
-            float uv = aoba_sane(u[idx], 0.0f, -150.0f, 150.0f);
-            float vv = aoba_sane(v[idx], 0.0f, -150.0f, 150.0f);
+            float uv = aoba_sane(u[idx], 0.0f, -500.0f, 500.0f);
+            float vv = aoba_sane(v[idx], 0.0f, -500.0f, 500.0f);
             u_v[p] = uv; v_v[p] = vv;
             sum_u += uv; sum_v += vv;
         } else {
@@ -13118,8 +13116,8 @@ kernel void crm_pool_reanchor_pre_tg(
     for (uint p = 0u; p < 4u; ++p) {
         uint loc = lid + p * bdim;
         if (loc < stride_c) {
-            float ua = clamp(u_v[p] - u_cm, -25.0f, 25.0f);
-            float va = clamp(v_v[p] - v_cm, -25.0f, 25.0f);
+            float ua = u_v[p] - u_cm;
+            float va = v_v[p] - v_cm;
             u_an[p] = ua; v_an[p] = va;
             sum_ua += ua; sum_va += va;
         } else {
@@ -13334,7 +13332,8 @@ kernel void crm_pool_check_finite_kz_tg(
     if (k == 0u && lid == 0u) {
         float rc = rain_col[slot];
         float sc = snow_col[slot];
-        if (isnan(rc) || isinf(rc) || isnan(sc) || isinf(sc)) ok_loc = 0u;
+        if (isnan(rc) || isinf(rc) || !(rc >= 0.0f && rc < 0.95f)
+            || isnan(sc) || isinf(sc) || !(sc >= 0.0f && sc < 0.95f)) ok_loc = 0u;
     }
     for (uint loc = lid; loc < stride_c; loc += bdim) {
         ulong idx = k_off + ulong(loc);
@@ -13347,18 +13346,20 @@ kernel void crm_pool_check_finite_kz_tg(
         float uv = u[idx];
         float vv = v[idx];
         float wv = w[idx];
-        if (isnan(rv) || isinf(rv) || !(rv > 1.0e-7f && rv < 20.0f)
-            || isnan(tv) || isinf(tv) || !(tv > 100.0f && tv < 1.0e5f)
-            || isnan(qnv) || isinf(qnv) || isnan(qpv) || isinf(qpv)
-            || isnan(qcv) || isinf(qcv) || isnan(qiv) || isinf(qiv)
-            || isnan(uv) || isinf(uv) || !(fabs(uv) < 350.0f)
-            || isnan(vv) || isinf(vv) || !(fabs(vv) < 350.0f)
-            || isnan(wv) || isinf(wv) || !(fabs(wv) < 120.0f)) {
+        if (isnan(rv) || isinf(rv) || !(rv > 1.0e-7f && rv < 100.0f)
+            || isnan(tv) || isinf(tv) || !(tv > 50.0f && tv < 1.0e5f)
+            || isnan(qnv) || isinf(qnv) || !(qnv >= -1.0e-4f && qnv < 0.95f)
+            || isnan(qpv) || isinf(qpv) || !(qpv >= -1.0e-4f && qpv < 0.95f)
+            || isnan(qcv) || isinf(qcv) || !(qcv >= -1.0e-4f && qcv < 0.95f)
+            || isnan(qiv) || isinf(qiv) || !(qiv >= -1.0e-4f && qiv < 0.95f)
+            || isnan(uv) || isinf(uv) || !(fabs(uv) < 500.0f)
+            || isnan(vv) || isinf(vv) || !(fabs(vv) < 500.0f)
+            || isnan(wv) || isinf(wv) || !(fabs(wv) < 150.0f)) {
             ok_loc = 0u;
         }
         if (k == nz - 1u) {
             float wtop = w[ulong(nz) * M_u + slot_off + ulong(loc)];
-            if (isnan(wtop) || isinf(wtop) || !(fabs(wtop) < 120.0f)) ok_loc = 0u;
+            if (isnan(wtop) || isinf(wtop) || !(fabs(wtop) < 150.0f)) ok_loc = 0u;
         }
     }
 

@@ -5730,7 +5730,11 @@ def main() -> None:
                                     _stu_iwp = float(_iwp_c.index_select(0, _t_ids).mean().item())
                                     _lwp_r = _tea_lwp / max(_stu_lwp, 1.0e-4)
                                     _iwp_r = _tea_iwp / max(_stu_iwp, 1.0e-4)
-                                    if bool(_m_tea.any()) and bool(_m_stu.any()):
+                                    _lp_prec = model.rad_cache.get("_last_pool_prec_t") if isinstance(getattr(model, "rad_cache", None), dict) else None
+                                    if _lp_prec is not None and len(_lp_prec) == 2 and int(_lp_prec[0].numel()) > 0:
+                                        _tp_ids, _tp_val = _lp_prec
+                                        _p_r = float(_tp_val.mean().item()) / max(float(_p_c.index_select(0, _tp_ids).mean().item()), 1.0e-4)
+                                    elif bool(_m_tea.any()) and bool(_m_stu.any()):
                                         _p_r = float(_p_c[_m_tea].mean().item()) / max(float(_p_c[_m_stu].mean().item()), 1.0e-4)
                                     _has_par = True
                             elif bool(_m_tea.any()) and bool(_m_stu.any()):
@@ -5740,10 +5744,16 @@ def main() -> None:
                                 _has_par = True
                             if _has_par:
                                 _lt_str = ""
-                                if model.last_lightning is not None and bool(_m_tea.any()) and bool(_m_stu.any()):
+                                if model.last_lightning is not None:
                                     _fl_c = model.last_lightning.flash_tot_cell
-                                    _fl_r = float(_fl_c[_m_tea].mean().item()) / max(float(_fl_c[_m_stu].mean().item()), 1.0e-20)
-                                    _lt_str += f" Light={_fl_r:.2f}x"
+                                    _lt_pair = getattr(model.lightning_distill, "_last_teacher_diag", None) if model.lightning_distill is not None else None
+                                    if _lt_pair is not None and len(_lt_pair) == 2 and int(_lt_pair[0].numel()) > 0:
+                                        _lt_ids, _lt_diag = _lt_pair
+                                        _fl_r = float(_lt_diag.flash_tot_cell.mean().item()) / max(float(_fl_c.index_select(0, _lt_ids).mean().item()), 1.0e-20)
+                                        _lt_str += f" Light={_fl_r:.2f}x"
+                                    elif bool(_m_tea.any()) and bool(_m_stu.any()):
+                                        _fl_r = float(_fl_c[_m_tea].mean().item()) / max(float(_fl_c[_m_stu].mean().item()), 1.0e-20)
+                                        _lt_str += f" Light={_fl_r:.2f}x"
                                 if getattr(model, "last_red_sprites", None) is not None and bool(_m_tea.any()) and bool(_m_stu.any()):
                                     _sp_c = model.last_red_sprites.sprite_rate_cell
                                     _sp_r = float(_sp_c[_m_tea].mean().item()) / max(float(_sp_c[_m_stu].mean().item()), 1.0e-25)

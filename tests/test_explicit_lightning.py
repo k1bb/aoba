@@ -625,7 +625,7 @@ def test_ossp_lightning_conservation_guard_and_zero_closure_params() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 35
+    assert LIGHTNING_DISTILL_VERSION == 36
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     assert not hasattr(st.net, "closure_raw")
@@ -688,7 +688,7 @@ def test_v35_heavy_tailed_zero_jensen_bias() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 35
+    assert LIGHTNING_DISTILL_VERSION == 36
     torch.manual_seed(2026)
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev, lr=5.0e-3)
@@ -889,6 +889,92 @@ def test_ossp_lightning_dual_zone_replay_ema_and_ood_lr() -> None:
     assert (idx_p < 16).sum().item() == 10
     assert (idx_p >= 16).sum().item() == 10
     assert float(wp_p.min().item()) == 1.0
+
+
+def test_v36_async_teacher_presliced_rain_feature_parity() -> None:
+    """Verify Lightning v36 accepts pre-sliced post-Student-CRM teacher features with non-zero rain & riming."""
+    from aoba import constants as C
+    from aoba.lightning import LightningDiagnostics
+    from aoba.lightning_explicit import (
+        LIGHTNING_DISTILL_VERSION,
+        init_lightning_self_distill_state,
+        step_ossp_distilled_lightning,
+    )
+
+    assert LIGHTNING_DISTILL_VERSION >= 36
+    dev = torch.device("cpu")
+    nz, nc, n_t = 12, 16, 4
+    t_idx = torch.tensor([2, 5, 9, 13], device=dev, dtype=torch.int64)
+    s_idx = torch.tensor([i for i in range(nc) if i not in {2, 5, 9, 13}], device=dev, dtype=torch.int64)
+    st = init_lightning_self_distill_state(device=dev, cap_all=64, cap_act=32)
+    st.slot_dwell_age = torch.full((n_t,), 4, device=dev, dtype=torch.int32)
+
+    dz_val = 1500.0
+    z_c = (torch.arange(nz, device=dev, dtype=torch.float32) + 0.5).view(nz, 1).expand(nz, n_t).contiguous() * dz_val
+    dz_c = torch.full((nz, n_t), dz_val, device=dev)
+    t_prof = torch.clamp(298.0 - 6.5e-3 * z_c, min=200.0)
+    p_prof = C.P_REF * torch.pow(t_prof / 298.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    ex_prof = torch.pow(p_prof / C.P_REF, C.KAPPA_D)
+    rho_t = p_prof / (C.R_D * t_prof)
+    thm_t = t_prof / ex_prof
+    qv_t = torch.full((nz, n_t), 4.0e-3, device=dev)
+    qc_t = torch.full((nz, n_t), 5.0e-4, device=dev)
+    qi_t = torch.full((nz, n_t), 4.0e-4, device=dev)
+    qp_t = torch.full((nz, n_t), 6.0e-4, device=dev)
+    rain_t = torch.full((n_t, 2, 2), 2.5e-4, device=dev)  # ~21.6 mm/day
+    snow_t = torch.zeros_like(rain_t)
+    buoy_t = torch.full((n_t,), 0.02, device=dev)
+    ccn_t = torch.full((n_t,), 1.0e8, device=dev)
+    area_cell = torch.full((nc,), 1.0e10, device=dev)
+
+    fl_sub = torch.full((n_t, 2, 2), 5.0e-11, device=dev)
+    pre_diag = LightningDiagnostics(
+        flash_tot_sub=fl_sub,
+        flash_cg_sub=0.2 * fl_sub,
+        f_cg_sub=torch.full_like(fl_sub, 0.2),
+        cold_cloud_km_sub=torch.full_like(fl_sub, 8.0),
+        flash_tot_cell=fl_sub.mean(dim=(-2, -1)),
+        flash_cg_cell=(0.2 * fl_sub).mean(dim=(-2, -1)),
+        n_dep_lnox_sub=torch.zeros_like(fl_sub),
+        n_dep_lnox_cell=torch.zeros((n_t,), device=dev),
+    )
+
+    class _DummyPoolCRM:
+        rho_d = torch.ones((nz, n_t, 2, 2), device=dev)
+
+    step_ossp_distilled_lightning(
+        lightning_scheme="explicit_bulk",
+        explicit_state=None,
+        distill_state=st,
+        teacher_crm=_DummyPoolCRM(),
+        t_idx=t_idx,
+        s_idx=s_idx,
+        rho_host=rho_t,
+        theta_m_host=thm_t,
+        q_v_host=qv_t,
+        q_c_host=qc_t,
+        q_i_host=qi_t,
+        q_p_host=qp_t,
+        z_c_host=z_c,
+        dz_c_host=dz_c,
+        area_cell=area_cell,
+        rain_3d=rain_t,
+        snow_3d=snow_t,
+        buoy_sfc=buoy_t,
+        ny_out=2,
+        nx_out=2,
+        dx_crm=1250.0,
+        dt=720.0,
+        has_pool=True,
+        k_top_trop=nz,
+        ccn_cell=ccn_t,
+        teacher_only=True,
+        precomputed_teacher_out=(pre_diag, None),
+    )
+    assert st.all_ring_size >= 3
+    n_r = st.all_ring_size
+    assert float(st.all_x[:n_r, 0].mean().item()) > 2.5, "Async pre-sliced rain feature missing"
+    assert float(st.all_x[:n_r, 13].mean().item()) > 2.5, "Async pre-sliced riming feature missing"
 
 
 def main() -> None:

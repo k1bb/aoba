@@ -374,7 +374,7 @@ def _closure(nc: int, dtype: torch.dtype = torch.float64, dev: str = "cpu", seed
     qc, qi = 2.0e-4 * (u(nz, nc) - 0.7).clamp(min=0.0) * (temp > 255.0), 5.0e-5 * (u(nz, nc) - 0.6).clamp(min=0.0) * (temp < 265.0)
     exner = (pres / C.P_REF) ** C.KAPPA_D
     f = dict(
-        raw_prof=3.0 * torch.randn(nc, 8, nz, generator=g, dtype=torch.float64), raw_scal=torch.randn(nc, 3, generator=g, dtype=torch.float64),
+        raw_prof=3.0 * torch.randn(nc, 9, nz, generator=g, dtype=torch.float64), raw_scal=torch.randn(nc, 3, generator=g, dtype=torch.float64),
         rho_d=pres / (287.05 * temp), dz_c=dz, exner=exner, temp_sfc=temp[0], thm_post_ls=temp / exner * (1.0 + C.RV_OVER_RD * qv),
         qn_post_ls=qv + qc + qi, qp_pre=q_p * u(nz, nc) ** 4, qc_pre=qc, qi_pre=qi, u_pre=0.0 * qv, v_pre=0.0 * qv,
     )

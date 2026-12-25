@@ -3541,6 +3541,14 @@ def _step_aoba_ogcm_only(
     )
 
 
+def _compute_crm_dyn_substeps(cfg: AOBAConfig, dt: float) -> int:
+    """Derive resolution- and top-height-aware embedded CRM RK3-HEVI dynamic substep count."""
+    u_cfl_ref = 115.0 if float(cfg.z_top) >= 36000.0 else 85.0
+    cfl_lim = 1.20 if (int(cfg.crm_ny) > 1 and int(cfg.crm_nx) > 1) else 1.40
+    n_cfl = math.ceil(u_cfl_ref * max(float(dt), 0.0) / max(cfl_lim * float(cfg.crm_dx), 1.0))
+    return max(int(cfg.n_crm_dyn_substeps), int(n_cfl), 1)
+
+
 def harvest_pending_async_teacher(model: AOBAState) -> None:
     """Wait on any in-flight async OSSP Teacher stream, apply pool writeback, shadow metrics & online training.
 
@@ -3763,6 +3771,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
         model.rad_cache["_sp_gw_mask"] = _gw_mask_full
 
     model.crm_distill.teacher_frac_last = float(t_idx.numel()) / float(max(nc, 1))
+    model.rad_cache["_last_pool_prec_t"] = (t_idx.detach().clone(), (sp_t_rain + sp_t_snow).detach().clone())
     if pend.get("do_lightning") and model.lightning_distill is not None:
         from aoba.lightning_explicit import step_ossp_distilled_lightning
 
@@ -3773,27 +3782,27 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
             teacher_crm=pool.crm,
             t_idx=t_idx,
             s_idx=pend["s_idx"],
-            rho_host=pend["rho_h"],
-            theta_m_host=pend["thm_h"],
-            q_v_host=pend["qv_h"],
-            q_c_host=pend["qc_h"],
-            q_i_host=pend["qi_h"],
-            q_p_host=pend["qp_h"],
-            z_c_host=pend["zc_h"],
-            dz_c_host=pend["dzc_h"],
+            rho_host=pend.get("rho_h_t", pend["rho_h"]),
+            theta_m_host=pend.get("thm_h_t", pend["thm_h"]),
+            q_v_host=pend.get("qv_h_t", pend["qv_h"]),
+            q_c_host=pend.get("qc_h_t", pend["qc_h"]),
+            q_i_host=pend.get("qi_h_t", pend["qi_h"]),
+            q_p_host=pend.get("qp_h_t", pend["qp_h"]),
+            z_c_host=pend.get("zc_h_t", pend["zc_h"]),
+            dz_c_host=pend.get("dzc_h_t", pend["dzc_h"]),
             area_cell=model.mesh.area_cell,
-            rain_3d=pend["rain_h3d"],
-            snow_3d=pend["snow_h3d"],
+            rain_3d=pend.get("rain_h3d_t", pend["rain_h3d"]),
+            snow_3d=pend.get("snow_h3d_t", pend["snow_h3d"]),
             rain_t_3d=rain_t_tile,
             snow_t_3d=snow_t_tile,
-            buoy_sfc=pend["buoy_h"],
+            buoy_sfc=pend.get("buoy_h_t", pend["buoy_h"]),
             ny_out=int(pend["ny_out"]),
             nx_out=int(pend["nx_out"]),
             dx_crm=float(model.cfg.crm_dx),
             dt=dt,
             has_pool=True,
             k_top_trop=pend["k_trop_lt"],
-            ccn_cell=pend["ccn_h"],
+            ccn_cell=pend.get("ccn_h_t", pend["ccn_h"]),
             teacher_post_means=(rho_t_mean, thm_t_post, qv_t_post, qc_t_post, qi_t_post, qp_t_post),
             any_slot_rotated=pend["rotated_flag"],
             teacher_only=True,
@@ -8561,6 +8570,7 @@ def step_aoba_model(
                 and int(model.crm_distill.steps_seen) < int(model.crm_distill.warmup_steps)
             )
         )
+        n_crm_dyn_eff = _compute_crm_dyn_substeps(cfg, dt)
         thm_before_crm = atmos.theta_m if _can_super_ossp_t else atmos.theta_m.clone()
         ccn_aero_cell = model.aerosols.ccn_aero_m3 if model.aerosols is not None else None
         ccn_aero_3d = (
@@ -8659,57 +8669,50 @@ def step_aoba_model(
                 """
                 drho_t = (rho_h - mean_2d(sub_crm.rho_d)).unsqueeze(-1).unsqueeze(-1)
                 sub_crm.rho_d = torch.clamp(torch.nan_to_num(sub_crm.rho_d + drho_t, nan=1.0), min=1.0e-8)
-                sub_crm.theta_m = torch.nan_to_num(sub_crm.theta_m, nan=300.0, posinf=600.0, neginf=150.0)
-                sub_crm.q_v = torch.nan_to_num(sub_crm.q_v, nan=0.0, posinf=0.06, neginf=0.0)
-                sub_crm.q_c = torch.nan_to_num(sub_crm.q_c, nan=0.0, posinf=0.015, neginf=0.0)
-                sub_crm.q_i = torch.nan_to_num(sub_crm.q_i, nan=0.0, posinf=0.015, neginf=0.0)
-                sub_crm.q_p = torch.nan_to_num(sub_crm.q_p, nan=0.0, posinf=0.02, neginf=0.0)
-                sub_crm.u = torch.nan_to_num(sub_crm.u, nan=0.0, posinf=150.0, neginf=-150.0)
-                sub_crm.v = torch.nan_to_num(sub_crm.v, nan=0.0, posinf=150.0, neginf=-150.0)
-                sub_crm.w = torch.clamp(torch.nan_to_num(sub_crm.w, nan=0.0, posinf=35.0, neginf=-35.0), -35.0, 35.0)
+                sub_crm.theta_m = torch.nan_to_num(sub_crm.theta_m, nan=300.0, posinf=1.0e5, neginf=50.0)
+                sub_crm.q_v = torch.clamp(torch.nan_to_num(sub_crm.q_v, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
+                sub_crm.q_c = torch.clamp(torch.nan_to_num(sub_crm.q_c, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
+                sub_crm.q_i = torch.clamp(torch.nan_to_num(sub_crm.q_i, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
+                sub_crm.q_p = torch.clamp(torch.nan_to_num(sub_crm.q_p, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
+                sub_crm.u = torch.nan_to_num(sub_crm.u, nan=0.0, posinf=0.0, neginf=0.0)
+                sub_crm.v = torch.nan_to_num(sub_crm.v, nan=0.0, posinf=0.0, neginf=0.0)
+                sub_crm.w = torch.clamp(torch.nan_to_num(sub_crm.w, nan=0.0, posinf=150.0, neginf=-150.0), -150.0, 150.0)
 
                 inv_rt = 1.0 / torch.clamp(mean_2d(sub_crm.rho_d), min=1.0e-8)
                 inv_rt_b = inv_rt.unsqueeze(-1).unsqueeze(-1)
                 thm_cm = mean_2d(sub_crm.rho_d * sub_crm.theta_m) * inv_rt
                 thm_tgt = thm_cm + alpha_nudg * (thm_h - thm_cm)
-                thm_an = torch.clamp(sub_crm.theta_m - thm_cm.unsqueeze(-1).unsqueeze(-1), -12.0, 12.0)
+                thm_an = sub_crm.theta_m - thm_cm.unsqueeze(-1).unsqueeze(-1)
                 thm_an = thm_an - mean_2d(sub_crm.rho_d * thm_an, keepdim=True) * inv_rt_b
-                sub_crm.theta_m = torch.clamp(thm_tgt.unsqueeze(-1).unsqueeze(-1) + thm_an, min=100.0)
+                sub_crm.theta_m = torch.clamp(thm_tgt.unsqueeze(-1).unsqueeze(-1) + thm_an, min=50.0)
 
-                def _nudge_convex(fld: torch.Tensor, tgt_c: torch.Tensor, hi_cap: float) -> torch.Tensor:
-                    fld_c = torch.clamp(fld, 0.0, hi_cap)
+                def _nudge_nonneg(fld: torch.Tensor, tgt_c: torch.Tensor) -> torch.Tensor:
+                    # Lower-bound-only positivity contraction preserves column mass exactly without upper clipping.
+                    fld_c = torch.clamp(fld, min=0.0)
                     cm = mean_2d(sub_crm.rho_d * fld_c) * inv_rt
                     an = fld_c - cm.unsqueeze(-1).unsqueeze(-1)
-                    tb_raw = cm + alpha_nudg * (torch.clamp(tgt_c, 0.0, hi_cap) - cm)
-                    tb = torch.clamp(tb_raw, 0.0, hi_cap).unsqueeze(-1).unsqueeze(-1)
+                    tb = torch.clamp(cm + alpha_nudg * (torch.clamp(tgt_c, min=0.0) - cm), min=0.0).unsqueeze(-1).unsqueeze(-1)
                     min_an = an.amin(dim=(-2, -1), keepdim=True)
-                    max_an = an.amax(dim=(-2, -1), keepdim=True)
                     alpha_lo = torch.where(
                         min_an < -1.0e-12,
                         torch.clamp(tb / torch.clamp(-min_an, min=1.0e-12), 0.0, 1.0),
                         torch.ones_like(tb),
                     )
-                    alpha_hi = torch.where(
-                        max_an > 1.0e-12,
-                        torch.clamp((hi_cap - tb) / torch.clamp(max_an, min=1.0e-12), 0.0, 1.0),
-                        torch.ones_like(tb),
-                    )
-                    alpha_c = torch.minimum(alpha_lo, alpha_hi)
-                    return torch.clamp(tb + alpha_c * an, 0.0, hi_cap)
+                    return torch.clamp(tb + alpha_lo * an, min=0.0)
 
                 # Preserve teacher's genuine 6-class 2M microphysical condensate (q_c, q_i, q_r, q_s, q_g, n_c, n_i)
                 # uncontaminated by student biases; nudge ONLY q_v so column total water q_n = q_v + q_c + q_i tracks host qn_h.
-                qn_h = torch.clamp(qv_h, 0.0, 0.06) + torch.clamp(qc_h, 0.0, 0.015) + torch.clamp(qi_h, 0.0, 0.015)
+                qn_h = torch.clamp(qv_h, min=0.0) + torch.clamp(qc_h, min=0.0) + torch.clamp(qi_h, min=0.0)
                 q_cond_tea = mean_2d(sub_crm.rho_d * (sub_crm.q_c + sub_crm.q_i)) * inv_rt
                 qv_tgt_tea = torch.clamp(qn_h - q_cond_tea, min=0.0)
-                sub_crm.q_v = _nudge_convex(sub_crm.q_v, qv_tgt_tea, 0.06)
+                sub_crm.q_v = _nudge_nonneg(sub_crm.q_v, qv_tgt_tea)
                 sub_crm.q_n = sub_crm.q_v + sub_crm.q_c + sub_crm.q_i
 
                 u_cm = mean_2d(sub_crm.u)
                 v_cm = mean_2d(sub_crm.v)
-                u_an = torch.clamp(sub_crm.u - u_cm.unsqueeze(-1).unsqueeze(-1), -25.0, 25.0)
+                u_an = sub_crm.u - u_cm.unsqueeze(-1).unsqueeze(-1)
                 u_an = u_an - mean_2d(u_an, keepdim=True)
-                v_an = torch.clamp(sub_crm.v - v_cm.unsqueeze(-1).unsqueeze(-1), -25.0, 25.0)
+                v_an = sub_crm.v - v_cm.unsqueeze(-1).unsqueeze(-1)
                 v_an = v_an - mean_2d(v_an, keepdim=True)
                 sub_crm.u = (u_cm + alpha_nudg * (u_h - u_cm)).unsqueeze(-1).unsqueeze(-1) + u_an
                 sub_crm.v = (v_cm + alpha_nudg * (v_h - v_cm)).unsqueeze(-1).unsqueeze(-1) + v_an
@@ -8719,19 +8722,19 @@ def step_aoba_model(
                     and getattr(sub_crm, "q_s", None) is not None
                     and getattr(sub_crm, "q_g", None) is not None
                 ):
-                    sub_crm.q_r = torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0), 0.0, 0.02)
-                    sub_crm.q_s = torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0), 0.0, 0.02)
-                    sub_crm.q_g = torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0), 0.0, 0.02)
+                    sub_crm.q_r = torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
+                    sub_crm.q_s = torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
+                    sub_crm.q_g = torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
                     sub_crm.q_p = sub_crm.q_r + sub_crm.q_s + sub_crm.q_g
                 if getattr(sub_crm, "n_c", None) is not None:
                     sub_crm.n_c = torch.clamp(
-                        torch.maximum(torch.nan_to_num(sub_crm.n_c, nan=0.0), sub_crm.q_c / 4.2e-12),
-                        0.0, 1.0e10,
+                        torch.maximum(torch.nan_to_num(sub_crm.n_c, nan=0.0, posinf=1.0e15, neginf=0.0), sub_crm.q_c / 4.2e-12),
+                        min=0.0,
                     )
                 if getattr(sub_crm, "n_i", None) is not None:
                     sub_crm.n_i = torch.clamp(
-                        torch.maximum(torch.nan_to_num(sub_crm.n_i, nan=0.0), sub_crm.q_i / 1.6e-10),
-                        0.0, 1.0e9,
+                        torch.maximum(torch.nan_to_num(sub_crm.n_i, nan=0.0, posinf=1.0e15, neginf=0.0), sub_crm.q_i / 1.6e-10),
+                        min=0.0,
                     )
                 if k_top_crm is not None and 0 < int(k_top_crm) < int(sub_crm.theta_m.shape[0]):
                     kl = int(k_top_crm)
@@ -8779,38 +8782,44 @@ def step_aoba_model(
                 # blow-up bound must be 1.0e5 K (not 4000 K, which rejected 100% of 64L teachers).
                 ok_1d = (
                     torch.isfinite(sub_crm.rho_d).all(dim=(0, 2, 3))
-                    & ((sub_crm.rho_d > 1.0e-7) & (sub_crm.rho_d < 20.0)).all(dim=(0, 2, 3))
+                    & ((sub_crm.rho_d > 1.0e-7) & (sub_crm.rho_d < 100.0)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.theta_m).all(dim=(0, 2, 3))
-                    & ((sub_crm.theta_m > 100.0) & (sub_crm.theta_m < 1.0e5)).all(dim=(0, 2, 3))
+                    & ((sub_crm.theta_m > 50.0) & (sub_crm.theta_m < 1.0e5)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_n).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_n >= -1.0e-4) & (sub_crm.q_n < 0.95)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_p).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_p >= -1.0e-4) & (sub_crm.q_p < 0.95)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_c).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_c >= -1.0e-4) & (sub_crm.q_c < 0.95)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_i).all(dim=(0, 2, 3))
+                    & ((sub_crm.q_i >= -1.0e-4) & (sub_crm.q_i < 0.95)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.u).all(dim=(0, 2, 3))
-                    & (sub_crm.u.abs() < 350.0).all(dim=(0, 2, 3))
+                    & (sub_crm.u.abs() < 500.0).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.v).all(dim=(0, 2, 3))
-                    & (sub_crm.v.abs() < 350.0).all(dim=(0, 2, 3))
+                    & (sub_crm.v.abs() < 500.0).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.w).all(dim=(0, 2, 3))
-                    & (sub_crm.w.abs() < 120.0).all(dim=(0, 2, 3))
+                    & (sub_crm.w.abs() < 150.0).all(dim=(0, 2, 3))
                     & torch.isfinite(rain_col)
+                    & ((rain_col >= 0.0) & (rain_col < 0.95))
                     & torch.isfinite(snow_col)
+                    & ((snow_col >= 0.0) & (snow_col < 0.95))
                 )
                 ok_4d = ok_1d.view(1, -1, 1, 1)
                 if rho_fb is not None:
                     sub_crm.rho_d = torch.where(ok_4d, sub_crm.rho_d, rho_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.theta_m = torch.where(ok_4d, sub_crm.theta_m, thm_fb.unsqueeze(-1).unsqueeze(-1))
-                sub_crm.q_n = torch.where(ok_4d, sub_crm.q_n, qn_fb.unsqueeze(-1).unsqueeze(-1))
-                sub_crm.q_p = torch.where(ok_4d, sub_crm.q_p, qp_fb.unsqueeze(-1).unsqueeze(-1))
-                sub_crm.q_v = torch.where(ok_4d, sub_crm.q_v, qv_fb.unsqueeze(-1).unsqueeze(-1))
-                sub_crm.q_c = torch.where(ok_4d, sub_crm.q_c, qc_fb.unsqueeze(-1).unsqueeze(-1))
-                sub_crm.q_i = torch.where(ok_4d, sub_crm.q_i, qi_fb.unsqueeze(-1).unsqueeze(-1))
+                sub_crm.q_n = torch.where(ok_4d, sub_crm.q_n, torch.clamp(torch.nan_to_num(qn_fb, nan=0.0), min=0.0).unsqueeze(-1).unsqueeze(-1))
+                sub_crm.q_p = torch.where(ok_4d, sub_crm.q_p, torch.clamp(torch.nan_to_num(qp_fb, nan=0.0), min=0.0).unsqueeze(-1).unsqueeze(-1))
+                sub_crm.q_v = torch.where(ok_4d, sub_crm.q_v, torch.clamp(torch.nan_to_num(qv_fb, nan=0.0), min=0.0).unsqueeze(-1).unsqueeze(-1))
+                sub_crm.q_c = torch.where(ok_4d, sub_crm.q_c, torch.clamp(torch.nan_to_num(qc_fb, nan=0.0), min=0.0).unsqueeze(-1).unsqueeze(-1))
+                sub_crm.q_i = torch.where(ok_4d, sub_crm.q_i, torch.clamp(torch.nan_to_num(qi_fb, nan=0.0), min=0.0).unsqueeze(-1).unsqueeze(-1))
                 sub_crm.u = torch.where(ok_4d, sub_crm.u, u_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.v = torch.where(ok_4d, sub_crm.v, v_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.w = torch.where(ok_4d, sub_crm.w, torch.zeros_like(sub_crm.w))
                 if getattr(sub_crm, "qke", None) is not None and sub_crm.qke is not None:
                     sub_crm.qke = torch.where(
                         ok_4d,
-                        torch.clamp(torch.nan_to_num(sub_crm.qke, nan=0.0, posinf=50.0, neginf=0.0), 0.0, 100.0),
+                        torch.clamp(torch.nan_to_num(sub_crm.qke, nan=0.0, posinf=0.0, neginf=0.0), min=0.0),
                         torch.zeros_like(sub_crm.qke),
                     )
                 if (
@@ -8824,24 +8833,23 @@ def step_aoba_model(
                     warm_fb = (thm_fb > 273.15).to(qp_fb.dtype).unsqueeze(-1).unsqueeze(-1)
                     qp_fb_4d = torch.clamp(qp_fb, min=0.0).unsqueeze(-1).unsqueeze(-1)
                     sub_crm.q_r = torch.where(
-                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * warm_fb
+                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0, posinf=0.0, neginf=0.0), min=0.0), qp_fb_4d * warm_fb
                     )
                     sub_crm.q_s = torch.where(
-                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * (1.0 - warm_fb)
+                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0, posinf=0.0, neginf=0.0), min=0.0), qp_fb_4d * (1.0 - warm_fb)
                     )
                     sub_crm.q_g = torch.where(
-                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), torch.zeros_like(sub_crm.q_g)
+                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0, posinf=0.0, neginf=0.0), min=0.0), torch.zeros_like(sub_crm.q_g)
                     )
                 for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
                     _nt = getattr(sub_crm, _na, None)
                     if isinstance(_nt, torch.Tensor):
-                        _cap_n = 1.0e10 if _na == "n_c" else 1.0e9
                         setattr(
                             sub_crm,
                             _na,
                             torch.where(
                                 ok_4d,
-                                torch.clamp(torch.nan_to_num(_nt, nan=0.0, posinf=_cap_n, neginf=0.0), 0.0, _cap_n),
+                                torch.clamp(torch.nan_to_num(_nt, nan=0.0, posinf=1.0e15, neginf=0.0), min=0.0),
                                 torch.zeros_like(_nt),
                             ),
                         )
@@ -9242,7 +9250,7 @@ def step_aoba_model(
                                 else None
                             )
                             sp_t_cg = step_crm_physics_and_dynamics(
-                                crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=cfg.n_crm_dyn_substeps,
+                                crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=n_crm_dyn_eff,
                                 u_host_target=uhn_t, v_host_target=vhn_t, tau_sp_mom=dt,
                                 dtheta_m_ls_dt=dthm_t_ls, dq_n_ls_dt=dqn_t_ls,
                                 sfc_fluxes=sub_sfc_t_cg, rad_heating_k_s=qrad_pool_i,
@@ -9379,7 +9387,7 @@ def step_aoba_model(
                         _async_tea_key = (
                             "super_ossp_async_teacher",
                             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_pool_act, ny_full, nx_full, ny_t, nx_t,
-                            round(float(dt), 6), str(cfg.microphysics_scheme), k_top_crm_sp,
+                            round(float(dt), 6), int(n_crm_dyn_eff), str(cfg.microphysics_scheme), k_top_crm_sp,
                             _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t, _opt_crm_keys,
                             bool(cfg.enable_2d_crm_cmt), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _use_ms24_t,
                         )
@@ -9788,7 +9796,7 @@ def step_aoba_model(
                         else None
                     )
                     sp_t_cg = step_crm_physics_and_dynamics(
-                        crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=cfg.n_crm_dyn_substeps,
+                        crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=n_crm_dyn_eff,
                         u_host_target=uhn_i[:, t_idx_i], v_host_target=vhn_i[:, t_idx_i], tau_sp_mom=dt,
                         dtheta_m_ls_dt=dthm_t_ls, dq_n_ls_dt=dqn_t_ls,
                         sfc_fluxes=sub_sfc_t_cg, rad_heating_k_s=qrad_pool_i,
@@ -10213,7 +10221,7 @@ def step_aoba_model(
                         crm=sub_crm_t,
                         vgrid=vgrid,
                         dt_crm=dt,
-                        n_dyn_substeps=cfg.n_crm_dyn_substeps,
+                        n_dyn_substeps=n_crm_dyn_eff,
                         u_host_target=u_host_new[:, t_idx],
                         v_host_target=v_host_new[:, t_idx],
                         tau_sp_mom=dt,
@@ -10337,7 +10345,7 @@ def step_aoba_model(
                         crm=sub_crm_t,
                         vgrid=vgrid,
                         dt_crm=dt,
-                        n_dyn_substeps=cfg.n_crm_dyn_substeps,
+                        n_dyn_substeps=n_crm_dyn_eff,
                         u_host_target=u_host_new[:, t_idx],
                         v_host_target=v_host_new[:, t_idx],
                         tau_sp_mom=dt,
@@ -10393,9 +10401,12 @@ def step_aoba_model(
                     if shadow_pool:
                         model.rad_cache["_last_pool_rain_sub"] = sp_t.precip_rain_sub.detach()
                         model.rad_cache["_last_pool_snow_sub"] = sp_t.precip_snow_sub.detach()
+                        model.rad_cache["_last_pool_prec_t"] = (t_idx.detach().clone(), (sp_t.precip_rain + sp_t.precip_snow).detach().clone())
                     rain_t_tile = _crm3d_to_tile3d(sp_t.precip_rain_sub, from_full=has_pool)
                     snow_t_tile = _crm3d_to_tile3d(sp_t.precip_snow_sub, from_full=has_pool)
                 else:
+                    if shadow_pool:
+                        model.rad_cache["_last_pool_prec_t"] = (t_idx.detach().clone(), (sp_t.precip_rain + sp_t.precip_snow).detach().clone())
                     rain_t_tile = sp_t.precip_rain.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                     snow_t_tile = sp_t.precip_snow.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
 
@@ -11282,11 +11293,7 @@ def step_aoba_model(
                 lt_post_means = None
         else:
             # High-top subtropical/stratospheric jets below ~28 km can exceed ~60 m/s; scale RK3 CRM substeps automatically from cfg without GPU sync.
-            n_crm_dyn_eff = (
-                max(int(cfg.n_crm_dyn_substeps), math.ceil(115.0 * float(dt) / max(1.4 * float(cfg.crm_dx), 1.0)))
-                if float(cfg.z_top) >= 36000.0
-                else int(cfg.n_crm_dyn_substeps)
-            )
+            n_crm_dyn_eff = _compute_crm_dyn_substeps(cfg, dt)
 
             def _step_crm_guarded(target_crm: CRMState, **step_kw: Any) -> Any:
                 fb = (
@@ -12007,6 +12014,25 @@ def step_aoba_model(
                 if model.crm_distill is not None
                 else buoy_cell_pre_sd
             )
+            _pend_lt_u = model.rad_cache.get("_pending_async_teacher")
+            if _pend_lt_u is not None and _pend_lt_u.get("do_lightning") and "rho_h_t" not in _pend_lt_u:
+                _pt_i = _pend_lt_u["t_idx"]
+                _pend_lt_u["rho_h_t"] = atmos.rho_d.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["thm_h_t"] = atmos.theta_m.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["qv_h_t"] = atmos.q_v.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["qc_h_t"] = atmos.q_c.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["qi_h_t"] = atmos.q_i.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["qp_h_t"] = atmos.q_p.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["zc_h_t"] = atmos.z_c.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["dzc_h_t"] = atmos.dz_c.index_select(1, _pt_i).detach().clone()
+                _pend_lt_u["rain_h3d_t"] = rain_new_sub.reshape(nc, ny_t, nx_t).index_select(0, _pt_i).detach().clone()
+                _pend_lt_u["snow_h3d_t"] = snow_new_sub.reshape(nc, ny_t, nx_t).index_select(0, _pt_i).detach().clone()
+                _pend_lt_u["buoy_h_t"] = _buoy_lt_step.index_select(0, _pt_i).detach().clone()
+                _pend_lt_u["ccn_h_t"] = (
+                    ccn_aero_cell.index_select(0, _pt_i).detach().clone()
+                    if ccn_aero_cell is not None
+                    else None
+                )
             light_diag, model.explicit_lightning = step_ossp_distilled_lightning(
                 lightning_scheme=_lscheme,
                 explicit_state=model.explicit_lightning,

@@ -738,7 +738,7 @@ def step_explicit_bulk_lightning_and_lnox(
 LIGHTNING_DISTILL_N_FEAT: int = 15
 LIGHTNING_DISTILL_FEAT_VERSION: int = 2
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
-LIGHTNING_DISTILL_VERSION: int = 35
+LIGHTNING_DISTILL_VERSION: int = 36
 
 
 class LightningSelfDistillNet(nn.Module):
@@ -788,7 +788,7 @@ class LightningSelfDistillNet(nn.Module):
         out_s = self.forward(x)
         hard_guard = self.compute_mixed_phase_guard(x, phys_gate=phys_gate)
         p_strike = hard_guard * torch.sigmoid(out_s[:, 0].float())
-        log_rate = torch.clamp(F.softplus(out_s[:, 1].float()), max=10.5)
+        log_rate = torch.clamp(F.softplus(out_s[:, 1].float()), max=14.0)
         f_cg_s = torch.sigmoid(out_s[:, 2].float())
         ccd_s = 15.0 * torch.sigmoid(out_s[:, 3].float())
         raw_flash = p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
@@ -1048,9 +1048,9 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
         loss_hit = (
             F.binary_cross_entropy(p_hit_a, ha.float(), reduction="none") * wa.float()
         ).sum() / w_m_sum
-        raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=10.5)
+        raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=14.0)
         mu_a = p_hit_a * torch.expm1(raw_rate_a)
-        y_a = torch.clamp(fa.float(), min=0.0, max=3.5e4)
+        y_a = torch.clamp(fa.float(), min=0.0, max=1.2e6)
         eps_a = 1.0e-2
         d_pois = (mu_a - y_a) - (y_a + eps_a) * torch.log((mu_a + eps_a) / (y_a + eps_a))
         y_a_mean = torch.clamp((y_a * wa.float()).sum() / w_m_sum, min=0.5).detach()
@@ -1064,9 +1064,9 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
             pred_p = distill_state.net(xp.float())
             w_p_sum = torch.clamp(wp.float().sum(), min=1.0)
             has_p = (wp.float().sum() > 0.5).to(torch.float32)
-            pred_y_p = torch.clamp(F.softplus(pred_p[:, 1].float()), max=10.5)
+            pred_y_p = torch.clamp(F.softplus(pred_p[:, 1].float()), max=14.0)
             mu_pos = torch.expm1(pred_y_p)
-            y_pos = torch.clamp(torch.expm1(torch.clamp(yp.float(), min=0.0, max=10.5)), min=0.0, max=3.5e4)
+            y_pos = torch.clamp(torch.expm1(torch.clamp(yp.float(), min=0.0, max=14.0)), min=0.0, max=1.2e6)
             eps_pos = 1.0
             d_pos = (mu_pos - y_pos) - (y_pos + eps_pos) * torch.log((mu_pos + eps_pos) / (y_pos + eps_pos))
             y_pos_mean = torch.clamp((y_pos * wp.float()).sum() / w_p_sum, min=5.0).detach()
@@ -1804,25 +1804,46 @@ def step_ossp_distilled_lightning(
             distill_state.ema_val_corr_gpu = torch.zeros((), device=dev, dtype=torch.float32)
             distill_state.ema_val_corr_valid_gpu = torch.zeros((), device=dev, dtype=torch.float32)
 
-        z_c_t = z_c_host.index_select(1, t_idx)
-        dz_c_t = dz_c_host.index_select(1, t_idx)
-        # Always extract training features from Host columns so train/eval inputs match identically.
-        ccn_t = ccn_cell.index_select(0, t_idx) if ccn_cell is not None else None
-        x_t_full, conv_gate_t = extract_lightning_distill_features(
-            rho_host.index_select(1, t_idx),
-            theta_m_host.index_select(1, t_idx),
-            q_v_host.index_select(1, t_idx),
-            q_c_host.index_select(1, t_idx),
-            q_i_host.index_select(1, t_idx),
-            q_p_host.index_select(1, t_idx),
-            z_c_t,
-            dz_c_t,
-            rain_3d.index_select(0, t_idx),
-            snow_3d.index_select(0, t_idx),
-            buoy_sfc.index_select(0, t_idx),
-            k_top_trop=k_top_trop,
-            ccn_cell=ccn_t,
-        )
+        _pre_sliced_lt = (int(rho_host.shape[1]) == n_t and int(rain_3d.shape[0]) == n_t and n_t < int(area_cell.numel()))
+        if _pre_sliced_lt:
+            z_c_t = z_c_host
+            dz_c_t = dz_c_host
+            ccn_t = ccn_cell
+            x_t_full, conv_gate_t = extract_lightning_distill_features(
+                rho_host,
+                theta_m_host,
+                q_v_host,
+                q_c_host,
+                q_i_host,
+                q_p_host,
+                z_c_t,
+                dz_c_t,
+                rain_3d,
+                snow_3d,
+                buoy_sfc,
+                k_top_trop=k_top_trop,
+                ccn_cell=ccn_t,
+            )
+        else:
+            z_c_t = z_c_host.index_select(1, t_idx)
+            dz_c_t = dz_c_host.index_select(1, t_idx)
+            # Always extract training features from Host columns so train/eval inputs match identically.
+            ccn_t = ccn_cell.index_select(0, t_idx) if ccn_cell is not None else None
+            x_t_full, conv_gate_t = extract_lightning_distill_features(
+                rho_host.index_select(1, t_idx),
+                theta_m_host.index_select(1, t_idx),
+                q_v_host.index_select(1, t_idx),
+                q_c_host.index_select(1, t_idx),
+                q_i_host.index_select(1, t_idx),
+                q_p_host.index_select(1, t_idx),
+                z_c_t,
+                dz_c_t,
+                rain_3d.index_select(0, t_idx),
+                snow_3d.index_select(0, t_idx),
+                buoy_sfc.index_select(0, t_idx),
+                k_top_trop=k_top_trop,
+                ccn_cell=ccn_t,
+            )
         x_t = x_t_full.detach()
         gate_all_t = conv_gate_t.detach().to(torch.float32)
 
