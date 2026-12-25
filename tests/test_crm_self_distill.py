@@ -1374,7 +1374,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 58
+    assert CRM_DISTILL_CLOSURE_VERSION == 59
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1457,7 +1457,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 58
+    assert CRM_DISTILL_CLOSURE_VERSION == 59
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1519,6 +1519,156 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
     assert float(u_cur.abs().max()) <= 15.0 + 1.0e-4, f"Wind DMP violated: {float(u_cur.abs().max())}"
     assert float(v_cur.abs().max()) <= 10.0 + 1.0e-4, f"Meridional wind DMP violated: {float(v_cur.abs().max())}"
     assert torch.equal(thm_cur[kl:], thm[kl:])
+
+
+def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
+    """Verify exact 0.0 K stratospheric drift below k_top_crm and active tropical troposphere ascent."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        CRMSelfDistillNet,
+        apply_exact_conservation_closure,
+    )
+    from aoba.vertical_grid import build_vertical_grid
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 59
+    nz, b, kl = 64, 2, 44
+    vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
+    z = vg.zeta_c.to(torch.float32)
+    dz = vg.dzeta_c.to(torch.float32).unsqueeze(1).expand(nz, b).contiguous()
+
+    # Col 0: Antarctica (cold, dry stratosphere), Col 1: Tropics (warm, humid PBL)
+    t_env = torch.stack([
+        torch.where(z <= 8500.0, torch.clamp(245.0 - 6.5e-3 * z, min=190.0), 195.0 + 2.2e-3 * (z - 8500.0)),
+        torch.where(z <= 16500.0, torch.clamp(301.0 - 6.5e-3 * z, min=190.0), 195.0 + 2.2e-3 * (z - 16500.0)),
+    ], dim=1)
+    p_prof = C.P_REF * torch.exp(-z / 7400.0).unsqueeze(1).expand(nz, b).contiguous()
+    ex = torch.pow(p_prof / C.P_REF, C.KAPPA_D)
+    rho = p_prof / (C.R_D * t_env)
+    es = C.E_TRIPLE * torch.exp(torch.clamp(17.67 * (t_env - C.T_FREEZE) / torch.clamp(t_env - 29.65, min=20.0), -25.0, 12.0))
+    qs = torch.clamp(C.EPS_WATER * es / torch.clamp(p_prof - es, min=100.0), min=1.0e-7, max=0.04)
+    rh = torch.stack([
+        torch.where(z <= 8500.0, 0.70 * torch.exp(-z / 12000.0), torch.full_like(z, 0.02)),
+        torch.where(z <= 16500.0, 0.82 * torch.exp(-z / 12000.0), torch.full_like(z, 0.02)),
+    ], dim=1)
+    qn0 = rh * qs
+    qc0 = torch.zeros_like(qn0)
+    qi0 = torch.zeros_like(qn0)
+    qp0 = torch.zeros_like(qn0)
+    thm0 = (t_env * (1.0 + C.RV_OVER_RD * qn0)) / ex
+    u0 = torch.zeros_like(qn0)
+    v0 = torch.zeros_like(qn0)
+    z_b = torch.zeros((b,))
+    tsfc = t_env[0].clone()
+
+    torch.manual_seed(7)
+    net = CRMSelfDistillNet(nz=nz, hidden_dim=64)
+    with torch.no_grad():
+        rp, rs, _, _ = net(torch.zeros((b, net.d_in)))
+    # Also test extreme enthalpy/mass-flux logits across stratosphere
+    rp_ext = rp.clone()
+    rp_ext[:, 0, :] = 6.0
+    rp_ext[:, 1, :] = 6.0
+
+    # 1. CPU vs MPS parity
+    out_c = apply_exact_conservation_closure(
+        rp_ext, rs, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0,
+        z_b, z_b, z_b, z_b, 720.0, k_top_crm=kl,
+    )
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_m = apply_exact_conservation_closure(
+            rp_ext.to(dev), rs.to(dev), rho.to(dev), dz.to(dev), ex.to(dev), tsfc.to(dev),
+            thm0.to(dev), qn0.to(dev), qp0.to(dev), qc0.to(dev), qi0.to(dev),
+            u0.to(dev), v0.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev),
+            720.0, k_top_crm=kl,
+        )
+        for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+            assert torch.allclose(out_m[key].cpu(), out_c[key], rtol=1.0e-4, atol=1.0e-4), f"MPS mismatch {key}"
+
+    # 2. 120-step rollout with initialized CRMSelfDistillNet: exact 0.0 K stratospheric drift at k=36..43
+    thm_c, qn_c, qp_c, qc_c, qi_c, u_c, v_c = thm0.clone(), qn0.clone(), qp0.clone(), qc0.clone(), qi0.clone(), u0.clone(), v0.clone()
+    for _ in range(120):
+        o = apply_exact_conservation_closure(
+            rp_ext, rs, rho, dz, ex, tsfc, thm_c, qn_c, qp_c, qc_c, qi_c, u_c, v_c,
+            z_b, z_b, z_b, z_b, 720.0, k_top_crm=kl,
+        )
+        thm_c, qn_c, qp_c, qc_c, qi_c, u_c, v_c = o["theta_m"], o["q_n"], o["q_p"], o["q_c"], o["q_i"], o["u"], o["v"]
+    t_fin = (thm_c * ex) / (1.0 + C.RV_OVER_RD * torch.clamp(qn_c - qc_c - qi_c, min=0.0))
+    dt_strat = (t_fin[36:kl] - t_env[36:kl]).abs()
+    assert torch.equal(thm_c[36:kl], thm0[36:kl]), "Stratospheric theta_m drifted below lid"
+    assert float(dt_strat.max()) < 1.0e-4, f"Stratospheric drift detected below lid: {float(dt_strat.max()):.4e} K"
+    # Verify tropical troposphere remains convectively active
+    assert float((qn_c[2:20, 1] - qn0[2:20, 1]).abs().max()) > 1.0e-4
+
+
+def test_rad_v5_second_law_blackbody_bounds_and_ood_stability() -> None:
+    """Verify Rad v5 Second-Law blackbody bounds, clamped features, energy closure, and CPU/MPS parity."""
+    from aoba.crm_self_distill import (
+        RAD_CLOSURE_VERSION,
+        apply_exact_rad_conservation_closure,
+        extract_rad_distill_features,
+    )
+
+    assert RAD_CLOSURE_VERSION == 5
+    nz, m = 24, 6
+    pres = torch.logspace(5.0, 0.5, nz).unsqueeze(1).expand(nz, m).contiguous()
+    # Include extreme OOD temperatures (80 K cold tropopause -> 450 K hot layer)
+    temp = torch.linspace(290.0, 190.0, nz).unsqueeze(1).expand(nz, m).clone()
+    temp[5, 0] = 80.0
+    temp[18, 1] = 450.0
+    temp[:, 2] = 120.0
+    dz = torch.full((nz, m), 1500.0)
+    rho = pres / (C.R_D * torch.clamp(temp, min=50.0))
+    qv = torch.full((nz, m), 2.0e-3)
+    qc = torch.full((nz, m), 1.0e-5)
+    qi = torch.full((nz, m), 5.0e-6)
+    t_sfc = torch.tensor([295.0, 290.0, 130.0, 310.0, 250.0, 280.0])
+    alb = torch.full((m,), 0.20)
+    emiss = torch.full((m,), 0.96)
+    mu0 = torch.tensor([0.0, 0.5, 0.8, 0.9, 0.0, 0.4])
+    s_toa = torch.full((m,), 1361.0)
+
+    x_cpu, cp_cpu, s_inc_cpu = extract_rad_distill_features(
+        pres, temp, dz, rho, qv, qc, qi, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa, co2_ppmv=284.3,
+    )
+    assert float(x_cpu[:, : 2 * nz].abs().max()) <= 5.0 + 1.0e-6
+
+    t_col_max = torch.maximum(t_sfc, temp.amax(dim=0))
+    eb_max = C.STEFAN_BOLTZMANN * (t_col_max ** 4)
+    raw_qr = torch.tensor([[-1000.0 if j % 2 == 0 else 1000.0 for j in range(nz)] for _ in range(m)])
+    raw_sc = torch.full((m, 7), 1000.0)
+    raw_sc[2, 5:7] = -1000.0
+    out_c = apply_exact_rad_conservation_closure(
+        raw_qr, raw_sc, cp_cpu, s_inc_cpu, alb, alb, alb, alb, emiss, t_sfc, mu0=mu0, t_col_max=t_col_max,
+    )
+    for key in ("q_rad", "sw1_dir", "sw1_dif", "sw2_dir", "sw2_dif", "lw_dn", "olr", "asr"):
+        assert torch.isfinite(out_c[key]).all(), f"Non-finite Rad v5 output {key}"
+    assert bool((out_c["olr"] >= 0.0).all() and (out_c["olr"] <= eb_max + 1.0e-2).all())
+    assert bool((out_c["lw_dn"] >= 0.0).all() and (out_c["lw_dn"] <= eb_max + 1.0e-2).all())
+    assert float(out_c["asr"][0]) == 0.0 and float(out_c["asr"][4]) == 0.0
+
+    # Exact column radiative energy conservation
+    f_sw_sfc = (1.0 - alb) * (out_c["sw1_dir"] + out_c["sw1_dif"] + out_c["sw2_dir"] + out_c["sw2_dif"])
+    f_lw_sfc = emiss * (out_c["lw_dn"] - C.STEFAN_BOLTZMANN * (t_sfc ** 4))
+    f_atm_exp = (out_c["asr"] - out_c["olr"]) - (f_sw_sfc + f_lw_sfc)
+    f_atm_act = (cp_cpu * out_c["q_rad"]).sum(dim=0)
+    assert torch.allclose(f_atm_act, f_atm_exp, rtol=1.0e-4, atol=1.0e-1)
+
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        x_m, cp_m, si_m = extract_rad_distill_features(
+            pres.to(dev), temp.to(dev), dz.to(dev), rho.to(dev), qv.to(dev), qc.to(dev), qi.to(dev),
+            t_sfc.to(dev), alb.to(dev), alb.to(dev), alb.to(dev), alb.to(dev),
+            emiss.to(dev), mu0.to(dev), s_toa.to(dev), co2_ppmv=284.3,
+        )
+        assert torch.allclose(x_m.cpu(), x_cpu, rtol=1.0e-4, atol=1.0e-4)
+        out_m = apply_exact_rad_conservation_closure(
+            raw_qr.to(dev), raw_sc.to(dev), cp_m, si_m,
+            alb.to(dev), alb.to(dev), alb.to(dev), alb.to(dev),
+            emiss.to(dev), t_sfc.to(dev), mu0=mu0.to(dev), t_col_max=t_col_max.to(dev),
+        )
+        for key in ("q_rad", "sw1_dir", "sw1_dif", "sw2_dir", "sw2_dif", "lw_dn", "olr", "asr"):
+            assert torch.allclose(out_m[key].cpu(), out_c[key], rtol=1.0e-4, atol=1.0e-3), f"Rad MPS mismatch {key}"
 
 
 if __name__ == "__main__":

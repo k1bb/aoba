@@ -8879,6 +8879,7 @@ kernel void crm_distill_closure_col(
     float fv_below = tau_y * dt;
     float q_out_pl_cur = 0.0f;
     float q_ice_pl_cur = 0.0f;
+    float the_cmax = 0.0f;
 
     for (uint k = 0u; k < kl; ++k) {
         ulong idx = ulong(k) * N_u + c_u;
@@ -8902,6 +8903,8 @@ kernel void crm_distill_closure_col(
         float t_li0 = t_pre - (l_v0 * (qc0 + qi0) + l_f0 * qi0) / cp_d;
         float th_l0 = t_li0 / ex_k;
         float q_tot_k = (k == 0u) ? max(qn0 + (evap * dt) / dm_k, 0.0f) : qn0;
+        float the_k = th_l0 * exp(min(((l_v0 + l_f0) * q_tot_k) / max(cp_d * t_pre, 100.0f), 4.0f));
+        the_cmax = max(the_cmax, the_k);
 
         float fq_dn_k = 0.0f;
         float fq_up_k = 0.0f;
@@ -8918,9 +8921,23 @@ kernel void crm_distill_closure_col(
             float ex2_k1 = ex_k1 * ex_k1;
             float p_env_k1 = p_ref * ex2_k1 * ex_k1 * sqrt(ex_k1);
             float ex_int_k = 0.5f * (ex_k + ex_k1);
+            float qn1 = max(qn_post_ls[idx1], 0.0f);
+            float qc1 = max(qc_pre[idx1], 0.0f);
+            float qi1 = max(qi_pre[idx1], 0.0f);
+            if (qc1 + qi1 > qn1) {
+                float sc1 = qn1 / max(qc1 + qi1, 1.0e-12f);
+                qc1 *= sc1;
+                qi1 *= sc1;
+            }
+            float qv1 = max(qn1 - qc1 - qi1, 0.0f);
+            float t_pre1 = (thm_post_ls[idx1] * ex_k1) / (1.0f + rv_rd * qv1);
+            float th_l1 = (t_pre1 - (l_v0 * (qc1 + qi1) + l_f0 * qi1) / cp_d) / ex_k1;
+
+            // Parameter-free thermodynamic ascent ceiling (exact ice-liquid theta_e conservation)
+            bool can_asc_k = (the_cmax > th_l1);
             float m_max_k = 0.49f * min(dm_k, dm_k1);
-            float m_up_k = m_max_k * aoba_sigmoid(RP_LOAD(1u, k));
-            float m_rem_k = max(m_max_k - m_up_k, 0.0f);
+            float m_up_k = can_asc_k ? (m_max_k * aoba_sigmoid(RP_LOAD(1u, k))) : 0.0f;
+            float m_rem_k = can_asc_k ? max(m_max_k - m_up_k, 0.0f) : 0.0f;
             float m_ret_k = min(m_prev, m_up_k);
             float w_keep_k = (m_up_k > 1.0e-12f) ? clamp(m_ret_k / max(m_up_k, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
 
@@ -8945,22 +8962,10 @@ kernel void crm_distill_closure_col(
             float l_out_u = l_v0 + f_sed * (1.0f - om_u1) * l_f0;
             float th_u_next = th_u_mix + (l_out_u / (cp_d * ex_k1)) * dq_out_u;
 
-            float qn1 = max(qn_post_ls[idx1], 0.0f);
-            float qc1 = max(qc_pre[idx1], 0.0f);
-            float qi1 = max(qi_pre[idx1], 0.0f);
-            if (qc1 + qi1 > qn1) {
-                float sc1 = qn1 / max(qc1 + qi1, 1.0e-12f);
-                qc1 *= sc1;
-                qi1 *= sc1;
-            }
-            float qv1 = max(qn1 - qc1 - qi1, 0.0f);
-            float t_pre1 = (thm_post_ls[idx1] * ex_k1) / (1.0f + rv_rd * qv1);
-            float th_l1 = (t_pre1 - (l_v0 * (qc1 + qi1) + l_f0 * qi1) / cp_d) / ex_k1;
-
             fq_dn_k = m_up_k * (q_u_mix - qn1);
             fq_up_k = m_up_k * (q_u_next - qn1);
             float h_pl_k = m_up_k * cp_d * (th_u_mix - th_l1) * ex_int_k;
-            float h_eddy_k = m_rem_k * aoba_sigmoid(RP_LOAD(0u, k)) * cp_d * (th_l0 - th_l1) * ex_int_k;
+            float h_eddy_k = m_rem_k * aoba_sigmoid(RP_LOAD(0u, k)) * cp_d * max(th_l0 - th_l1, 0.0f) * ex_int_k;
             h_int_k = h_pl_k + h_eddy_k;
             fu_int_k = m_up_k * (u_u_mix - u_pre[idx1]) + m_rem_k * aoba_sigmoid(RP_LOAD(5u, k)) * (u_pre[idx] - u_pre[idx1]);
             fv_int_k = m_up_k * (v_u_mix - v_pre[idx1]) + m_rem_k * aoba_sigmoid(RP_LOAD(6u, k)) * (v_pre[idx] - v_pre[idx1]);
@@ -9224,8 +9229,8 @@ kernel void rad_distill_extract_col(
             for (uint dk = 0u; dk < klen; ++dk) {
                 ulong idx = ulong(k0 + dk) * M_u + ulong(c);
                 uint s_off = lane * 33u + dk;
-                sm_t[0u * s_str + s_off] = (temp_c[idx] - 250.0f) * 0.02f;
-                sm_t[1u * s_str + s_off] = (log(max(pres_c[idx], 1.0f)) - 10.0f) * 0.4f;
+                sm_t[0u * s_str + s_off] = clamp((temp_c[idx] - 250.0f) * 0.02f, -5.0f, 5.0f);
+                sm_t[1u * s_str + s_off] = clamp((log(max(pres_c[idx], 1.0f)) - 10.0f) * 0.4f, -5.0f, 5.0f);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -9425,6 +9430,7 @@ kernel void rad_distill_closure_col(
     float alb_nf  = ctx_8[4ul * M_u + c_u];
     float emiss   = ctx_8[5ul * M_u + c_u];
     float t_sfc   = ctx_8[6ul * M_u + c_u];
+    float t_max_c = max(max(ctx_8[7ul * M_u + c_u], t_sfc), 1.0e-3f);
 
     float sw_max = 0.0f;
     for (uint j = 0u; j < 5u; ++j) sw_max = max(sw_max, rsc[j]);
@@ -9448,9 +9454,12 @@ kernel void rad_distill_closure_col(
     float ts = max(t_sfc, 1.0e-3f);
     float ts2 = ts * ts;
     float eb_sfc = sig * (ts2 * ts2);
-    float lw_dn = aoba_softplus(rsc[5]) * eb_sfc;
-    float olr   = aoba_softplus(rsc[6]) * eb_sfc;
+    float tm2 = t_max_c * t_max_c;
+    float eb_max = sig * (tm2 * tm2);
+    float lw_dn = aoba_sigmoid(rsc[5]) * eb_max;
+    float olr   = aoba_sigmoid(rsc[6]) * eb_max;
     float f_lw_sfc_net = emiss * (lw_dn - eb_sfc);
+    float f_rad_max = s_inc + 2.0f * eb_max;
 
     scal_out[0ul * M_u + c_u] = sw1_dir;
     scal_out[1ul * M_u + c_u] = sw1_dif;
@@ -9475,7 +9484,8 @@ kernel void rad_distill_closure_col(
         } else {
             q_m = qa_v;
         }
-        float qr_k = q_m * inv_day;
+        float q_bnd_k = max(f_rad_max / max(cp_k, 1.0f), 1.0e-6f);
+        float qr_k = q_bnd_k * tanh((q_m * inv_day) / q_bnd_k);
         f_atm_raw += cp_k * qr_k;
         cp_tot += cp_k;
         q_rad_out[idx] = qr_k;
@@ -16686,12 +16696,13 @@ def run_rad_distill_closure_metal(
     raw_sb: torch.Tensor | None = None,
     unc_out: torch.Tensor | None = None,
     clos_params: torch.Tensor | None = None,
+    t_col_max: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     nz, m_col = cp_layer.shape
     dev = cp_layer.device
     dtype = cp_layer.dtype
-    mu0_eff = mu0 if mu0 is not None else torch.ones_like(s_inc)
-    ctx_8 = torch.stack([s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, mu0_eff], dim=0).contiguous()
+    t_max_eff = torch.maximum(t_sfc, t_col_max) if t_col_max is not None else t_sfc
+    ctx_8 = torch.stack([s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, t_max_eff], dim=0).contiguous()
     q_rad_out = torch.empty((nz, m_col), device=dev, dtype=dtype)
     scal_out = torch.empty((7, m_col), device=dev, dtype=dtype)
     has_ens = (raw_qb is not None) and (raw_sb is not None)
