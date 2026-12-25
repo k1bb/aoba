@@ -14,6 +14,11 @@ All changes to `src/aoba/` must uphold the core model principles:
 - **Single-codebase hardware portability**: Keep automatic backend selection (`cuda` → `mps` → `cpu`) intact without HPC-only lock-in.
 - **Native I/O format**: Model history streams, restart checkpoints, and preprocessed mesh/boundary caches use CF/UGRID-compliant Zarr v3 (`.zarr`). NetCDF4 conversion belongs in standalone post-processing utilities.
 - **Protect local datasets**: Never commit large datasets, PDFs, or scratch outputs (e.g., `data/`, `references/`, `scratch/`).
+- **OSSP machine-learning surrogate invariants**: Online self-distilling surrogates (CRM, radiation, lightning, and any future ML components) must follow four rules:
+  1. **Zero post-hoc correction factors**: Do not add bias multipliers, EMA gain rescaling, or shadow-map nudges to surrogate outputs. Achieve unbiased predictions through unbiased sampling (e.g., uniform base-cohort masking), identical train/inference features, and strictly proper scoring losses.
+  2. **Multi-week adaptation with persistent long-term memory**: Adapt to new climates, forcings, or seasonal regimes within roughly two to four weeks using adaptive learning rates and OOD-triggered updates, while retaining persistent stratified/reservoir replay across seasons and restarts so revisited regimes exhibit zero re-adaptation lag.
+  3. **Conservation-only closures**: Do not shift subgrid physics into analytical closure formulas. Limit closures to exact physical conservation laws and feasibility bounds (mass, water, enthalpy/MSE, momentum, radiative energy bounds, non-negativity, and exact physical absence guards), letting the neural network learn nonlinear subgrid behavior from the 3D Teacher CRM.
+  4. **Zero arbitrary parameters in closures**: Do not embed heuristic or conventional-parameterization-like tuning parameters (e.g., entrainment rates, RH thresholds, autoconversion exponents, subcloud evaporation rates, or riming thresholds) inside ML closures; retain only universal physical constants and exact conservation identities.
 
 ## 2. GPU Performance & CUDA Graph Rules
 
