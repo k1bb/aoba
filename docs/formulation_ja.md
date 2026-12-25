@@ -2711,19 +2711,19 @@ $$
 
 ここで $H_{\mathrm{eddy},k+1/2}$ および残余運動量交換は、静的不安定界面（$\theta_{l,k}^0 > \theta_{l,k+1}^0$）のみに作用するガリレイ不変な凸下方勾配渦交換を定義し、テレスコーピング界面差分によって気柱全水量・エンタルピー・水平運動量を機械精度で保存したまま $q_{n,\mathrm{tr}}$、$\Delta T_{\mathrm{trans}}$、$u^{n+1}$、$v^{n+1}$ を更新する。上昇ストリームチューブ内では 2 反復 Clausius–Clapeyron 調節が凝結量 $\Delta q_{\mathrm{cond},u,k+1}$ を与え、$f_{\mathrm{out},u,k+1} = \sigma(r_{2,k+1})$ によって落下降水 $q_{\mathrm{out,plume},k+1}$ とデトレインメント雲水 $q_{\mathrm{cld,det},k+1}$ へ分配される（気柱沈降率 $f_{\mathrm{sed}} = \sigma(s_0)$）。
 
-鉛直輸送後、2 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与え、ネットワーク分散ロジット $r_{3,k}$ による滑らかなロジスティック `softplus` サブグリッド凝結過剰を合成する。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ は float32 ULP より十分上の滑らかな存在ガードを介して凝結質量から分離される：
+鉛直輸送後、2 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与え、ネットワーク分散ロジット $r_{3,k}$ による有界なロジスティック `softplus` サブグリッド凝結過剰（変動係数 $\mathrm{CV} \le 1$ に対応する尺度上限 $\sqrt{3}/\pi$）を合成する。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ は float32 ULP より十分上の勾配切り離し済み二値存在ガードを介して凝結質量から分離される：
 
 $$
 \begin{aligned}
-s_{q,k} &= \operatorname{softplus}(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
+s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
 q_{\mathrm{cond},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{cond,pdf},k})\big)\,\mathbb{I}[q_{\mathrm{cond},k} > 10^{-9}], \\
 f_{\mathrm{ice},k} &= \begin{cases} 1, & T_{\mathrm{eq},k} \le T_{\mathrm{ice,all}}, \\ \sigma(r_{4,k}), & T_{\mathrm{ice,all}} < T_{\mathrm{eq},k} < T_{\mathrm{freeze}}, \\ 0, & T_{\mathrm{eq},k} \ge T_{\mathrm{freeze}}, \end{cases} \\
 q_{\mathrm{out,strat},k} &= \sigma(r_{2,k})\,q_{\mathrm{cond},k}, \qquad q_{\mathrm{cld},k} = q_{\mathrm{cond},k} - q_{\mathrm{out,strat},k}, \\
-q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1} = q_{\mathrm{cld},k}\,f_{\mathrm{ice},k}, \qquad f_{\mathrm{cld},k} = \frac{q_{\mathrm{cld},k}^+}{q_{\mathrm{cld},k}^+ + 10^{-7}}\,\sigma(r_{7,k})
+q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1} = q_{\mathrm{cld},k}\,f_{\mathrm{ice},k}, \qquad f_{\mathrm{cld},k} = \mathbb{I}\!\left[\operatorname{detach}(q_{\mathrm{cld},k}) > 10^{-9}\right]\,\sigma(r_{7,k})
 \end{aligned} \tag{8.14b}
 $$
 
-ここで $q_{\mathrm{cld},k}^+ = q_{\mathrm{cld},k}\,\mathbb{I}[q_{\mathrm{cld},k} > 10^{-9}]$、$\gamma_{0,k} = 1 + (L_{\mathrm{eff}}/c_{pd})(L_{\mathrm{eff}} q_{\mathrm{sat}} / (R_v T^2))$ である。
+ここで $\gamma_{0,k} = 1 + (L_{\mathrm{eff}}/c_{pd})(L_{\mathrm{eff}} q_{\mathrm{sat}} / (R_v T^2))$ である。
 
 親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $2600\ \mathrm{m}$ AGL 以下で雲凝結物が温暖・乾燥した逆転界面直下に存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
 
@@ -2797,23 +2797,23 @@ E_{b,\mathrm{sfc}} &= \sigma_{\mathrm{SB}} T_{\mathrm{sfc}}^4, \qquad E_{b,\max}
 F_{\mathrm{LW},\downarrow} &= \sigma(s_5)\,E_{b,\max}, \qquad \mathrm{OLR} = \sigma(s_6)\,E_{b,\max}, \qquad F_{\mathrm{LW,sfc}}^{\mathrm{net}} = \varepsilon_{\mathrm{sfc}}(F_{\mathrm{LW},\downarrow} - E_{b,\mathrm{sfc}}), \\
 Q_{\mathrm{bound},k} &= \frac{S_{\mathrm{inc}} + 2 E_{b,\max}}{\max(c_{p,\mathrm{moist},k}\Delta m_k, 1)}, \qquad Q_{\mathrm{rad},k}^{\mathrm{raw}} = Q_{\mathrm{bound},k}\tanh\!\left(\frac{\hat{q}_{\mathrm{rad},k} / 86400}{Q_{\mathrm{bound},k}}\right), \\
 Q_{\mathrm{rad},k} &= Q_{\mathrm{rad},k}^{\mathrm{raw}} + \frac{(\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}}) - \sum_j c_{p,\mathrm{moist},j}\Delta m_j Q_{\mathrm{rad},j}^{\mathrm{raw}}}{\max(\sum_j c_{p,\mathrm{moist},j}\Delta m_j, 1)}, \\
-\mathcal{L}_{\mathrm{rad}} &= 1.5\,\mathcal{L}_{Q,\mathrm{unif}} + 2.5\,\mathcal{L}_{Q,\mathrm{mass}} + \mathcal{L}_{Q,\mathrm{mean}} + \mathcal{L}_{\mathrm{flux}} + 5\times 10^{-3}\big(\overline{\bar{q}_a^2} + \overline{\bar{q}_b^2}\big) + 10^{-4}\mathcal{R}_{\mathrm{dz}}(q, s)
+\mathcal{L}_{\mathrm{rad}} &= 0.05\,\mathcal{L}_{Q,\mathrm{unif}} + 2.0\,\mathcal{L}_{Q,\mathrm{mass}} + \mathcal{L}_{Q,\mathrm{mean}} + \mathcal{L}_{\mathrm{flux}} + \mathcal{L}_{\mathrm{flux,mean}} + 5\times 10^{-3}\big(\overline{\bar{q}_a^2} + \overline{\bar{q}_b^2}\big) + 10^{-4}\mathcal{R}_{\mathrm{dz}}(q, s)
 \end{aligned} \tag{8.16}
 $$
 
-ここで $\mathcal{L}_{Q,\mathrm{unif}}, \mathcal{L}_{Q,\mathrm{mass}}, \mathcal{L}_{Q,\mathrm{mean}}$, および $\mathcal{L}_{\mathrm{flux}}$ は $0.01\ (\mathrm{W\ m^{-2}})^{-1}$ でスケーリングした 7 フラックス出力に重み $(2, 2, 2, 2, 16, 6, 6)\times 10$ を付した厳密適切 MSE 項であり、$\mathcal{R}_{\mathrm{dz}}$ は $|q| > 25$ および $|s| > 12$ の外側のみに二次ペナルティを課す。
+ここで $\mathcal{L}_{Q,\mathrm{unif}}, \mathcal{L}_{Q,\mathrm{mass}}, \mathcal{L}_{Q,\mathrm{mean}}$, $\mathcal{L}_{\mathrm{flux}}$, および $\mathcal{L}_{\mathrm{flux,mean}}$ は $0.01\ (\mathrm{W\ m^{-2}})^{-1}$ でスケーリングした 7 フラックス出力に重み $(2, 2, 2, 2, 16, 6, 6)\times 100$（サンプル毎）および $\times 200$（バッチ平均）を付した厳密適切 MSE 項であり、$\mathcal{R}_{\mathrm{dz}}$ は $|q| > 25$ および $|s| > 12$ の外側のみに二次ペナルティを課す。
 
-発雷蒸留（`step_ossp_distilled_lightning`, `src/aoba/lightning_explicit.py`）では、`LightningSelfDistillNet` が経験的クロージャ閾値を排した純粋物理的な混相存在ガード（$g_{\mathrm{mix}} = \mathbb{I}[\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}} \land \mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}]$）のみを適用し、二値交差エントロピー、シフト Poisson 逸脱度（$\epsilon_p = 10^{-3}$）、活発嵐対数発雷率の Smooth-$L_1$ 損失、IC/CG ロジット交差エントロピー、および冷雲厚 MSE で二重領域 GPU バッファ上をエンドツーエンド学習する：
+発雷蒸留（`step_ossp_distilled_lightning`, `src/aoba/lightning_explicit.py`）では、`LightningSelfDistillNet` が経験的クロージャ閾値を排した純粋物理的な混相存在ガード（$g_{\mathrm{mix}} = \mathbb{I}[\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}} \land \mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}]$）のみを適用し、二値交差エントロピー、全天シフト Poisson 逸脱度（$\epsilon_a = 10^{-2}$）、条件付き活発嵐シフト Poisson 逸脱度（$\epsilon_+ = 1.0$；バッチ平均スカラー正規化により対数中央値 Jensen バイアスを排除）、IC/CG ロジット交差エントロピー、および冷雲厚 MSE で二重領域 GPU バッファ上をエンドツーエンド学習する：
 
 $$
 \begin{aligned}
 p_{\mathrm{strike}} &= g_{\mathrm{mix}}\,\sigma(\ell_p), \qquad F_{\mathrm{cell}} = p_{\mathrm{strike}}\,F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 10.5)\big), \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}}, \\
-D_{\mathrm{Pois}}(\mu, y) &= \max\!\left((\mu - y) - (y + \epsilon_p)\ln\!\frac{\mu + \epsilon_p}{y + \epsilon_p},\ 0\right), \\
-\mathcal{L}_{\mathrm{lt}} &= \mathcal{L}_{\mathrm{BCE}}(p_{\mathrm{strike}}, h) + 0.05\,\overline{D_{\mathrm{Pois}}(\mu, y)} + 0.25\,\mathcal{L}_{\mathrm{CCD,all}} + \mathbb{I}_{\mathrm{act}}\!\Big(\mathcal{L}_{\mathrm{SmoothL1}}(\hat{r}, y_{\mathrm{act}}) + 0.35\,\mathcal{L}_{\mathrm{BCE}}(\ell_{\mathrm{CG}}, f_{\mathrm{CG}}) + 0.75\,\mathcal{L}_{\mathrm{CCD,act}}\Big)
+D_{\mathrm{Pois}}(\mu, y;\,\epsilon) &= \max\!\left((\mu - y) - (y + \epsilon)\ln\!\frac{\mu + \epsilon}{y + \epsilon},\ 0\right), \\
+\mathcal{L}_{\mathrm{lt}} &= \mathcal{L}_{\mathrm{BCE}}(p_{\mathrm{strike}}, h) + 0.5\,\frac{\overline{D_{\mathrm{Pois}}(\mu, y;\,\epsilon_a)}}{\max(\bar{y},\,0.5)} + 0.25\,\mathcal{L}_{\mathrm{CCD,all}} + \mathbb{I}_{\mathrm{act}}\!\left(\frac{\overline{D_{\mathrm{Pois}}(\mu_+, y_+;\,\epsilon_+)}}{\max(\bar{y}_+,\,5.0)} + 0.35\,\mathcal{L}_{\mathrm{BCE}}(\ell_{\mathrm{CG}}, f_{\mathrm{CG}}) + 0.75\,\mathcal{L}_{\mathrm{CCD,act}}\right)
 \end{aligned} \tag{8.16b}
 $$
 
-ここで $\mu = p_{\mathrm{strike}}\operatorname{expm1}(\min(\operatorname{softplus}(r_{\ln F}), 10.5))$ および $y = F^{\mathrm{tgt}} / F_{\mathrm{scale}}$ は不偏全天ベースコホート上の正規化予測・教師発雷率、$\mathbb{I}_{\mathrm{act}}$ は活発嵐バッファ充填時のマスクである。
+ここで $\mu_+ = \operatorname{expm1}(\min(\operatorname{softplus}(r_{\ln F}), 10.5))$、$\mu = p_{\mathrm{strike}}\mu_+$、$y = F^{\mathrm{tgt}} / F_{\mathrm{scale}}$、$\bar{y}, \bar{y}_+$ は勾配切り離し済みのバッチ平均スカラーであり、一意な線形期待値最小解 $\mu^* = \mathbb{E}[Y \mid \mathbf{x}]$ を保存する。$\mathbb{I}_{\mathrm{act}}$ は活発嵐バッファ充填時のマスクである。
 
 #### 8.7.4 事前更新シャドウ標本外検証指標
 

@@ -1374,7 +1374,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 59
+    assert CRM_DISTILL_CLOSURE_VERSION == 60
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1457,7 +1457,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 59
+    assert CRM_DISTILL_CLOSURE_VERSION == 60
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1530,7 +1530,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 59
+    assert CRM_DISTILL_CLOSURE_VERSION == 60
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1609,7 +1609,7 @@ def test_rad_v5_second_law_blackbody_bounds_and_ood_stability() -> None:
         extract_rad_distill_features,
     )
 
-    assert RAD_CLOSURE_VERSION == 5
+    assert RAD_CLOSURE_VERSION == 6
     nz, m = 24, 6
     pres = torch.logspace(5.0, 0.5, nz).unsqueeze(1).expand(nz, m).contiguous()
     # Include extreme OOD temperatures (80 K cold tropopause -> 450 K hot layer)
@@ -1669,6 +1669,137 @@ def test_rad_v5_second_law_blackbody_bounds_and_ood_stability() -> None:
         )
         for key in ("q_rad", "sw1_dir", "sw1_dif", "sw2_dir", "sw2_dif", "lw_dn", "olr", "asr"):
             assert torch.allclose(out_m[key].cpu(), out_c[key], rtol=1.0e-4, atol=1.0e-3), f"Rad MPS mismatch {key}"
+
+
+def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
+    """Verify CRM v60 CV<=1 dispersion bound, detached f_cld presence guard, and Rad v6 flux convergence."""
+    import math
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        RAD_CLOSURE_VERSION,
+        _compute_rad_distill_loss,
+        apply_exact_conservation_closure,
+        apply_exact_rad_conservation_closure,
+    )
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 60
+    assert RAD_CLOSURE_VERSION == 6
+
+    nz, b = 16, 4
+    z = torch.linspace(200.0, 14000.0, nz)
+    dz = torch.full((nz, b), 900.0)
+    t_env = torch.clamp(295.0 - 6.5e-3 * z, min=205.0)
+    p_prof = C.P_REF * torch.pow(t_env / 295.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    ex = torch.pow(p_prof / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, b).contiguous()
+    rho = (p_prof / (C.R_D * t_env)).unsqueeze(1).expand(nz, b).contiguous()
+    es = 611.2 * torch.exp(17.67 * (t_env - C.T_FREEZE) / (t_env - 29.65))
+    qs = (C.EPS_WATER * es / (p_prof - es)).unsqueeze(1).expand(nz, b).contiguous()
+    # Very dry RH = 30% everywhere
+    qn_dry = 0.30 * qs
+    z_col = torch.zeros_like(qn_dry)
+    thm_dry = (t_env.unsqueeze(1).expand(nz, b) * (1.0 + C.RV_OVER_RD * qn_dry)) / ex
+    z_b = torch.zeros((b,))
+    tsfc = torch.full((b,), 295.0)
+
+    # 1. Extreme rp[3] = +20.0 at RH=30% MUST stay bounded by CV <= 1 logistic tail (no LWP runaway)
+    rp_ext = torch.zeros((b, 8, nz))
+    rp_ext[:, 0, :] = -10.0
+    rp_ext[:, 1, :] = -10.0
+    rp_ext[:, 2, :] = -10.0
+    rp_ext[:, 3, :] = 20.0
+    rp_ext[:, 7, :] = 1.5
+    rs_ext = torch.zeros((b, 3))
+    out_dry = apply_exact_conservation_closure(
+        rp_ext, rs_ext, rho, dz, ex, tsfc, thm_dry, qn_dry, z_col, z_col, z_col, z_col, z_col,
+        z_b, z_b, z_b, z_b, 720.0,
+    )
+    lwp_dry = float(((rho * dz * out_dry["q_c"]).sum(dim=0) * 1.0e3).max())
+    iwp_dry = float(((rho * dz * out_dry["q_i"]).sum(dim=0) * 1.0e3).max())
+    assert lwp_dry < 250.0 and iwp_dry < 150.0, f"Dry RH=30% runaway: LWP={lwp_dry:.1f}, IWP={iwp_dry:.1f} g/m2"
+    # Verify logistic tail at z = (0.30 - 1.0) / (sqrt(3)/pi * 0.30) = -4.23 matches analytical bound
+    cv_max = math.sqrt(3.0) / math.pi
+    z_0 = (0.30 - 1.0) / (cv_max * 0.30)
+    assert math.isclose(cv_max, 0.5513288954, rel_tol=1e-7)
+    assert z_0 < -4.0
+
+    # 2. Zero f_cld -> q_cld gradient leakage AND un-attenuated thin-cloud f_cld at 1e-9 < q_cld < 1e-7
+    rp_thin = torch.zeros((1, 8, 1))
+    rp_thin[0, 1, 0] = -20.0
+    rp_thin[0, 2, 0] = -20.0
+    rp_thin[0, 3, 0] = -20.0
+    rp_thin[0, 7, 0] = 0.7  # sigmoid(0.7) ~ 0.668
+    rp_thin.requires_grad_(True)
+    rs_thin = torch.zeros((1, 3))
+    ex_1 = torch.ones((1, 1))
+    rho_1 = torch.ones((1, 1))
+    dz_1 = torch.full((1, 1), 1000.0)
+    t_1 = torch.full((1, 1), 285.0)
+    es_1 = C.E_TRIPLE * math.exp(17.67 * (285.0 - C.T_FREEZE) / (285.0 - 29.65))
+    qs_1 = C.EPS_WATER * es_1 / (C.P_REF - es_1)
+    # Slight supersaturation yields q_cld ~ 2.5e-8 kg/kg (1e-9 < q_cld < 1e-7)
+    qn_thin = torch.full((1, 1), qs_1 + 5.0e-8)
+    qc_thin = torch.full((1, 1), 2.5e-8)
+    thm_1 = (t_1 * (1.0 + C.RV_OVER_RD * (qn_thin - qc_thin))) / ex_1
+    o_thin = apply_exact_conservation_closure(
+        rp_thin, rs_thin, rho_1, dz_1, ex_1, torch.full((1,), 285.0),
+        thm_1, qn_thin, torch.zeros((1, 1)), qc_thin, torch.zeros((1, 1)),
+        torch.zeros((1, 1)), torch.zeros((1, 1)),
+        torch.zeros((1,)), torch.zeros((1,)), torch.zeros((1,)), torch.zeros((1,)), 720.0,
+    )
+    assert float(o_thin["q_c"].item()) > 1.0e-9 and float(o_thin["q_c"].item()) < 1.0e-7
+    assert torch.allclose(o_thin["f_cld"], torch.sigmoid(rp_thin[:, 7, :]).T, rtol=1e-5, atol=1e-5)
+    # Loss purely on f_cld MUST produce exact zero gradient into rp[3] (condensate dispersion)
+    o_thin["f_cld"].sum().backward()
+    assert float(rp_thin.grad[:, 3, :].abs().max()) == 0.0
+    assert float(rp_thin.grad[:, 7, :].abs().min()) > 0.1
+
+    # Exact zero f_cld when q_cld == 0 (sub-saturated)
+    qn_sub = torch.full((1, 1), 0.5 * qs_1)
+    thm_sub = (t_1 * (1.0 + C.RV_OVER_RD * qn_sub)) / ex_1
+    o_clr = apply_exact_conservation_closure(
+        rp_thin.detach(), rs_thin, rho_1, dz_1, ex_1, torch.full((1,), 285.0),
+        thm_sub, qn_sub, torch.zeros((1, 1)), torch.zeros((1, 1)), torch.zeros((1, 1)),
+        torch.zeros((1, 1)), torch.zeros((1, 1)),
+        torch.zeros((1,)), torch.zeros((1,)), torch.zeros((1,)), torch.zeros((1,)), 720.0,
+    )
+    assert float(o_clr["f_cld"].abs().max()) == 0.0
+
+    # CPU vs MPS parity on dry extreme dispersion
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_m = apply_exact_conservation_closure(
+            rp_ext.to(dev), rs_ext.to(dev), rho.to(dev), dz.to(dev), ex.to(dev), tsfc.to(dev),
+            thm_dry.to(dev), qn_dry.to(dev), z_col.to(dev), z_col.to(dev), z_col.to(dev),
+            z_col.to(dev), z_col.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), 720.0,
+        )
+        for key in ("q_c", "q_i", "f_cld", "theta_m", "q_n"):
+            assert torch.allclose(out_m[key].cpu(), out_dry[key], rtol=1e-4, atol=1e-4), f"v60 MPS mismatch {key}"
+
+    # 3. Rad v6 convergence with extreme 50 K/day top-layer heating spike (OLR RMSE < 2 W/m2)
+    nz_r, m_r = 16, 16
+    cp_r = torch.linspace(1.0e7, 1.0e4, nz_r).unsqueeze(1).expand(nz_r, m_r).contiguous()
+    s_inc_r = torch.full((m_r,), 800.0)
+    alb_r = torch.full((m_r,), 0.15)
+    em_r = torch.full((m_r,), 0.96)
+    ts_r = torch.full((m_r,), 288.0)
+    tgt_qr = torch.full((nz_r, m_r), -1.0 / 86400.0)
+    tgt_qr[-1, :] = 50.0 / 86400.0
+    tgt_s = torch.tensor([350.0, 120.0, 200.0, 50.0, 320.0, 240.0, 620.0]).unsqueeze(0).expand(m_r, 7).contiguous()
+    raw_qr = torch.zeros((m_r, nz_r), requires_grad=True)
+    raw_sc = torch.zeros((m_r, 7), requires_grad=True)
+    opt_r = torch.optim.Adam([raw_qr, raw_sc], lr=0.12)
+    for _ in range(120):
+        pred = apply_exact_rad_conservation_closure(
+            raw_qr, raw_sc, cp_r, s_inc_r, alb_r, alb_r, alb_r, alb_r, em_r, ts_r,
+            mu0=torch.full((m_r,), 0.6), t_col_max=ts_r,
+        )
+        pb = {k: (torch.cat([v, v], dim=1) if v.ndim == 2 else torch.cat([v, v], dim=0)) for k, v in pred.items()}
+        loss_r, r_olr, r_asr = _compute_rad_distill_loss(None, None, tgt_qr, tgt_s, cp_r, pred_both=pb)
+        opt_r.zero_grad()
+        loss_r.backward()
+        opt_r.step()
+    assert float(r_olr) < 2.0, f"Rad v6 OLR RMSE too large under 50 K/day spike: {float(r_olr):.2f}"
+    assert float(r_asr) < 2.0, f"Rad v6 ASR RMSE too large under 50 K/day spike: {float(r_asr):.2f}"
 
 
 if __name__ == "__main__":

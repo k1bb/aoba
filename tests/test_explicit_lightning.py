@@ -625,7 +625,7 @@ def test_ossp_lightning_conservation_guard_and_zero_closure_params() -> None:
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 34
+    assert LIGHTNING_DISTILL_VERSION == 35
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
     assert not hasattr(st.net, "closure_raw")
@@ -678,6 +678,58 @@ def test_ossp_lightning_conservation_guard_and_zero_closure_params() -> None:
     assert torch.isfinite(loss_out2[0])
     assert st.net.fc_in.weight.grad is not None and torch.isfinite(st.net.fc_in.weight.grad).all()
     assert float(st.net.fc_in.weight.grad.abs().sum().item()) > 0.0
+
+
+def test_v35_heavy_tailed_zero_jensen_bias() -> None:
+    """Verify conditional shifted Poisson deviance recovers linear E[F|F>0] without jensen_gain."""
+    from aoba.lightning_explicit import (
+        LIGHTNING_DISTILL_VERSION,
+        _lt_loss_and_step,
+        init_lightning_self_distill_state,
+    )
+
+    assert LIGHTNING_DISTILL_VERSION == 35
+    torch.manual_seed(2026)
+    dev = torch.device("cpu")
+    st = init_lightning_self_distill_state(device=dev, lr=5.0e-3)
+
+    # Heavy-tailed lognormal active-storm distribution where mean / expm1(median(log1p)) > 5x
+    n_p = 512
+    z = torch.randn(n_p, device=dev)
+    y_pos = torch.clamp(torch.exp(2.0 + 2.3 * z), min=0.1, max=2.0e4)
+    yp = torch.log1p(y_pos)
+    true_mean = float(y_pos.mean())
+    log_median_lin = float(torch.expm1(yp.median()))
+    assert true_mean / log_median_lin > 5.0, f"Test distribution not heavy-tailed enough: {true_mean / log_median_lin:.2f}"
+
+    xa = torch.zeros((64, 15), device=dev)
+    xa[:, 4] = 0.5
+    xa[:, 5] = 0.5
+    ga = torch.ones((64,), device=dev)
+    ha = torch.ones((64,), device=dev)
+    ca = torch.full((64,), 0.5, device=dev)
+    wa = torch.ones((64,), device=dev)
+    fa = y_pos[:64].clone()
+
+    xp = xa[:1].expand(n_p, -1).contiguous()
+    fp = torch.full((n_p,), 0.25, device=dev)
+    wp = torch.ones((n_p,), device=dev)
+    cp = torch.full((n_p,), 0.5, device=dev)
+    gp = torch.ones((n_p,), device=dev)
+
+    st.net.train()
+    for _ in range(180):
+        _lt_loss_and_step(st, [xa, ha, ca, wa, fa, ga, xp, yp, fp, wp, cp, gp])
+
+    st.net.eval()
+    with torch.no_grad():
+        out = st.net(xp[:1])
+        pred_pos_mean = float(torch.expm1(torch.clamp(torch.nn.functional.softplus(out[:, 1]), max=10.5)).item())
+    rel_err = abs(pred_pos_mean - true_mean) / true_mean
+    assert rel_err < 0.15, (
+        f"Lightning v35 conditional mean biased! pred={pred_pos_mean:.2f}, true={true_mean:.2f}, "
+        f"log_median={log_median_lin:.2f}, rel_err={rel_err:.3f}"
+    )
 
 
 def test_ossp_lightning_unbiased_poisson_expectation_and_base_cohort() -> None:

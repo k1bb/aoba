@@ -9012,8 +9012,8 @@ kernel void crm_distill_closure_col(
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
-        // Smooth logistic survival integral for subgrid moisture excess (zero dead-ReLU trap)
-        float disp_k = aoba_softplus(RP_LOAD(3u, k));
+        // Smooth logistic survival integral for subgrid moisture excess (CV <= 1 bound sqrt(3)/pi)
+        float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
         float s_q = disp_k * qn_tr;
         float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
         float q_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam0) * aoba_softplus(z_sub)) : q_eq;
@@ -9028,7 +9028,7 @@ kernel void crm_distill_closure_col(
         float q_cld = max(q_cond_tot - q_out_strat, 0.0f);
         float qc_n = q_cld * (1.0f - f_ice);
         float qi_n = q_cld * f_ice;
-        float f_cld_k = (q_cld > 1.0e-9f) ? ((q_cld / (q_cld + 1.0e-7f)) * aoba_sigmoid(RP_LOAD(7u, k))) : 0.0f;
+        float f_cld_k = (q_cld > 1.0e-9f) ? aoba_sigmoid(RP_LOAD(7u, k)) : 0.0f;
 
         float qp_avail = qp0 + q_out_strat + q_out_pl_cur;
         float qp_n = (1.0f - f_sed) * qp_avail;

@@ -1231,7 +1231,7 @@ def test_closure_water_fluxes_and_convective_isotopes_with_strong_cbl_heating_fl
         rd = (qd / out32["q_n"])[wet]
         lo = 0.90 if step_i == 0 else 0.15  # 100 unreplenished cold-cloud rainout steps drive deep Rayleigh depletion
         assert float(r18.min()) > lo and float(r18.max()) < 1.05
-        assert float(rd.min()) > 0.0 and float(rd.max()) < 1.20
+        assert float(rd.min()) >= 0.0 and float(rd.max()) < 1.20
         # Reset atmospheric water back to pre-step qn0 scaled to current ratio to repeat closure stress
         q18 = q18 / torch.clamp(out32["q_n"], min=1.0e-15) * qn0
         qd = qd / torch.clamp(out32["q_n"], min=1.0e-15) * qn0

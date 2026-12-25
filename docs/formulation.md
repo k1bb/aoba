@@ -2713,19 +2713,19 @@ $$
 
 where $H_{\mathrm{eddy},k+1/2}$ and the residual momentum exchanges define Galilean-invariant convex down-gradient eddy transport acting strictly on statically unstable interfaces ($\theta_{l,k}^0 > \theta_{l,k+1}^0$). Telescoping interface differences update $q_{n,\mathrm{tr}}$, $\Delta T_{\mathrm{trans}}$, $u^{n+1}$, and $v^{n+1}$ while conserving column water, dry-air enthalpy, and horizontal momentum to machine precision. Within the ascending streamtube, a two-iteration Clausius–Clapeyron adjustment yields condensation $\Delta q_{\mathrm{cond},u,k+1}$, partitioned by $f_{\mathrm{out},u,k+1} = \sigma(r_{2,k+1})$ into fallout $q_{\mathrm{out,plume},k+1}$ and detrained cloud water $q_{\mathrm{cld,det},k+1}$, with column sedimentation fraction $f_{\mathrm{sed}} = \sigma(s_0)$.
 
-Following vertical transport, a two-iteration Clausius–Clapeyron grid-mean saturation adjustment yields equilibrium condensate $q_{\mathrm{eq},k}$ and temperature $T_{\mathrm{eq},k}$, augmented by a smooth logistic `softplus` subgrid moisture excess governed by the network dispersion logit $r_{3,k}$. Phase partitioning enforces exact thermodynamic bounds at $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$, and cloud fraction $f_{\mathrm{cld},k}$ is decoupled from condensate mass with a smooth absence guard above float32 ULP:
+Following vertical transport, a two-iteration Clausius–Clapeyron grid-mean saturation adjustment yields equilibrium condensate $q_{\mathrm{eq},k}$ and temperature $T_{\mathrm{eq},k}$, augmented by a bounded logistic `softplus` subgrid moisture excess governed by the network dispersion logit $r_{3,k}$ (with coefficient of variation $\mathrm{CV} \le 1$, scaling logistic scale $s = (\sqrt{3}/\pi)\,\sigma_{\mathrm{q}}$). Phase partitioning enforces exact thermodynamic bounds at $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$, and cloud fraction $f_{\mathrm{cld},k}$ is decoupled from condensate mass with a detached binary presence guard above float32 ULP:
 
 $$
 \begin{aligned}
-s_{q,k} &= \operatorname{softplus}(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
+s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
 q_{\mathrm{cond},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{cond,pdf},k})\big)\,\mathbb{I}[q_{\mathrm{cond},k} > 10^{-9}], \\
 f_{\mathrm{ice},k} &= \begin{cases} 1, & T_{\mathrm{eq},k} \le T_{\mathrm{ice,all}}, \\ \sigma(r_{4,k}), & T_{\mathrm{ice,all}} < T_{\mathrm{eq},k} < T_{\mathrm{freeze}}, \\ 0, & T_{\mathrm{eq},k} \ge T_{\mathrm{freeze}}, \end{cases} \\
 q_{\mathrm{out,strat},k} &= \sigma(r_{2,k})\,q_{\mathrm{cond},k}, \qquad q_{\mathrm{cld},k} = q_{\mathrm{cond},k} - q_{\mathrm{out,strat},k}, \\
-q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1} = q_{\mathrm{cld},k}\,f_{\mathrm{ice},k}, \qquad f_{\mathrm{cld},k} = \frac{q_{\mathrm{cld},k}^+}{q_{\mathrm{cld},k}^+ + 10^{-7}}\,\sigma(r_{7,k})
+q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1} = q_{\mathrm{cld},k}\,f_{\mathrm{ice},k}, \qquad f_{\mathrm{cld},k} = \mathbb{I}\!\left[\operatorname{detach}(q_{\mathrm{cld},k}) > 10^{-9}\right]\,\sigma(r_{7,k})
 \end{aligned} \tag{8.14b}
 $$
 
-where $q_{\mathrm{cld},k}^+ = q_{\mathrm{cld},k}\,\mathbb{I}[q_{\mathrm{cld},k} > 10^{-9}]$ and $\gamma_{0,k} = 1 + (L_{\mathrm{eff}}/c_{pd})(L_{\mathrm{eff}} q_{\mathrm{sat}} / (R_v T^2))$.
+where $\gamma_{0,k} = 1 + (L_{\mathrm{eff}}/c_{pd})(L_{\mathrm{eff}} q_{\mathrm{sat}} / (R_v T^2))$.
 
 On the host and teacher MYNN Level 2.5 vertical mixing solver (`step_mynn_level25`, `src/aoba/turbulence.py`), interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever liquid or ice condensate sits beneath a warm, dry inversion interface below $2600\ \mathrm{m}$ AGL, vanishing identically when $\Delta z_{k+1/2} \le 35\ \mathrm{m}$:
 
@@ -2799,23 +2799,23 @@ E_{b,\mathrm{sfc}} &= \sigma_{\mathrm{SB}} T_{\mathrm{sfc}}^4, \qquad E_{b,\max}
 F_{\mathrm{LW},\downarrow} &= \sigma(s_5)\,E_{b,\max}, \qquad \mathrm{OLR} = \sigma(s_6)\,E_{b,\max}, \qquad F_{\mathrm{LW,sfc}}^{\mathrm{net}} = \varepsilon_{\mathrm{sfc}}(F_{\mathrm{LW},\downarrow} - E_{b,\mathrm{sfc}}), \\
 Q_{\mathrm{bound},k} &= \frac{S_{\mathrm{inc}} + 2 E_{b,\max}}{\max(c_{p,\mathrm{moist},k}\Delta m_k, 1)}, \qquad Q_{\mathrm{rad},k}^{\mathrm{raw}} = Q_{\mathrm{bound},k}\tanh\!\left(\frac{\hat{q}_{\mathrm{rad},k} / 86400}{Q_{\mathrm{bound},k}}\right), \\
 Q_{\mathrm{rad},k} &= Q_{\mathrm{rad},k}^{\mathrm{raw}} + \frac{(\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}}) - \sum_j c_{p,\mathrm{moist},j}\Delta m_j Q_{\mathrm{rad},j}^{\mathrm{raw}}}{\max(\sum_j c_{p,\mathrm{moist},j}\Delta m_j, 1)}, \\
-\mathcal{L}_{\mathrm{rad}} &= 1.5\,\mathcal{L}_{Q,\mathrm{unif}} + 2.5\,\mathcal{L}_{Q,\mathrm{mass}} + \mathcal{L}_{Q,\mathrm{mean}} + \mathcal{L}_{\mathrm{flux}} + 5\times 10^{-3}\big(\overline{\bar{q}_a^2} + \overline{\bar{q}_b^2}\big) + 10^{-4}\mathcal{R}_{\mathrm{dz}}(q, s)
+\mathcal{L}_{\mathrm{rad}} &= 0.05\,\mathcal{L}_{Q,\mathrm{unif}} + 2.0\,\mathcal{L}_{Q,\mathrm{mass}} + \mathcal{L}_{Q,\mathrm{mean}} + \mathcal{L}_{\mathrm{flux}} + \mathcal{L}_{\mathrm{flux,mean}} + 5\times 10^{-3}\big(\overline{\bar{q}_a^2} + \overline{\bar{q}_b^2}\big) + 10^{-4}\mathcal{R}_{\mathrm{dz}}(q, s)
 \end{aligned} \tag{8.16}
 $$
 
-where $\mathcal{L}_{Q,\mathrm{unif}}, \mathcal{L}_{Q,\mathrm{mass}}, \mathcal{L}_{Q,\mathrm{mean}}$, and $\mathcal{L}_{\mathrm{flux}}$ are strictly proper MSE terms weighted by $(2, 2, 2, 2, 16, 6, 6)\times 10$ across the seven flux outputs scaled by $0.01\ (\mathrm{W\ m^{-2}})^{-1}$, and $\mathcal{R}_{\mathrm{dz}}$ applies quadratic penalties strictly outside $|q| > 25$ and $|s| > 12$.
+where $\mathcal{L}_{Q,\mathrm{unif}}, \mathcal{L}_{Q,\mathrm{mass}}, \mathcal{L}_{Q,\mathrm{mean}}$, $\mathcal{L}_{\mathrm{flux}}$, and $\mathcal{L}_{\mathrm{flux,mean}}$ are strictly proper MSE terms weighted by $(2, 2, 2, 2, 16, 6, 6)\times 100$ (per-sample) and $\times 200$ (batch-mean) across the seven flux outputs scaled by $0.01\ (\mathrm{W\ m^{-2}})^{-1}$, and $\mathcal{R}_{\mathrm{dz}}$ applies quadratic penalties strictly outside $|q| > 25$ and $|s| > 12$.
 
-For lightning distillation (`step_ossp_distilled_lightning`, `src/aoba/lightning_explicit.py`), `LightningSelfDistillNet` applies a pure physical mixed-phase presence guard ($g_{\mathrm{mix}} = \mathbb{I}[\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}} \land \mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}]$) with zero heuristic closure thresholds, trained end-to-end via binary cross-entropy, shifted Poisson deviance ($\epsilon_p = 10^{-3}$), Smooth-$L_1$ active-storm log-rate loss, IC/CG logit BCE, and cold-cloud-depth MSE across both dual-zone GPU buffers:
+For lightning distillation (`step_ossp_distilled_lightning`, `src/aoba/lightning_explicit.py`), `LightningSelfDistillNet` applies a pure physical mixed-phase presence guard ($g_{\mathrm{mix}} = \mathbb{I}[\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}} \land \mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}]$) with zero heuristic closure thresholds, trained end-to-end via binary cross-entropy, all-sky shifted Poisson deviance ($\epsilon_a = 10^{-2}$), conditional active-storm shifted Poisson deviance ($\epsilon_+ = 1.0$, eliminating log-median Jensen bias with batch-mean scalar normalization), IC/CG logit BCE, and cold-cloud-depth MSE across both dual-zone GPU buffers:
 
 $$
 \begin{aligned}
 p_{\mathrm{strike}} &= g_{\mathrm{mix}}\,\sigma(\ell_p), \qquad F_{\mathrm{cell}} = p_{\mathrm{strike}}\,F_{\mathrm{scale}}\operatorname{expm1}\!\big(\min(\operatorname{softplus}(r_{\ln F}),\ 10.5)\big), \qquad F_{\mathrm{scale}} = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}}, \\
-D_{\mathrm{Pois}}(\mu, y) &= \max\!\left((\mu - y) - (y + \epsilon_p)\ln\!\frac{\mu + \epsilon_p}{y + \epsilon_p},\ 0\right), \\
-\mathcal{L}_{\mathrm{lt}} &= \mathcal{L}_{\mathrm{BCE}}(p_{\mathrm{strike}}, h) + 0.05\,\overline{D_{\mathrm{Pois}}(\mu, y)} + 0.25\,\mathcal{L}_{\mathrm{CCD,all}} + \mathbb{I}_{\mathrm{act}}\!\Big(\mathcal{L}_{\mathrm{SmoothL1}}(\hat{r}, y_{\mathrm{act}}) + 0.35\,\mathcal{L}_{\mathrm{BCE}}(\ell_{\mathrm{CG}}, f_{\mathrm{CG}}) + 0.75\,\mathcal{L}_{\mathrm{CCD,act}}\Big)
+D_{\mathrm{Pois}}(\mu, y;\,\epsilon) &= \max\!\left((\mu - y) - (y + \epsilon)\ln\!\frac{\mu + \epsilon}{y + \epsilon},\ 0\right), \\
+\mathcal{L}_{\mathrm{lt}} &= \mathcal{L}_{\mathrm{BCE}}(p_{\mathrm{strike}}, h) + 0.5\,\frac{\overline{D_{\mathrm{Pois}}(\mu, y;\,\epsilon_a)}}{\max(\bar{y},\,0.5)} + 0.25\,\mathcal{L}_{\mathrm{CCD,all}} + \mathbb{I}_{\mathrm{act}}\!\left(\frac{\overline{D_{\mathrm{Pois}}(\mu_+, y_+;\,\epsilon_+)}}{\max(\bar{y}_+,\,5.0)} + 0.35\,\mathcal{L}_{\mathrm{BCE}}(\ell_{\mathrm{CG}}, f_{\mathrm{CG}}) + 0.75\,\mathcal{L}_{\mathrm{CCD,act}}\right)
 \end{aligned} \tag{8.16b}
 $$
 
-where $\mu = p_{\mathrm{strike}}\operatorname{expm1}(\min(\operatorname{softplus}(r_{\ln F}), 10.5))$ and $y = F^{\mathrm{tgt}} / F_{\mathrm{scale}}$ denote normalized predicted and target flash rates on the unbiased all-sky base cohort, and $\mathbb{I}_{\mathrm{act}}$ masks the active-storm buffer once populated.
+where $\mu_+ = \operatorname{expm1}(\min(\operatorname{softplus}(r_{\ln F}), 10.5))$, $\mu = p_{\mathrm{strike}}\mu_+$, $y = F^{\mathrm{tgt}} / F_{\mathrm{scale}}$, and $\bar{y}, \bar{y}_+$ are detached batch-mean scalars that preserve the unique linear-expectation minimizer $\mu^* = \mathbb{E}[Y \mid \mathbf{x}]$, while $\mathbb{I}_{\mathrm{act}}$ masks the active-storm buffer once populated.
 
 #### 8.7.4 Prequential Out-of-Sample Shadow Validation Metrics
 

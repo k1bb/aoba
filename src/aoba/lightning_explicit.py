@@ -738,7 +738,7 @@ def step_explicit_bulk_lightning_and_lnox(
 LIGHTNING_DISTILL_N_FEAT: int = 15
 LIGHTNING_DISTILL_FEAT_VERSION: int = 2
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
-LIGHTNING_DISTILL_VERSION: int = 34
+LIGHTNING_DISTILL_VERSION: int = 35
 
 
 class LightningSelfDistillNet(nn.Module):
@@ -1051,22 +1051,26 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
         raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=10.5)
         mu_a = p_hit_a * torch.expm1(raw_rate_a)
         y_a = torch.clamp(fa.float(), min=0.0, max=3.5e4)
-        eps_p = 1.0e-3
-        d_pois = (mu_a - y_a) - (y_a + eps_p) * torch.log((mu_a + eps_p) / (y_a + eps_p))
-        loss_pois = (torch.clamp(d_pois, min=0.0) * wa.float()).sum() / w_m_sum
+        eps_a = 1.0e-2
+        d_pois = (mu_a - y_a) - (y_a + eps_a) * torch.log((mu_a + eps_a) / (y_a + eps_a))
+        y_a_mean = torch.clamp((y_a * wa.float()).sum() / w_m_sum, min=0.5).detach()
+        loss_pois = ((torch.clamp(d_pois, min=0.0) * wa.float()).sum() / w_m_sum) / y_a_mean
         loss_ccd = (
             ((torch.sigmoid(pred_a[:, 3].float()) - ca.float()) ** 2) * wa.float()
         ).sum() / w_m_sum
-        loss = loss_hit + 0.05 * loss_pois + 0.25 * loss_ccd
+        loss = loss_hit + 0.5 * loss_pois + 0.25 * loss_ccd
         if len(inp) >= 12:
             xp, yp, fp, wp, cp = inp[6], inp[7], inp[8], inp[9], inp[10]
             pred_p = distill_state.net(xp.float())
             w_p_sum = torch.clamp(wp.float().sum(), min=1.0)
             has_p = (wp.float().sum() > 0.5).to(torch.float32)
             pred_y_p = torch.clamp(F.softplus(pred_p[:, 1].float()), max=10.5)
-            loss_rate = (
-                F.smooth_l1_loss(pred_y_p, yp.float(), reduction="none") * wp.float()
-            ).sum() / w_p_sum
+            mu_pos = torch.expm1(pred_y_p)
+            y_pos = torch.clamp(torch.expm1(torch.clamp(yp.float(), min=0.0, max=10.5)), min=0.0, max=3.5e4)
+            eps_pos = 1.0
+            d_pos = (mu_pos - y_pos) - (y_pos + eps_pos) * torch.log((mu_pos + eps_pos) / (y_pos + eps_pos))
+            y_pos_mean = torch.clamp((y_pos * wp.float()).sum() / w_p_sum, min=5.0).detach()
+            loss_rate = ((torch.clamp(d_pos, min=0.0) * wp.float()).sum() / w_p_sum) / y_pos_mean
             loss_fcg = (
                 F.binary_cross_entropy_with_logits(pred_p[:, 2].float(), fp.float(), reduction="none") * wp.float()
             ).sum() / w_p_sum

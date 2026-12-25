@@ -995,6 +995,7 @@ def _step_convective_isotopes_core(
             (a_tot - (a_c - 1.0) * w_c) / torch.clamp(den_c, min=1.0e-13 * dm),
             torch.zeros_like(a_tot),
         )
+        x_v = torch.clamp(x_v, min=-1.0)
         x_c = a_c * x_v + (a_c - 1.0)
 
         # Precipitation released by each layer falls through the layers below and exchanges with their vapor
@@ -1045,7 +1046,7 @@ def _step_convective_isotopes_core(
 
         # Vapor and the cloud that stays are carried on as one
         x_new = (q_v * x_new + cld * x_c) / torch.clamp(q_v + cld, min=1.0e-15)
-        return (1.0 + x_new) * torch.clamp(q_n, min=0.0), ap / torch.clamp(p, min=1.0e-12), qp_iso_new
+        return torch.clamp(1.0 + x_new, min=0.0) * torch.clamp(q_n, min=0.0), ap / torch.clamp(p, min=1.0e-12), qp_iso_new
 
     q18_new, x18_p, qp18_new = _solve(q_n_18o, a18, a18_d, a18_u, KAPPA_DROP_18O, q_p_18o)
     qd_new, xd_p, qpd_new = _solve(q_n_hdo, ad, ad_d, ad_u, KAPPA_DROP_HDO, q_p_hdo)

@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 59  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 60  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -834,7 +834,8 @@ def apply_exact_conservation_closure(
     t_eq = torch.clamp(t_li_star + (l_eff0 / C.CP_D) * q_eq, min=180.0, max=340.0)
     qs_eq, _, _, gamma_eq = _qsat_cc(t_eq, p_env)
 
-    disp_k = F.softplus(rp[3])
+    # Exact logistic non-negativity CV <= 1 bound (sqrt(3)/pi * sigmoid): zero arbitrary params
+    disp_k = (math.sqrt(3.0) / math.pi) * torch.sigmoid(rp[3])
     s_q = disp_k * qn_trans
     z_sub = torch.clamp((qn_trans - qs0) / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
     q_cond_pdf = torch.where(
@@ -860,10 +861,9 @@ def apply_exact_conservation_closure(
     qc_new = q_cld * (1.0 - f_ice)
     qi_new = q_cld * f_ice
 
-    # Cloud fraction decoupled from condensate mass with smooth absence guard above float32 ULP
-    q_cld_pos = torch.where(q_cld > 1.0e-9, q_cld, torch.zeros_like(q_cld))
-    f_cld_gate = q_cld_pos / (q_cld_pos + 1.0e-7)
-    f_cld_pred = f_cld_gate * torch.sigmoid(rp[7])
+    # Detached binary cloud-presence guard above float32 ULP (zero gradient spike into q_cld, zero thin-cloud attenuation)
+    has_cld_mask = (q_cld.detach() > 1.0e-9).to(q_cld.dtype)
+    f_cld_pred = has_cld_mask * torch.sigmoid(rp[7])
 
     qp_avail = qp0 + q_out_strat + q_out_plume
     qp_new = (1.0 - f_sed) * qp_avail
@@ -1431,7 +1431,7 @@ class CRMSelfDistillNet(nn.Module):
             with torch.no_grad():
                 head.bias[0 * self.nz : 1 * self.nz].fill_(-2.5)
                 head.bias[1 * self.nz : 2 * self.nz].fill_(-3.0)
-                head.bias[3 * self.nz : 4 * self.nz].fill_(-2.0)
+                head.bias[3 * self.nz : 4 * self.nz].fill_(-3.5)
                 head.bias[5 * self.nz : 7 * self.nz].fill_(-3.0)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
@@ -2306,6 +2306,8 @@ def select_teacher_indices(
     in_warmup = state.steps_seen < state.warmup_steps
     if in_warmup and not allow_sparse_warmup:
         return None
+    if (not in_warmup) and (not allow_sparse_warmup) and state.ema_val_rmse_thm > 1.5:
+        return None
     pin_t = getattr(state, "pinned_teacher_ids", None)
     pin_key = (int(pin_t.data_ptr()), int(pin_t.numel())) if pin_t is not None else None
     if in_warmup:
@@ -2453,9 +2455,11 @@ def _compute_distill_loss(
     l_p_mean = ((p_tot_p2 - p_tot_t2).mean() * 0.5).square() * 4.0
     loss = loss + 1.20 * F.mse_loss(p_tot_p2 * 0.1, p_tot_t2 * 0.1) + l_p_mean
 
+    f_cld_t2 = torch.cat([tp[7], tp[7]], dim=1)
     l_t_mean = (t_p2 - t_t2).mean(dim=1).square().mean() * 6.0
     l_qn_mean = ((qn_p2 - qn_t2) * 1.0e3).mean(dim=1).square().mean() * 6.0
-    loss = loss + l_t_mean + l_qn_mean
+    l_fcld_mean = ((pb_loc["f_cld"] - f_cld_t2).mean(dim=1) * 5.0).square().mean() * 4.0
+    loss = loss + l_t_mean + l_qn_mean + l_fcld_mean
 
     if qn_in_loc is not None:
         qn_in2 = torch.cat([qn_in_loc, qn_in_loc], dim=1)
@@ -2578,15 +2582,15 @@ def train_student_online(
 
     n_steps = int(n_grad_steps)
     # Use extra gradient steps during warmup or when OOD surge raises validation RMSE
-    if state.steps_seen < state.warmup_steps or state.ema_val_rmse_thm > 2.5:
+    if state.steps_seen < state.warmup_steps or state.ema_val_rmse_thm > 0.65:
         n_steps = max(n_steps, 4)
     if n_steps <= 0:
         return
 
     # Adaptive continual-learning LR: high during Month-1 warmup/OOD shifts, 5x lower in steady state
-    if state.steps_seen < state.warmup_steps + 720 or state.ema_val_rmse_thm > 1.2:
+    if state.steps_seen < state.warmup_steps + 720 or state.ema_val_rmse_thm > 0.65:
         target_lr = state.base_lr
-    elif state.steps_seen < max(state.warmup_steps + 1800, 1800) or state.ema_val_rmse_thm > 0.8:
+    elif state.steps_seen < max(state.warmup_steps + 1800, 1800) or state.ema_val_rmse_thm > 0.40:
         target_lr = 0.5 * state.base_lr
     else:
         target_lr = 0.2 * state.base_lr
@@ -2749,8 +2753,10 @@ def train_student_online(
             ema_d = 0.0
         elif state.grad_updates < 3000:
             ema_d = 0.94
-        elif state.ema_val_rmse_thm > 0.6:
+        elif state.ema_val_rmse_thm > 0.60:
             ema_d = 0.5
+        elif state.ema_val_rmse_thm > 0.40:
+            ema_d = 0.85
         else:
             ema_d = float(state.ema_decay)
         _update_ema_weights(state.ema_net, state.net, ema_d)
@@ -3755,7 +3761,7 @@ _N_RAD_PROF_IN = 9    # (temp, ln_p, qv, qc_eff, qi_eff, dm_dry, o3, q_dust, tau
 _N_RAD_SCAL_IN = 16   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot, cfc12, inv_mu, log_cwp_slant)
 _N_RAD_SCAL_OUT = 7   # (tau_1d, sw1_dif_f, tau_2d, sw2_dif_f, sw_atm_f, lw_dn_raw, olr_raw)
 RAD_FEATURE_VERSION: int = 2
-RAD_CLOSURE_VERSION: int = 5
+RAD_CLOSURE_VERSION: int = 6
 RAD_READY_RMSE_OLR: float = 10.0
 RAD_READY_RMSE_ASR: float = 15.0
 
@@ -4338,9 +4344,13 @@ def _compute_rad_distill_loss(
     qr_t2 = torch.cat([qr_t_kd, qr_t_kd], dim=1)
     cp_w2 = torch.cat([cp_w, cp_w], dim=1)
     # Strictly proper MSE scoring (eliminates Huber conditional-median bias on extreme clouds/heating)
+    # balanced between mass-weighted column heating and TOA/surface fluxes.
     l_qr_unif = F.mse_loss(qr_p2, qr_t2)
     l_qr_mass = (cp_w2 * (qr_p2 - qr_t2).square()).sum(dim=0).mean()
-    l_qr_mean = (qr_p2 - qr_t2).mean(dim=1).square().mean() * 4.0
+    l_qr_mean = (
+        (cp_w2 * (qr_p2 - qr_t2)).sum(dim=0).mean().square() * 4.0
+        + (qr_p2 - qr_t2).mean(dim=1).square().mean() * 0.2
+    )
 
     sp2 = torch.stack(
         [pb["sw1_dir"], pb["sw1_dif"], pb["sw2_dir"], pb["sw2_dif"], pb["lw_dn"], pb["olr"], pb["asr"]],
@@ -4348,9 +4358,10 @@ def _compute_rad_distill_loss(
     ) * s_scale
     st2 = torch.cat([tgt_s, tgt_s], dim=0) * s_scale
     w_s = _cached_loss_weights("rad_scal_v7", (2.0, 2.0, 2.0, 2.0, 16.0, 6.0, 6.0), (1, 7), tgt_s.device, tgt_s.dtype)
-    l_scal = ((sp2 - st2).square() * w_s).mean(dim=0).sum() * 10.0
+    l_scal = ((sp2 - st2).square() * w_s).mean(dim=0).sum() * 100.0
+    l_scal_mean = ((sp2 - st2).mean(dim=0).square() * w_s.squeeze(0)).sum() * 200.0
 
-    loss = 1.5 * l_qr_unif + 2.5 * l_qr_mass + l_qr_mean + l_scal
+    loss = 0.05 * l_qr_unif + 2.0 * l_qr_mass + l_qr_mean + l_scal + l_scal_mean
     with torch.no_grad():
         b_loc = int(tgt_s.shape[0])
         olr_m = 0.5 * (pb["olr"][:b_loc] + pb["olr"][b_loc:])
