@@ -2711,13 +2711,14 @@ $$
 
 ここで $H_{\mathrm{eddy},k+1/2}$ および残余運動量交換は、静的不安定界面（$\theta_{l,k}^0 > \theta_{l,k+1}^0$）のみに作用するガリレイ不変な凸下方勾配渦交換を定義し、テレスコーピング界面差分によって気柱全水量・エンタルピー・水平運動量を機械精度で保存したまま $q_{n,\mathrm{tr}}$、$\Delta T_{\mathrm{trans}}$、$u^{n+1}$、$v^{n+1}$ を更新する。上昇ストリームチューブ内では 2 反復 Clausius–Clapeyron 調節が凝結量 $\Delta q_{\mathrm{cond},u,k+1}$ を与え、$f_{\mathrm{out},u,k+1} = \sigma(r_{9,k+1})$ によって落下降水 $q_{\mathrm{out,plume},k+1}$ とデトレインメント雲水 $q_{\mathrm{cld,det},k+1}$ へ分配される（気柱沈降率 $f_{\mathrm{sed}} = \sigma(s_0)$）。
 
-鉛直輸送後、2 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与え、ネットワーク分散ロジット $r_{3,k}$ による有界なロジスティック `softplus` サブグリッド凝結過剰（変動係数 $\mathrm{CV} \le 1$ に対応する尺度上限 $\sqrt{3}/\pi$）を合成する。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ は float32 ULP より十分上の勾配切り離し済み二値存在ガードを介して凝結質量から分離される：
+鉛直輸送後、2 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与える。前ステップの雲凝結物はネットワーク保持率 $\sigma(r_{8,k})$ によって $q_{\mathrm{ret},k}$ として保持し、新たなサブグリッド凝結は残余水蒸気 $q_{v,\mathrm{rem},k}$ と保持雲温度 $T_{\mathrm{ret},k}$ に対してのみ分散ロジット $r_{3,k}$ による有界なロジスティック `softplus` 凝結過剰（変動係数 $\mathrm{CV} \le 1$ に対応する尺度上限 $\sqrt{3}/\pi$）を評価する。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ は float32 ULP より十分上の勾配切り離し済み二値存在ガードを介して凝結質量から分離される：
 
 $$
 \begin{aligned}
-q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n\big), \\
-s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
-q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{cond,pdf},k},\ \sigma(r_{8,k})\,q_{\mathrm{cld,src},k})\big), \\
+q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n\big), \qquad q_{\mathrm{ret},k} = \sigma(r_{8,k})\,q_{\mathrm{cld,src},k}, \\
+q_{v,\mathrm{rem},k} &= \max\!\big(q_{n,\mathrm{tr},k} - q_{\mathrm{ret},k},\ 0\big), \qquad T_{\mathrm{ret},k} = \operatorname{clamp}\!\left(T_{li,k}^* + \frac{L_{\mathrm{eff},0,k}}{c_{pd}}\,q_{\mathrm{ret},k},\ 180,\ 340\right), \\
+s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{v,\mathrm{rem},k}, \qquad \Delta q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{\mathrm{ret},k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{v,\mathrm{rem},k} - q_{\mathrm{sat},\mathrm{ret},k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
+q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{ret},k} + \Delta q_{\mathrm{cond,pdf},k})\big), \\
 q_{\mathrm{cond},k} &= q_{\mathrm{cond,raw},k} + \operatorname{sg}\!\left(q_{\mathrm{cond,raw},k}\,\mathbb{I}[q_{\mathrm{cond,raw},k} > 10^{-9}] - q_{\mathrm{cond,raw},k}\right), \\
 f_{\mathrm{ice},k} &= \begin{cases} 1, & T_{\mathrm{eq},k} \le T_{\mathrm{ice,all}}, \\ \sigma(r_{4,k}), & T_{\mathrm{ice,all}} < T_{\mathrm{eq},k} < T_{\mathrm{freeze}}, \\ 0, & T_{\mathrm{eq},k} \ge T_{\mathrm{freeze}}, \end{cases} \\
 q_{\mathrm{out,strat},k} &= \sigma(r_{2,k})\,q_{\mathrm{cond},k}, \qquad q_{\mathrm{cld},k} = q_{\mathrm{cond},k} - q_{\mathrm{out,strat},k}, \\
@@ -2725,7 +2726,7 @@ q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1
 \end{aligned} \tag{8.14b}
 $$
 
-ここで $\gamma_{0,k} = 1 + (L_{\mathrm{eff}}/c_{pd})(L_{\mathrm{eff}} q_{\mathrm{sat}} / (R_v T^2))$ である。
+ここで $\gamma_{\mathrm{ret},k} = 1 + (L_{\mathrm{eff},\mathrm{ret}}/c_{pd})(L_{\mathrm{eff},\mathrm{ret}} q_{\mathrm{sat},\mathrm{ret}} / (R_v T_{\mathrm{ret}}^2))$ および $q_{\mathrm{sat},\mathrm{ret},k}$ は $T_{\mathrm{ret},k}$ で評価する。
 
 親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $2600\ \mathrm{m}$ AGL 以下で雲凝結物が温暖・乾燥した逆転界面直下に存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
 

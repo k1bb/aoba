@@ -9023,14 +9023,20 @@ kernel void crm_distill_closure_col(
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
-        // Smooth logistic survival integral for subgrid moisture excess (CV <= 1 bound sqrt(3)/pi)
-        float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
-        float s_q = disp_k * qn_tr;
-        float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
-        float q_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam0) * aoba_softplus(z_sub)) : q_eq;
         float q_cld_src = min(qn_tr, qc0 + qi0);
         float f_ret_k = aoba_sigmoid(RP_LOAD(8u, k));
-        float q_cond_tot = min(qn_tr, max(max(q_eq, q_cond_pdf), f_ret_k * q_cld_src));
+        float q_ret_k = f_ret_k * q_cld_src;
+        float qv_rem_k = max(qn_tr - q_ret_k, 0.0f);
+        float t_ret_k = clamp(t_li_star + (le0 / cp_d) * q_ret_k, 180.0f, 340.0f);
+        float qs_ret, om_ret, le_ret, gam_ret;
+        aoba_qsat_cc_step(t_ret_k, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
+                          qs_ret, om_ret, le_ret, gam_ret);
+        // Smooth logistic survival integral on residual vapor (CV <= 1 bound sqrt(3)/pi)
+        float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
+        float s_q = disp_k * qv_rem_k;
+        float z_sub = clamp((qv_rem_k - qs_ret) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
+        float dq_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam_ret) * aoba_softplus(z_sub)) : max((qv_rem_k - qs_ret) / gam_ret, 0.0f);
+        float q_cond_tot = min(qn_tr, max(q_eq, q_ret_k + dq_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);
 

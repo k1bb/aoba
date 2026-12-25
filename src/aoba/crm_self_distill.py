@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 63  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 64  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -835,21 +835,26 @@ def apply_exact_conservation_closure(
     t_eq = torch.clamp(t_li_star + (l_eff0 / C.CP_D) * q_eq, min=180.0, max=340.0)
     qs_eq, _, _, gamma_eq = _qsat_cc(t_eq, p_env)
 
-    # Exact logistic non-negativity CV <= 1 bound (sqrt(3)/pi * sigmoid): zero arbitrary params
-    disp_k = (math.sqrt(3.0) / math.pi) * torch.sigmoid(rp[3])
-    s_q = disp_k * qn_trans
-    z_sub = torch.clamp((qn_trans - qs0) / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
-    q_cond_pdf = torch.where(
-        s_q > 1.0e-15,
-        (s_q / gamma0) * F.softplus(z_sub),
-        q_eq,
-    )
-    # Conserved pre-step condensate retained by neural fraction f_ret = sigmoid(rp[8]), decoupling persistent
-    # clouds/anvils from new subgrid humidity-variance condensation (disp_k). Detrained plume total water
-    # enters qn_trans conservatively via fq_dn/fq_up rather than bypassing saturation adjustment into f_ret.
+    # Conserved pre-step condensate retained by neural fraction f_ret = sigmoid(rp[8]);
+    # new subgrid condensation acts strictly on the remaining vapor qv_rem at retained-cloud
+    # temperature t_ret (eliminating already-condensed water double-counting while preserving
+    # non-vanishing gradients and low-cloud growth under subsaturated boundary-layer turbulence).
     q_cld_src = torch.minimum(qn_trans, qc0 + qi0)
     f_ret = torch.sigmoid(rp[8])
-    q_cond_raw = torch.minimum(qn_trans, torch.maximum(torch.maximum(q_eq, q_cond_pdf), f_ret * q_cld_src))
+    q_ret = f_ret * q_cld_src
+    qv_rem = torch.clamp(qn_trans - q_ret, min=0.0)
+    t_ret = torch.clamp(t_li_star + (l_eff0 / C.CP_D) * q_ret, min=180.0, max=340.0)
+    qs_ret, _, _, gamma_ret = _qsat_cc(t_ret, p_env)
+    # Exact logistic non-negativity CV <= 1 bound (sqrt(3)/pi * sigmoid): zero arbitrary params
+    disp_k = (math.sqrt(3.0) / math.pi) * torch.sigmoid(rp[3])
+    s_q = disp_k * qv_rem
+    z_sub = torch.clamp((qv_rem - qs_ret) / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
+    dq_cond_pdf = torch.where(
+        s_q > 1.0e-15,
+        (s_q / gamma_ret) * F.softplus(z_sub),
+        torch.clamp((qv_rem - qs_ret) / gamma_ret, min=0.0),
+    )
+    q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, q_ret + dq_cond_pdf))
     q_cond_clean = torch.where(q_cond_raw > 1.0e-9, q_cond_raw, torch.zeros_like(q_cond_raw))
     # Straight-through sub-ULP cutoff: exact zero trace condensate in forward pass, non-zero gradient in backward pass
     q_cond_tot = q_cond_raw + (q_cond_clean - q_cond_raw).detach()
@@ -2559,7 +2564,11 @@ def _compute_distill_loss(
         )
         l_lwp_mean = ((lwp_lin_p2 - lwp_lin_t2).mean() / 25.0).square() * 0.8
         l_iwp_mean = ((iwp_lin_p2 - iwp_lin_t2).mean() / 20.0).square() * 0.8
-        loss = loss + 0.8 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean
+        qc_t2_lev = torch.cat([tp[3], tp[3]], dim=1)
+        qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
+        l_qc_lev_mean = ((dm2 * (pb_loc["q_c"] - qc_t2_lev)).mean(dim=1) * 1.0e3 / 5.0).square().mean() * 0.2
+        l_qi_lev_mean = ((dm2 * (pb_loc["q_i"] - qi_t2_lev)).mean(dim=1) * 1.0e3 / 2.0).square().mean() * 0.2
+        loss = loss + 0.8 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean
         if t_in_loc is not None:
             t_in2_c = torch.cat([t_in_loc, t_in_loc], dim=1)
             dm_col2 = torch.clamp(dm2.sum(dim=0), min=1.0)

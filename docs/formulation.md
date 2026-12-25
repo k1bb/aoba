@@ -2713,13 +2713,14 @@ $$
 
 where $H_{\mathrm{eddy},k+1/2}$ and the residual momentum exchanges define Galilean-invariant convex down-gradient eddy transport acting strictly on statically unstable interfaces ($\theta_{l,k}^0 > \theta_{l,k+1}^0$). Telescoping interface differences update $q_{n,\mathrm{tr}}$, $\Delta T_{\mathrm{trans}}$, $u^{n+1}$, and $v^{n+1}$ while conserving column water, dry-air enthalpy, and horizontal momentum to machine precision. Within the ascending streamtube, a two-iteration Clausius–Clapeyron adjustment yields condensation $\Delta q_{\mathrm{cond},u,k+1}$, partitioned by $f_{\mathrm{out},u,k+1} = \sigma(r_{9,k+1})$ into fallout $q_{\mathrm{out,plume},k+1}$ and detrained cloud water $q_{\mathrm{cld,det},k+1}$, with column sedimentation fraction $f_{\mathrm{sed}} = \sigma(s_0)$.
 
-Following vertical transport, a two-iteration Clausius–Clapeyron grid-mean saturation adjustment yields equilibrium condensate $q_{\mathrm{eq},k}$ and temperature $T_{\mathrm{eq},k}$, augmented by a bounded logistic `softplus` subgrid moisture excess governed by the network dispersion logit $r_{3,k}$ (with coefficient of variation $\mathrm{CV} \le 1$, scaling logistic scale $s = (\sqrt{3}/\pi)\,\sigma_{\mathrm{q}}$). Phase partitioning enforces exact thermodynamic bounds at $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$, and cloud fraction $f_{\mathrm{cld},k}$ is decoupled from condensate mass with a detached binary presence guard above float32 ULP:
+Following vertical transport, a two-iteration Clausius–Clapeyron grid-mean saturation adjustment yields equilibrium condensate $q_{\mathrm{eq},k}$ and temperature $T_{\mathrm{eq},k}$. Pre-step condensate is retained by the neural fraction $\sigma(r_{8,k})$ as $q_{\mathrm{ret},k}$, and new subgrid condensation acts strictly on the remaining vapor $q_{v,\mathrm{rem},k}$ at retained-cloud temperature $T_{\mathrm{ret},k}$ via a bounded logistic `softplus` moisture excess governed by the network dispersion logit $r_{3,k}$ (with coefficient of variation $\mathrm{CV} \le 1$, scaling logistic scale $s = (\sqrt{3}/\pi)\,\sigma_{\mathrm{q}}$). Phase partitioning enforces exact thermodynamic bounds at $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$, and cloud fraction $f_{\mathrm{cld},k}$ is decoupled from condensate mass with a detached binary presence guard above float32 ULP:
 
 $$
 \begin{aligned}
-q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n\big), \\
-s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
-q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{cond,pdf},k},\ \sigma(r_{8,k})\,q_{\mathrm{cld,src},k})\big), \\
+q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n\big), \qquad q_{\mathrm{ret},k} = \sigma(r_{8,k})\,q_{\mathrm{cld,src},k}, \\
+q_{v,\mathrm{rem},k} &= \max\!\big(q_{n,\mathrm{tr},k} - q_{\mathrm{ret},k},\ 0\big), \qquad T_{\mathrm{ret},k} = \operatorname{clamp}\!\left(T_{li,k}^* + \frac{L_{\mathrm{eff},0,k}}{c_{pd}}\,q_{\mathrm{ret},k},\ 180,\ 340\right), \\
+s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{v,\mathrm{rem},k}, \qquad \Delta q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{\mathrm{ret},k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{v,\mathrm{rem},k} - q_{\mathrm{sat},\mathrm{ret},k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
+q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{ret},k} + \Delta q_{\mathrm{cond,pdf},k})\big), \\
 q_{\mathrm{cond},k} &= q_{\mathrm{cond,raw},k} + \operatorname{sg}\!\left(q_{\mathrm{cond,raw},k}\,\mathbb{I}[q_{\mathrm{cond,raw},k} > 10^{-9}] - q_{\mathrm{cond,raw},k}\right), \\
 f_{\mathrm{ice},k} &= \begin{cases} 1, & T_{\mathrm{eq},k} \le T_{\mathrm{ice,all}}, \\ \sigma(r_{4,k}), & T_{\mathrm{ice,all}} < T_{\mathrm{eq},k} < T_{\mathrm{freeze}}, \\ 0, & T_{\mathrm{eq},k} \ge T_{\mathrm{freeze}}, \end{cases} \\
 q_{\mathrm{out,strat},k} &= \sigma(r_{2,k})\,q_{\mathrm{cond},k}, \qquad q_{\mathrm{cld},k} = q_{\mathrm{cond},k} - q_{\mathrm{out,strat},k}, \\
@@ -2727,7 +2728,7 @@ q_{c,k}^{n+1} &= q_{\mathrm{cld},k}(1 - f_{\mathrm{ice},k}), \qquad q_{i,k}^{n+1
 \end{aligned} \tag{8.14b}
 $$
 
-where $\gamma_{0,k} = 1 + (L_{\mathrm{eff}}/c_{pd})(L_{\mathrm{eff}} q_{\mathrm{sat}} / (R_v T^2))$.
+where $\gamma_{\mathrm{ret},k} = 1 + (L_{\mathrm{eff},\mathrm{ret}}/c_{pd})(L_{\mathrm{eff},\mathrm{ret}} q_{\mathrm{sat},\mathrm{ret}} / (R_v T_{\mathrm{ret}}^2))$ and $q_{\mathrm{sat},\mathrm{ret},k}$ are evaluated at $T_{\mathrm{ret},k}$.
 
 On the host and teacher MYNN Level 2.5 vertical mixing solver (`step_mynn_level25`, `src/aoba/turbulence.py`), interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever liquid or ice condensate sits beneath a warm, dry inversion interface below $2600\ \mathrm{m}$ AGL, vanishing identically when $\Delta z_{k+1/2} \le 35\ \mathrm{m}$:
 
