@@ -6,6 +6,27 @@ This five-minute tutorial reproduces a coupled Earth system simulation inside **
 
 ---
 
+## Video Walkthrough (~2 min)
+
+This walkthrough covers installation, launching AOBA Studio, previewing spherical Voronoi meshes, configuring boundary conditions and global parameters, monitoring live coupled simulations across seven 3D globes, and saving restart snapshots ([Watch on YouTube](https://www.youtube.com/watch?v=xin2xVSsBVE)).
+
+<div class="video-embed">
+  <iframe src="https://www.youtube-nocookie.com/embed/xin2xVSsBVE?rel=0" title="AOBA Quick-Start Tutorial | Running a Coupled Earth System Model on a Personal GPU" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+</div>
+
+| Timestamp | Topic |
+| --- | --- |
+| 00:00 | Introduction |
+| 00:10 | Prerequisite (`uv` Package Manager) |
+| 00:21 | Cloning and Automated Setup (`setup_aoba.py`) |
+| 00:52 | Launching AOBA Studio |
+| 01:11 | Grid Configuration and Voronoi Mesh Preview |
+| 01:21 | Boundary Conditions, Outputs, and Global Parameters |
+| 01:39 | Live Simulation and 7-Globe Monitoring |
+| 01:55 | Clean Stop and Automatic Restart Snapshot |
+
+---
+
 ## Prerequisites
 
 - **Python ≥ 3.11** (or [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for zero-external-environment setup)

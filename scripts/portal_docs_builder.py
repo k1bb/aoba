@@ -161,6 +161,23 @@ DOC_SPECS: tuple[dict, ...] = (
         },
     },
     {
+        "id": "rce_gallery",
+        "category": "guides",
+        "badge": "6 Videos · ARM · RCRM · ORM",
+        "ja": {
+            "rel_path": "docs/rce_gallery_ja.md",
+            "title": "RCE・理想化海洋シミュレーション動画",
+            "short": "RCE・海洋動画",
+            "desc": "公式 YouTube (@aoba-esm) 公開の大気 RCE（AG6 / AG8 / 直接雲解像 5 km）と海洋二重循環（OG7 / OG9）動画集。SP の親格子–CRM 役割分担、Glevel 別表現差、SP なし直接雲解像計算を解説。",
+        },
+        "en": {
+            "rel_path": "docs/rce_gallery.md",
+            "title": "RCE & Ocean Simulation Videos",
+            "short": "RCE & Ocean Videos",
+            "desc": "Official YouTube (@aoba-esm) gallery of atmospheric RCE (AG6, AG8, and direct 5 km cloud-resolving) and ocean double-gyre (OG7 vs. OG9) animations with SP host–CRM role explanations.",
+        },
+    },
+    {
         "id": "roadmap",
         "category": "guides",
         "badge": "Milestones & Future Extensions",
@@ -227,6 +244,10 @@ MD_LINK_ROUTES: dict[str, tuple[str, str]] = {
     "docs/development_history.md": ("development_history", "en"),
     "TUTORIAL_ja.md": ("tutorial", "ja"),
     "TUTORIAL.md": ("tutorial", "en"),
+    "rce_gallery_ja.md": ("rce_gallery", "ja"),
+    "docs/rce_gallery_ja.md": ("rce_gallery", "ja"),
+    "rce_gallery.md": ("rce_gallery", "en"),
+    "docs/rce_gallery.md": ("rce_gallery", "en"),
     "README_ja.md": ("readme", "ja"),
     "README.md": ("readme", "en"),
 }
@@ -1690,8 +1711,27 @@ body.serif-mode .paper pre {
   .topbar { padding: 6px 10px; gap: 5px 6px; }
 }
 
+.video-embed {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0b1220;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  margin: 16px 0 22px;
+}
+.video-embed iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 @media print {
-  .no-print, .topbar, .sidebar, .doc-footer-nav, .code-copy-btn { display: none !important; }
+  .no-print, .topbar, .sidebar, .doc-footer-nav, .code-copy-btn, .video-embed { display: none !important; }
   .layout { display: block; }
   .main-wrap { padding: 0; }
   .paper { box-shadow: none; border: none; max-width: 100%; padding: 0; }
@@ -1712,6 +1752,7 @@ DOCS_JS_TEMPLATE = r"""
     ja: {
       nav_home: "🏠 ホーム",
       nav_docs: "📐 ドキュメント",
+      nav_videos: "🎬 RCE・海洋動画",
       nav_textbook: "📘 ESM 教科書",
       btn_menu: "☰ 目次",
       search_ph: "本文・数式・パラメタ検索...",
@@ -1747,6 +1788,7 @@ DOCS_JS_TEMPLATE = r"""
     en: {
       nav_home: "🏠 Model Home",
       nav_docs: "📐 Docs & Spec",
+      nav_videos: "🎬 RCE & Ocean Videos",
       nav_textbook: "📘 ESM Textbook",
       btn_menu: "☰ TOC",
       search_ph: "Search text, TeX, params...",
@@ -1829,6 +1871,12 @@ DOCS_JS_TEMPLATE = r"""
     };
     setTxt("navHomeLink", t.nav_home);
     setTxt("navDocsLink", t.nav_docs);
+    setTxt("navVideosLink", t.nav_videos);
+    const nv = document.getElementById("navVideosLink");
+    if (nv) {
+      nv.setAttribute("href", "?doc=rce_gallery&lang=" + currentLang);
+      nv.setAttribute("data-doc-lang", currentLang);
+    }
     setTxt("navTextbookLink", t.nav_textbook);
     setTxt("btnMobileMenu", t.btn_menu);
     setTxt("btnToggleSerif", t.btn_serif);
@@ -2733,6 +2781,7 @@ def build_docs_index_html(
     <nav class="site-nav" aria-label="AOBA サイトナビゲーション">
       <a href="../" class="site-nav-link" id="navHomeLink">🏠 ホーム</a>
       <a href="./" class="site-nav-link active" id="navDocsLink">📐 ドキュメント</a>
+      <a href="?doc=rce_gallery&amp;lang=ja" class="site-nav-link" id="navVideosLink" data-doc-link="rce_gallery" data-doc-lang="ja">🎬 RCE・海洋動画</a>
       <a href="../textbook/" class="site-nav-link" id="navTextbookLink">📘 ESM 教科書</a>
     </nav>
   </div>
@@ -3752,6 +3801,74 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   .bench-table th, .bench-table td { padding: 7px 8px; }
   .footer { padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
 }
+.video-embed {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0b1220;
+  border: 1px solid #cbd5e1;
+}
+.video-embed iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.video-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.video-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
+}
+.video-card-tag {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #0369a1;
+  background: #e0f2fe;
+  padding: 3px 9px;
+  border-radius: 999px;
+  margin-bottom: 6px;
+}
+.video-card-tag.rcrm {
+  color: #0f766e;
+  background: #ccfbf1;
+}
+.video-card h3 {
+  margin: 0 0 6px;
+  font-size: 1.06rem;
+  color: var(--ink);
+}
+.video-card p {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.62;
+  color: var(--ink-muted);
+}
+.video-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+@media (max-width: 820px) {
+  .video-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 480px) {
   .nav-ch-count { display: none; }
   .nav-label-full { display: none; }
@@ -4043,6 +4160,9 @@ def build_portal_index_html(
       </a>
       <a href="docs/?lang=ja" data-doc-route="_index" class="site-nav-link">
         <span class="lang-ja">📐 <span class="nav-label-full">定式化・ドキュメント</span><span class="nav-label-short">定式化・Docs</span></span><span class="lang-en">📐 <span class="nav-label-full">Formulation &amp; Docs</span><span class="nav-label-short">Docs</span></span>
+      </a>
+      <a href="docs/?doc=rce_gallery&amp;lang=ja" data-doc-route="rce_gallery" class="site-nav-link">
+        <span class="lang-ja">🎬 <span class="nav-label-full">RCE・海洋動画</span><span class="nav-label-short">動画</span></span><span class="lang-en">🎬 <span class="nav-label-full">RCE &amp; Ocean Videos</span><span class="nav-label-short">Videos</span></span>
       </a>
       <a href="textbook/" class="site-nav-link">
         <span class="lang-ja">📘 ESM 教科書<span class="nav-ch-count"> (全{len(toc_chapters)}章)</span></span><span class="lang-en">📘 ESM Textbook<span class="nav-ch-count"> ({len(toc_chapters)} Ch.)</span></span>
@@ -4405,7 +4525,77 @@ def build_portal_index_html(
   </div>
 </section>
 
-<section class="section" id="quickstart">
+<section class="section" id="videos">
+  <div class="container">
+    <div class="sec-head">
+      <div class="sec-eyebrow">Official YouTube Channel · @aoba-esm</div>
+      <h2>
+        <span class="lang-ja">チュートリアル ＆ RCE・理想化海洋シミュレーション動画</span>
+        <span class="lang-en">Quick-Start Tutorial &amp; RCE / Ocean Simulation Videos</span>
+      </h2>
+      <p>
+        <span class="lang-ja">
+          <code>AOBA Studio</code> の 2 分間クイックスタート動画に加え、大気放射対流平衡（SP+OSSP ありの AG6 / AG8 と SP なしの 5.0 km 直接雲解像）および海洋二重循環（OG7 / OG9）の解像度階層動画を公開しています。
+        </span>
+        <span class="lang-en">
+          Watch the two-minute AOBA Studio quick-start walkthrough alongside idealized atmospheric RCE (SP+OSSP at AG6/AG8 and direct 5.0 km cloud-resolving without SP) and ocean double-gyre (OG7 vs. OG9) animations.
+        </span>
+      </p>
+    </div>
+
+    <div class="video-grid">
+      <article class="video-card">
+        <div>
+          <span class="video-card-tag">Quick-Start Tutorial · 2 min</span>
+          <h3>
+            <span class="lang-ja">個人用 GPU で動かす AOBA クイックスタート</span>
+            <span class="lang-en">Running a Coupled ESM on a Personal GPU</span>
+          </h3>
+          <div class="video-embed">
+            <iframe src="https://www.youtube-nocookie.com/embed/xin2xVSsBVE?rel=0" title="AOBA Quick-Start Tutorial | Running a Coupled Earth System Model on a Personal GPU" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+          </div>
+          <p>
+            <span class="lang-ja"><code>uv</code> による自動構築から <code>AOBA Studio</code> の球面ボロノイ格子プレビュー、7 地球儀リアルタイム監視、再起動スナップショット保存までを順に紹介します。</span>
+            <span class="lang-en">Walks through zero-setup installation with <code>uv</code>, spherical Voronoi mesh preview in <code>AOBA Studio</code>, live 7-globe monitoring, and restart snapshot saving.</span>
+          </p>
+        </div>
+        <div class="video-card-actions">
+          <a class="mini-link" href="docs/?doc=tutorial&amp;lang=ja" data-doc-route="tutorial">
+            <span class="lang-ja">📖 チュートリアル記事を開く →</span>
+            <span class="lang-en">📖 Open Written Tutorial →</span>
+          </a>
+          <a class="mini-link" href="https://www.youtube.com/watch?v=xin2xVSsBVE" target="_blank" rel="noopener">YouTube ↗</a>
+        </div>
+      </article>
+
+      <article class="video-card">
+        <div>
+          <span class="video-card-tag rcrm">RCE &amp; Ocean Gallery · 6 Videos</span>
+          <h3>
+            <span class="lang-ja">SP 役割分担・Glevel 比較・SP なし直接雲解像・海洋二重循環</span>
+            <span class="lang-en">SP Role Division, Glevel Hierarchy, Direct 5 km RCRM &amp; Ocean Gyres</span>
+          </h3>
+          <div class="video-embed">
+            <iframe src="https://www.youtube-nocookie.com/embed/e8CsNhQ3_Gs?rel=0" title="AOBA-RCRM (dx = 5.0 km) | 11-Day Rotating RCE (20N, SST = 300 K)" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+          </div>
+          <p>
+            <span class="lang-ja">親格子ホストと埋め込み 3D CRM（1.25 km）の役割分担、AG6（120 km）→ AG8（30 km）での渦構造変化、上掲の SP なし 5.0 km 直接雲解像台風（951.8 hPa）、および海洋 OG7（60 km）vs. OG9（15 km）二重循環を 1 ページで比較できます。</span>
+            <span class="lang-en">Compare the host–CRM role division, AG6 (120 km) vs. AG8 (30 km) rotating/non-rotating RCE, direct 5.0 km cloud-resolving RCE without SP (951.8 hPa above), and OG7 (60 km) vs. OG9 (15 km) ocean double-gyre spin-ups.</span>
+          </p>
+        </div>
+        <div class="video-card-actions">
+          <a class="btn-cta primary-docs" style="font-size:0.84rem; padding:8px 14px;" href="docs/?doc=rce_gallery&amp;lang=ja" data-doc-route="rce_gallery">
+            <span class="lang-ja">🎬 全 6 本の解説ページを開く →</span>
+            <span class="lang-en">🎬 Open All 6 Simulation Videos →</span>
+          </a>
+          <a class="mini-link" href="https://www.youtube.com/@aoba-esm" target="_blank" rel="noopener">@aoba-esm ↗</a>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="quickstart">
   <div class="container">
     <div class="two-col">
       <div class="code-card">
@@ -4505,7 +4695,9 @@ def build_portal_index_html(
       <a href="./">Home</a>
       <a href="docs/?doc=formulation" data-doc-route="formulation">Formulation</a>
       <a href="docs/?doc=formulation_hesm" data-doc-route="formulation_hesm">HESM Spec</a>
+      <a href="docs/?doc=rce_gallery" data-doc-route="rce_gallery">RCE &amp; Ocean Videos</a>
       <a href="textbook/">ESM Textbook</a>
+      <a href="https://www.youtube.com/@aoba-esm" target="_blank" rel="noopener">YouTube</a>
       <a href="{html.escape(PREPRINT_URL)}" target="_blank" rel="noopener">Preprint DOI</a>
       <a href="{html.escape(gh_url)}/issues" target="_blank" rel="noopener">GitHub Issues</a>
       <a href="{html.escape(gh_url)}" target="_blank" rel="noopener">GitHub ({html.escape(github_repo)})</a>

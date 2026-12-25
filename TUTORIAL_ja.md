@@ -6,6 +6,27 @@
 
 ---
 
+## 動画チュートリアル（約 2 分）
+
+インストールから `AOBA Studio` の起動、球面ボロノイ格子プレビュー、境界条件・物理パラメタ設定、7 地球儀リアルタイム監視、再起動スナップショット保存までの一連の操作を確認できます（[YouTube で開く](https://www.youtube.com/watch?v=xin2xVSsBVE)）。
+
+<div class="video-embed">
+  <iframe src="https://www.youtube-nocookie.com/embed/xin2xVSsBVE?rel=0" title="AOBA Quick-Start Tutorial | Running a Coupled Earth System Model on a Personal GPU" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+</div>
+
+| 時刻 | 内容 |
+| --- | --- |
+| 00:00 | 概要 |
+| 00:10 | 前提条件（`uv` パッケージマネージャ） |
+| 00:21 | クローンと自動セットアップ（`setup_aoba.py`） |
+| 00:52 | `AOBA Studio` の起動 |
+| 01:11 | 格子設定と球面ボロノイ格子プレビュー |
+| 01:21 | 境界条件・出力・グローバルパラメタ |
+| 01:39 | ライブ実行と 7 地球儀モニタリング |
+| 01:55 | 安全な停止と自動リスタート保存 |
+
+---
+
 ## 動作環境
 
 - **Python ≥ 3.11**（外部環境不要で環境構築できる [`uv`](https://docs.astral.sh/uv/getting-started/installation/) を推奨）
