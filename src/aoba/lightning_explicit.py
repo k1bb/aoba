@@ -68,8 +68,8 @@ DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized 
 Q_CHARGE_PER_FLASH_C: float = 4.85      # Fleet-average IC+CG bipolar charge neutralized per lightning flash (4.85 C; Fierro et al., 2013; Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
-W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.88e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (188 cm^-3) [m^-3]
+W_CHARGE_HALF_REF_MS: float = 1.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
+NC_CHARGE_HALF_M3: float = 6.0e7        # STP-normalized cloud-droplet concentration charging half-saturation scale (60 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -453,6 +453,9 @@ def step_explicit_bulk_lightning_and_lnox(
                     neut_frac=DISCHARGE_NEUT_FRAC,
                     q_per_flash=Q_CHARGE_PER_FLASH_C,
                     z_cg_max=Z_CG_CHANNEL_MAX_M,
+                    rar_half=RAR_HALF_G_M2S,
+                    w_charge_half_ref=W_CHARGE_HALF_REF_MS,
+                    nc_charge_half=NC_CHARGE_HALF_M3,
                 )
             )
             state.q_chg = q_out
@@ -554,7 +557,7 @@ def step_explicit_bulk_lightning_and_lnox(
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
     w_half_3d = 0.62 if is_3d else 1.0
-    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
+    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.1), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
     w_up2 = w_up * w_up
     w_gate = w_up2 / (w_up2 + w_half * w_half)
@@ -1882,7 +1885,8 @@ def step_ossp_distilled_lightning(
         if distill_state.act_gate is None:
             distill_state.act_gate = torch.ones_like(distill_state.act_y)
         _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd, top_gate)
-        distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
+        nc_global = int(area_cell.numel())
+        distill_state.teacher_frac_last = float(n_t) / float(max(nc_global, 1))
 
         if distill_state.grad_updates >= 1:
             with torch.no_grad():
@@ -2355,7 +2359,8 @@ def step_ossp_distilled_lightning(
         distill_state.act_gate = torch.ones_like(distill_state.act_y)
     _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd, top_gate)
 
-    distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
+    nc_global = int(area_cell.numel())
+    distill_state.teacher_frac_last = float(n_t) / float(max(nc_global, 1))
     if distill_state.ema_loss_gpu is None or distill_state.ema_loss_valid_gpu is None:
         distill_state.ema_loss_gpu = torch.zeros((), device=dev, dtype=torch.float32)
         distill_state.ema_loss_valid_gpu = torch.zeros((), device=dev, dtype=torch.float32)

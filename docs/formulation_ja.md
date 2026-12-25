@@ -1070,19 +1070,19 @@ $$
 
 #### 5.6.2 陽的バルク帯電・放電スキーム (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する（`six_class_2m` 無効時は上記の $0.25$ 診断霰分配を使用）。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ に対してコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を評価し、霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの移動電荷量 $\delta q_{\mathrm{coll}}$ を $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域で Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) の極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.6\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(4.2\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 6.5)\ [\mathrm{m\ s^{-1}}]$）・雲粒数濃度ゲート $f_{\mathrm{drop}}\in[0.025, 2.50]$（半飽和スケール $N_{c,0} = 2.0\times 10^8\ \mathrm{m^{-3}}$）で与え（$\delta q_{\max} = 2.8\times 10^{-13}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
+`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する（`six_class_2m` 無効時は上記の $0.25$ 診断霰分配を使用）。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ に対してコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を評価し、霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの移動電荷量 $\delta q_{\mathrm{coll}}$ を $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域で Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) の極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.6\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(w_{0,\mathrm{ref}}\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35}\,c_{w,\mathrm{3D}},\ 0.1,\ 6.5)\ [\mathrm{m\ s^{-1}}]$、ここで $w_{0,\mathrm{ref}} = 1.2\ \mathrm{m\ s^{-1}}$、$c_{w,\mathrm{3D}}$ は 3D で $0.62$・2D で $1.0$）・雲粒数濃度ゲート $f_{\mathrm{drop}}\in[0.003, 3.35]$（半飽和スケール $N_{c,0} = 6.0\times 10^7\ \mathrm{m^{-3}}$）で与え（$\delta q_{\max} = 2.8\times 10^{-13}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
 
 $$
 \begin{aligned}
 T_{\mathrm{rev}}(\mathrm{LWC}_{\mathrm{core}}) &= -10.0 - 10.0\,\tanh\!\big(0.65(\mathrm{LWC}_{\mathrm{core}} - 0.55)\big), \\
-f_{\mathrm{drop}} &= \operatorname{clamp}\!\left(0.025 + \frac{2.475\,(N_{c,\mathrm{STP}} / N_{c,0})^3}{1 + (N_{c,\mathrm{STP}} / N_{c,0})^3},\ 0.0,\ 2.50\right), \\
+f_{\mathrm{drop}} &= \operatorname{clamp}\!\left(0.003 + \frac{3.347\,(N_{c,\mathrm{STP}} / N_{c,0})^3}{1 + (N_{c,\mathrm{STP}} / N_{c,0})^3},\ 0.0,\ 3.35\right), \\
 \delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,f_{\mathrm{drop}}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
 N_{i,\mathrm{eff}} &= \max\!\left(N_i,\ 0.65\,N_{i,\mathrm{MP}},\ 4.0\times 10^4\,\max\!\left(1 - \frac{|T_C + 5.5|}{3.5},\ 0\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.10}\right), \\
 N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x\in\{s, g\}
 \end{aligned} \tag{5.19}
 $$
 
-ここで $\sigma(x) = (1 + e^{-x})^{-1}$、$N_{c,\mathrm{STP}} = \rho_0 n_c$（$\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$、$N_{c,0} = 2.0\times 10^8\ \mathrm{m^{-3}} = 200\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017）である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ は上昇流コア共存係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を含み、晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で生成された電荷増分をゼロ和保存のまま $Q_{\mathrm{clamp}} = 3.0\ \mathrm{nC\ m^{-3}}$ で共同スケーリングして全 5 種の移流・沈降・融解移行・乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）方程式へ結合する：
+ここで $\sigma(x) = (1 + e^{-x})^{-1}$、$N_{c,\mathrm{STP}} = \rho_0 n_c$（$\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$、$N_{c,0} = 6.0\times 10^7\ \mathrm{m^{-3}} = 60\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017）である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ は上昇流コア共存係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を含み、晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で生成された電荷増分をゼロ和保存のまま $Q_{\mathrm{clamp}} = 3.0\ \mathrm{nC\ m^{-3}}$ で共同スケーリングして全 5 種の移流・沈降・融解移行・乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）方程式へ結合する：
 
 $$
 \begin{aligned}
@@ -1125,7 +1125,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 22.0\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003; Mansell et al., 2005）から診断される：
+放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 4.85\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
 
 $$
 \begin{aligned}
@@ -1146,7 +1146,7 @@ $$
 $$
 \begin{aligned}
 g_{\mathrm{mix}} &= \mathbb{I}\!\left[\mathrm{IWP}_{\mathrm{mix}} > 10^{-5}\ \mathrm{kg\ m^{-2}}\ \land\ \mathrm{LWC}_{\mathrm{mix}} > 10^{-6}\ \mathrm{kg\ m^{-2}}\right], \\
-p_{\mathrm{strike}} &= g_{\mathrm{mix}}\,\sigma(z_{\mathrm{act}}), \qquad \hat{\mathcal{F}}_{\mathrm{student}} = p_{\mathrm{strike}}\,\mathcal{F}_0\,\operatorname{expm1}\!\Big(\min\!\big(\operatorname{softplus}(z_{\mathrm{rate}}),\ 10.5\big)\Big)
+p_{\mathrm{strike}} &= g_{\mathrm{mix}}\,\sigma(z_{\mathrm{act}}), \qquad \hat{\mathcal{F}}_{\mathrm{student}} = p_{\mathrm{strike}}\,\mathcal{F}_0\,\operatorname{expm1}\!\Big(\min\!\big(\operatorname{softplus}(z_{\mathrm{rate}}),\ 14.0\big)\Big)
 \end{aligned} \tag{5.23b}
 $$
 
@@ -2693,7 +2693,7 @@ $$
 
 `CRMSelfDistillNet` 実行前に、演算子分割前段階が全カラムで放射加熱 $\theta_m^* = \theta_m^n + \Delta t\,Q_{\mathrm{rad}}(1 + (R_v/R_d)q_v^n)/\Pi^n$ と陰的 1 次元 MYNN レベル 2.5 鉛直乱流拡散（`do_sat_adj = false`：真の $\mathrm{SHF}, E_{\mathrm{sfc}}, \tau_x, \tau_y$ を消費し、二重境界層混合を防ぐためクロージャへはゼロ表面フラックスを渡す）を前進させる。
 
-融合 GPU クロージャ（`apply_exact_conservation_closure`, `crm_distill_closure_col`）は解析的パラメタリゼーション定数を一切持たず、厳密保存則と熱力学実行可能条件のみを課す。活性層 $k \in \{0,\dots,k_{\mathrm{top,crm}}-1\}$ 上のネットワークロジット $r_0,\dots,r_8$ およびスカラーロジット $s_0, s_1, s_2$ と、乾燥空気層質量 $\Delta m_k = \max(\rho_{d,k}\Delta z_k, 10^{-6})$、Exner 関数 $\Pi_k$、閉鎖前全非降水水分 $q_{n,k}^0$、液氷温 $T_{li,k}^0$、液氷温位 $\theta_{l,k}^0 = T_{li,k}^0 / \Pi_k$ に対し、上向きストリームチューブ輸送は厳密な熱力学氷液相当温位上昇上限 $\theta_{e,\mathrm{ceil},k}$ でゲートされ、上昇流質量フラックス $m_{\mathrm{up},k+1/2}$ と残余渦質量フラックス $m_{\mathrm{rem},k+1/2}$ はいずれも層 $k$ 以下の気塊が層 $k+1$ を浮力上昇できない場合に厳密にゼロとなる：
+融合 GPU クロージャ（`apply_exact_conservation_closure`, `crm_distill_closure_col`）は解析的パラメタリゼーション定数を一切持たず、厳密保存則と熱力学実行可能条件のみを課す。活性層 $k \in \{0,\dots,k_{\mathrm{top,crm}}-1\}$ 上のネットワークロジット $r_0,\dots,r_9$ およびスカラーロジット $s_0, s_1, s_2$ と、乾燥空気層質量 $\Delta m_k = \max(\rho_{d,k}\Delta z_k, 10^{-6})$、Exner 関数 $\Pi_k$、閉鎖前全非降水水分 $q_{n,k}^0$、液氷温 $T_{li,k}^0$、液氷温位 $\theta_{l,k}^0 = T_{li,k}^0 / \Pi_k$ に対し、上向きストリームチューブ輸送は厳密な熱力学氷液相当温位上昇上限 $\theta_{e,\mathrm{ceil},k}$ でゲートされ、上昇流質量フラックス $m_{\mathrm{up},k+1/2}$ と残余渦質量フラックス $m_{\mathrm{rem},k+1/2}$ はいずれも層 $k$ 以下の気塊が層 $k+1$ を浮力上昇できない場合に厳密にゼロとなる：
 
 $$
 \begin{aligned}
@@ -2709,7 +2709,7 @@ F_{v,k+1/2} &= m_{\mathrm{up},k+1/2}(v_{u,\mathrm{mix},k} - v_{k+1}^0) + m_{\mat
 \end{aligned} \tag{8.14}
 $$
 
-ここで $H_{\mathrm{eddy},k+1/2}$ および残余運動量交換は、静的不安定界面（$\theta_{l,k}^0 > \theta_{l,k+1}^0$）のみに作用するガリレイ不変な凸下方勾配渦交換を定義し、テレスコーピング界面差分によって気柱全水量・エンタルピー・水平運動量を機械精度で保存したまま $q_{n,\mathrm{tr}}$、$\Delta T_{\mathrm{trans}}$、$u^{n+1}$、$v^{n+1}$ を更新する。上昇ストリームチューブ内では 2 反復 Clausius–Clapeyron 調節が凝結量 $\Delta q_{\mathrm{cond},u,k+1}$ を与え、$f_{\mathrm{out},u,k+1} = \sigma(r_{2,k+1})$ によって落下降水 $q_{\mathrm{out,plume},k+1}$ とデトレインメント雲水 $q_{\mathrm{cld,det},k+1}$ へ分配される（気柱沈降率 $f_{\mathrm{sed}} = \sigma(s_0)$）。
+ここで $H_{\mathrm{eddy},k+1/2}$ および残余運動量交換は、静的不安定界面（$\theta_{l,k}^0 > \theta_{l,k+1}^0$）のみに作用するガリレイ不変な凸下方勾配渦交換を定義し、テレスコーピング界面差分によって気柱全水量・エンタルピー・水平運動量を機械精度で保存したまま $q_{n,\mathrm{tr}}$、$\Delta T_{\mathrm{trans}}$、$u^{n+1}$、$v^{n+1}$ を更新する。上昇ストリームチューブ内では 2 反復 Clausius–Clapeyron 調節が凝結量 $\Delta q_{\mathrm{cond},u,k+1}$ を与え、$f_{\mathrm{out},u,k+1} = \sigma(r_{9,k+1})$ によって落下降水 $q_{\mathrm{out,plume},k+1}$ とデトレインメント雲水 $q_{\mathrm{cld,det},k+1}$ へ分配される（気柱沈降率 $f_{\mathrm{sed}} = \sigma(s_0)$）。
 
 鉛直輸送後、2 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与え、ネットワーク分散ロジット $r_{3,k}$ による有界なロジスティック `softplus` サブグリッド凝結過剰（変動係数 $\mathrm{CV} \le 1$ に対応する尺度上限 $\sqrt{3}/\pi$）を合成する。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ は float32 ULP より十分上の勾配切り離し済み二値存在ガードを介して凝結質量から分離される：
 
@@ -2717,7 +2717,7 @@ $$
 \begin{aligned}
 q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n\big), \\
 s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
-q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ \sigma(r_{8,k})\,q_{\mathrm{cld,src},k} + q_{\mathrm{cond,pdf},k})\big), \\
+q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ q_{\mathrm{cond,pdf},k},\ \sigma(r_{8,k})\,q_{\mathrm{cld,src},k})\big), \\
 q_{\mathrm{cond},k} &= q_{\mathrm{cond,raw},k} + \operatorname{sg}\!\left(q_{\mathrm{cond,raw},k}\,\mathbb{I}[q_{\mathrm{cond,raw},k} > 10^{-9}] - q_{\mathrm{cond,raw},k}\right), \\
 f_{\mathrm{ice},k} &= \begin{cases} 1, & T_{\mathrm{eq},k} \le T_{\mathrm{ice,all}}, \\ \sigma(r_{4,k}), & T_{\mathrm{ice,all}} < T_{\mathrm{eq},k} < T_{\mathrm{freeze}}, \\ 0, & T_{\mathrm{eq},k} \ge T_{\mathrm{freeze}}, \end{cases} \\
 q_{\mathrm{out,strat},k} &= \sigma(r_{2,k})\,q_{\mathrm{cond},k}, \qquad q_{\mathrm{cld},k} = q_{\mathrm{cond},k} - q_{\mathrm{out,strat},k}, \\

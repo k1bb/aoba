@@ -423,6 +423,10 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "lnox_local_dep_frac": (_lgt, "LNOX_LOCAL_DEP_FRAC"),
         "lgt_e_crit_sl": (_lgte, "E_CRIT_SEA_LEVEL"),
         "lgt_neut_frac": (_lgte, "DISCHARGE_NEUT_FRAC"),
+        "lgt_rar_half": (_lgte, "RAR_HALF_G_M2S"),
+        "lgt_w_charge_half_ref": (_lgte, "W_CHARGE_HALF_REF_MS"),
+        "lgt_nc_charge_half": (_lgte, "NC_CHARGE_HALF_M3"),
+        "lgt_q_per_flash": (_lgte, "Q_CHARGE_PER_FLASH_C"),
     },
     "mesosphere": {
         "q_co2_nlte_scale_ks": (_meso, "Q_CO2_NLTE_SCALE_KS"),

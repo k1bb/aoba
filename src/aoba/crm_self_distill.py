@@ -151,11 +151,11 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 62  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 63  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
-_N_PROF_OUT = 9      # (d_temp_raw, d_qn_raw, d_qp_raw, logit_fc, logit_fi, d_u_raw, d_v_raw, logit_fcld, logit_ret)
+_N_PROF_OUT = 10     # (d_temp_raw, d_qn_raw, d_qp_raw, logit_fc, logit_fi, d_u_raw, d_v_raw, logit_fcld, logit_ret, logit_fout_plume)
 _N_SCAL_OUT = 3      # (raw_ptot_frac, logit_fsnow, logit_fprec)
 
 
@@ -557,7 +557,7 @@ class _SubcloudEvapScanFn(torch.autograd.Function):
 
 
 def apply_exact_conservation_closure(
-    raw_prof: torch.Tensor,      # [N, 9, nz]
+    raw_prof: torch.Tensor,      # [N, 10, nz]
     raw_scal: torch.Tensor,      # [N, 3]
     rho_d: torch.Tensor,         # [nz, N]
     dz_c: torch.Tensor,          # [nz, N]
@@ -666,7 +666,7 @@ def apply_exact_conservation_closure(
     else:
         raw_prof_act = raw_prof
 
-    rp = raw_prof_act.permute(1, 2, 0).contiguous()  # [9, kl, N_out]
+    rp = raw_prof_act.permute(1, 2, 0).contiguous()  # [10, kl, N_out]
     nz_c = kl
     dm = torch.clamp(rho_d * dz_c, min=1.0e-6)
     ex_safe = torch.clamp(exner, min=0.005)
@@ -718,7 +718,7 @@ def apply_exact_conservation_closure(
         can_ascend = torch.cummax(the_ceil, dim=0).values[:-1] > th_l0[1:]
         m_up = torch.where(can_ascend, m_max * torch.sigmoid(rp[1, :-1]), torch.zeros_like(m_max))
         m_rem = torch.where(can_ascend, torch.clamp(m_max - m_up, min=0.0), torch.zeros_like(m_max))
-        f_out_u = torch.sigmoid(rp[2, 1:])
+        f_out_u = torch.sigmoid(rp[9, 1:])
 
         if can_use_autograd_metal(m_up) and not dm.requires_grad and not want_flux:
             fq_dn, fq_up, h_pl, fu_pl, fv_pl, q_out_pl_i, q_ice_pl_i, dq_det_u = _EntrainingPlumeScanFn.apply(
@@ -849,7 +849,7 @@ def apply_exact_conservation_closure(
     # enters qn_trans conservatively via fq_dn/fq_up rather than bypassing saturation adjustment into f_ret.
     q_cld_src = torch.minimum(qn_trans, qc0 + qi0)
     f_ret = torch.sigmoid(rp[8])
-    q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, f_ret * q_cld_src + q_cond_pdf))
+    q_cond_raw = torch.minimum(qn_trans, torch.maximum(torch.maximum(q_eq, q_cond_pdf), f_ret * q_cld_src))
     q_cond_clean = torch.where(q_cond_raw > 1.0e-9, q_cond_raw, torch.zeros_like(q_cond_raw))
     # Straight-through sub-ULP cutoff: exact zero trace condensate in forward pass, non-zero gradient in backward pass
     q_cond_tot = q_cond_raw + (q_cond_clean - q_cond_raw).detach()
@@ -1470,7 +1470,7 @@ class CRMSelfDistillNet(nn.Module):
     def forward(
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return `(prof_a [B,9,nz], scal_a [B,3], prof_b [B,9,nz], scal_b [B,3])`."""
+        """Return `(prof_a [B,10,nz], scal_a [B,3], prof_b [B,10,nz], scal_b [B,3])`."""
         pa, sa, pb, sb, _ = self.forward_with_latent(x)
         return pa, sa, pb, sb
 

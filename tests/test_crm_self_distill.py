@@ -23,7 +23,7 @@ def test_exact_column_conservation_closure() -> None:
     nz, n_col = 32, 64
     dt = 600.0
 
-    raw_prof = torch.randn(n_col, 9, nz) * 2.0
+    raw_prof = torch.randn(n_col, 10, nz) * 2.0
     raw_scal = torch.randn(n_col, 3) * 2.0
 
     rho_d = torch.linspace(1.2, 0.05, nz).unsqueeze(1).expand(nz, n_col).clone()
@@ -1199,7 +1199,7 @@ def test_ossp_learnable_closure_prior_grads_and_mps_parity() -> None:
 
     # 3. CPU vs MPS parity under random logits + exact conservation
     with torch.no_grad():
-        rp_in = torch.randn(n, 9, nz) * 0.5
+        rp_in = torch.randn(n, 10, nz) * 0.5
         rs_in = torch.randn(n, 3) * 0.5
         rq_in = torch.randn(n, nz) * 2.0
         rsc_in = torch.randn(n, 7) * 0.5
@@ -1374,7 +1374,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1417,7 +1417,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
     tgt_s[is_conv, 2] = 0.30
 
     # Optimize raw logits directly through v58 closure + strictly proper MSE loss
-    rp = torch.zeros((1, 9, nz), requires_grad=False)
+    rp = torch.zeros((1, 10, nz), requires_grad=False)
     rp_p = rp.clone()
     rp_p[:, 1, :] = -6.0
     rp_p[:, 3, :] = -1.5
@@ -1457,7 +1457,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1475,7 +1475,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
     z_b = torch.zeros((b,))
     tsfc = torch.full((b,), 295.0)
     torch.manual_seed(99)
-    rp = torch.randn((b, 9, nz)) * 4.0
+    rp = torch.randn((b, 10, nz)) * 4.0
     rs = torch.randn((b, 3)) * 2.0
 
     # 1. Exact Galilean invariance on interior wind increments
@@ -1530,7 +1530,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1682,7 +1682,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1702,7 +1702,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
     tsfc = torch.full((b,), 295.0)
 
     # 1. Extreme rp[3] = +20.0 at RH=30% MUST stay bounded by CV <= 1 logistic tail (no LWP runaway)
-    rp_ext = torch.zeros((b, 9, nz))
+    rp_ext = torch.zeros((b, 10, nz))
     rp_ext[:, 0, :] = -10.0
     rp_ext[:, 1, :] = -10.0
     rp_ext[:, 2, :] = -10.0
@@ -1723,7 +1723,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
     assert z_0 < -4.0
 
     # 2. Zero f_cld -> q_cld gradient leakage AND un-attenuated thin-cloud f_cld at 1e-9 < q_cld < 1e-7
-    rp_thin = torch.zeros((1, 9, 1))
+    rp_thin = torch.zeros((1, 10, 1))
     rp_thin[0, 1, 0] = -20.0
     rp_thin[0, 2, 0] = -20.0
     rp_thin[0, 3, 0] = -20.0
@@ -1822,7 +1822,7 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     qs_1 = C.EPS_WATER * es_1 / (p_1 - es_1)
     qn_sub = 0.85 * qs_1
     thm_sub = (t_1 * (1.0 + C.RV_OVER_RD * qn_sub)) / ex_1
-    rp_st = torch.zeros((1, 9, 4), requires_grad=True)
+    rp_st = torch.zeros((1, 10, 4), requires_grad=True)
     with torch.no_grad():
         rp_st[:, 1, :] = -20.0  # isolate subgrid PDF condensation from plume ascent/detrainment
         rp_st[:, 3, :] = -3.8   # low initial dispersion so q_cond_raw < 1e-9 while z_sub > -60
@@ -1877,7 +1877,7 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     qi_a = torch.full((2, 1), 2.8e-6)
     qn_a = 0.25 * qs_a + qi_a
     thm_a = (t_a * (1.0 + C.RV_OVER_RD * (0.25 * qs_a))) / ex_a
-    rp_a = torch.zeros((1, 9, 2))
+    rp_a = torch.zeros((1, 10, 2))
     rp_a[:, 0, :] = -6.0
     rp_a[:, 1, :] = -8.0
     rp_a[:, 2, :] = -8.0
@@ -1902,7 +1902,7 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     qn_f = qv_f + qc_f
     t_f = torch.tensor([[306.0], [295.0]])
     thm_f = (t_f * (1.0 + C.RV_OVER_RD * qv_f)) / ex_f
-    rp_f = torch.zeros((1, 9, 2))
+    rp_f = torch.zeros((1, 10, 2))
     rs_f = torch.zeros((1, 3))
     z_f = torch.zeros((2, 1))
     o_f_cpu = apply_exact_conservation_closure(
@@ -1930,6 +1930,94 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     _, _, _, tp_s2, ts_s2, _, _, _ = buf.sample(256)
     assert torch.isfinite(tp_s2).all() and torch.isfinite(ts_s2).all()
     assert float(tp_s2[:, 1].amax().item()) < 0.01
+
+
+def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
+    """Verify CRM v63 max-form q_cond_raw (no additive double-count) and decoupled plume fallout rp[9]."""
+    from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
+
+    # 1. Already-cloudy saturated layer: q_cond_tot == max(q_eq, q_cond_pdf, f_ret * q_cld_src), never additive
+    rho_1 = torch.full((4, 1), 0.9)
+    dz_1 = torch.full((4, 1), 400.0)
+    ex_1 = torch.tensor([[0.95], [0.92], [0.89], [0.86]])
+    t_1 = torch.full((4, 1), 282.0)
+    p_1 = C.P_REF * torch.pow(ex_1, 3.5)
+    es_1 = C.E_TRIPLE * torch.exp(17.67 * (t_1 - C.T_FREEZE) / (t_1 - 29.65))
+    qs_1 = C.EPS_WATER * es_1 / (p_1 - es_1)
+    qc_pre = torch.full((4, 1), 1.5e-4)
+    qn_1 = qs_1 + qc_pre
+    thm_1 = (t_1 * (1.0 + C.RV_OVER_RD * qs_1)) / ex_1
+    z_col = torch.zeros((4, 1))
+    z_b = torch.zeros((1,))
+    rp_dc = torch.zeros((1, 10, 4))
+    rp_dc[:, 1, :] = -20.0  # disable plume ascent
+    rp_dc[:, 2, :] = -20.0  # disable stratiform autoconversion
+    rp_dc[:, 3, :] = -3.0   # moderate subgrid PDF variance
+    rp_dc[:, 8, :] = -20.0  # f_ret = 0
+    rs_dc = torch.tensor([[0.0, 0.0, 0.0]])
+    o_noret = apply_exact_conservation_closure(
+        rp_dc, rs_dc, rho_1, dz_1, ex_1, torch.full((1,), 282.0),
+        thm_1, qn_1, z_col, qc_pre, z_col, z_col, z_col,
+        z_b, z_b, z_b, z_b, 720.0,
+    )
+    rp_ret = rp_dc.clone()
+    rp_ret[:, 8, :] = 6.0   # f_ret ~ 0.9975 (retain qc_pre)
+    o_ret = apply_exact_conservation_closure(
+        rp_ret, rs_dc, rho_1, dz_1, ex_1, torch.full((1,), 282.0),
+        thm_1, qn_1, z_col, qc_pre, z_col, z_col, z_col,
+        z_b, z_b, z_b, z_b, 720.0,
+    )
+    # With additive formula, o_ret would jump by ~qc_pre on top of q_cond_pdf; with max(), it stays bounded!
+    diff_qc = float((o_ret["q_c"] - o_noret["q_c"]).abs().max().item())
+    assert diff_qc < 0.25 * float(qc_pre.max().item()), f"Additive condensate double-count detected: diff={diff_qc:.3e}"
+
+    # 2. Decoupled plume fallout rp[9] vs stratiform retention rp[2] (CPU + GPU parity if available)
+    nz_p = 6
+    rho_p = torch.tensor([[1.1], [1.0], [0.9], [0.8], [0.7], [0.6]])
+    dz_p = torch.full((nz_p, 1), 500.0)
+    ex_p = torch.tensor([[0.99], [0.95], [0.90], [0.85], [0.80], [0.75]])
+    qv_p = torch.tensor([[0.018], [0.015], [0.012], [0.009], [0.006], [0.004]])
+    qc_p = torch.tensor([[0.0], [0.0], [2.0e-4], [2.0e-4], [1.0e-4], [0.0]])
+    qi_p = torch.zeros_like(qc_p)
+    qn_p = qv_p + qc_p
+    t_p = torch.tensor([[300.0], [295.0], [289.0], [282.0], [275.0], [268.0]])
+    thm_p = (t_p * (1.0 + C.RV_OVER_RD * qv_p)) / ex_p
+    zp = torch.zeros((nz_p, 1))
+    rs_p = torch.tensor([[4.0, -5.0, 0.0]])  # fast sedimentation
+
+    def _run_plume(dev: torch.device, rp9_val: float) -> dict[str, torch.Tensor]:
+        rp_i = torch.zeros((1, 10, nz_p), device=dev)
+        rp_i[:, 0, :] = -6.0       # low evaporation
+        rp_i[:, 1, :] = 2.0        # active convective plume
+        rp_i[:, 2, :] = -6.0       # low stratiform autoconversion (retain stratiform cloud!)
+        rp_i[:, 3, :] = -6.0
+        rp_i[:, 8, :] = 6.0        # high cloud retention
+        rp_i[:, 9, :] = rp9_val    # decoupled plume fallout logit
+        return apply_exact_conservation_closure(
+            rp_i, rs_p.to(dev), rho_p.to(dev), dz_p.to(dev), ex_p.to(dev),
+            torch.full((1,), 300.0, device=dev), thm_p.to(dev), qn_p.to(dev),
+            zp.to(dev), qc_p.to(dev), qi_p.to(dev), zp.to(dev), zp.to(dev),
+            z_b.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), 720.0,
+        )
+
+    o_lo_cpu = _run_plume(torch.device("cpu"), -6.0)
+    o_hi_cpu = _run_plume(torch.device("cpu"), 6.0)
+    pr_lo = float((o_lo_cpu["precip_rain"] + o_lo_cpu["precip_snow"]).item())
+    pr_hi = float((o_hi_cpu["precip_rain"] + o_hi_cpu["precip_snow"]).item())
+    assert pr_hi > 10.0 * max(pr_lo, 1.0e-12), f"Plume fallout rp[9] failed to drive rain: lo={pr_lo:.3e}, hi={pr_hi:.3e}"
+    lwp_pre = float((rho_p * dz_p * qc_p).sum().item())
+    lwp_lo = float((rho_p * dz_p * o_lo_cpu["q_c"]).sum().item())
+    lwp_hi = float((rho_p * dz_p * o_hi_cpu["q_c"]).sum().item())
+    assert lwp_hi >= 0.95 * lwp_pre, f"High rp[9] destroyed pre-existing stratiform cloud: pre={lwp_pre:.4e}, hi={lwp_hi:.4e}"
+    assert lwp_hi < lwp_lo, f"High rp[9] should detrain less plume condensate than low rp[9]: lo={lwp_lo:.4e}, hi={lwp_hi:.4e}"
+
+    if torch.backends.mps.is_available() or torch.cuda.is_available():
+        gdev = torch.device("cuda" if torch.cuda.is_available() else "mps")
+        o_hi_gpu = _run_plume(gdev, 6.0)
+        assert abs(float((o_hi_gpu["precip_rain"] + o_hi_gpu["precip_snow"]).cpu().item()) - pr_hi) <= 1.0e-5 * max(pr_hi, 1.0)
+        assert float((o_hi_gpu["q_c"].cpu() - o_hi_cpu["q_c"]).abs().max().item()) < 1.0e-5
 
 
 if __name__ == "__main__":

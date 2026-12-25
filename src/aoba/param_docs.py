@@ -1368,6 +1368,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "vd_o3_canopy_cutic": {"ja": "植生キャノピー内クチクラ・土壌面のオゾン沈着速度 [m s⁻¹]（0.0018）。", "en": "Cuticular and under-canopy soil ozone deposition velocity [m s⁻¹] (0.0018)."},
     "lgt_e_crit_sl": {"ja": "海面基準の放電絶縁破壊臨界電場 E_crit [V m⁻¹]（2.6×10⁵）。", "en": "Sea-level breakeven dielectric breakdown threshold electric field [V m⁻¹] (2.6e5)."},
     "lgt_neut_frac": {"ja": "1 回の放電パスで中和される過剰電荷割合 [-]（0.30）。", "en": "Fraction of excess space charge neutralized per lightning discharge pass [-] (0.30)."},
+    "lgt_rar_half": {"ja": "Saunders & Peck (1998) 着氷速度 RAR 半飽和尺度 [g m⁻² s⁻¹]（1.6）。", "en": "Saunders & Peck (1998) rime accretion rate (LWC × v_tg) half-saturation scale [g m⁻² s⁻¹] (1.6)."},
+    "lgt_w_charge_half_ref": {"ja": "水平 2 km 格子基準の対流上昇流荷電半飽和速度 w₀,ref [m s⁻¹]（1.2）。", "en": "Reference convective updraft charging half-saturation speed at 2 km spacing [m s⁻¹] (1.2)."},
+    "lgt_nc_charge_half": {"ja": "STP 換算雲粒数濃度の荷電半飽和尺度 N_c,0 [m⁻³]（6.0×10⁷ = 60 cm⁻³）。", "en": "STP-normalized cloud-droplet concentration charging half-saturation scale [m⁻³] (6.0e7 = 60 cm⁻³)."},
+    "lgt_q_per_flash": {"ja": "1 発雷あたりの双極子中和電荷量 Q_flash [C flash⁻¹]（4.85）。", "en": "Fleet-average IC+CG bipolar charge neutralized per lightning flash [C flash⁻¹] (4.85)."},
     "nlc_s_ice_crit": {"ja": "夜光雲 (NLC) 雲量シグモイドの氷過飽和比臨界値 [-]（1.15）。", "en": "Ice-frost saturation ratio midpoint [-] (1.15) for noctilucent cloud fraction."},
 
     # =========================================================================

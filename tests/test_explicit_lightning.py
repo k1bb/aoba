@@ -975,6 +975,9 @@ def test_v36_async_teacher_presliced_rain_feature_parity() -> None:
     n_r = st.all_ring_size
     assert float(st.all_x[:n_r, 0].mean().item()) > 2.5, "Async pre-sliced rain feature missing"
     assert float(st.all_x[:n_r, 13].mean().item()) > 2.5, "Async pre-sliced riming feature missing"
+    assert abs(st.teacher_frac_last - float(n_t) / float(nc)) < 1.0e-7, (
+        f"Expected teacher_frac_last={float(n_t)/float(nc):.4f}, got {st.teacher_frac_last:.4f}"
+    )
 
 
 def main() -> None:

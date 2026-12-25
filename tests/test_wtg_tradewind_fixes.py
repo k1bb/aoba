@@ -114,7 +114,7 @@ def _closure_test_inputs(nz: int = 18, n: int = 3, device: torch.device | str = 
     thm = (t_base / ex) * (1.0 + C.RV_OVER_RD * qn)
     u = torch.full_like(qn, -6.0)
     v = torch.zeros_like(qn)
-    raw_prof = torch.zeros((n, 9, nz), device=dev, dtype=torch.float32)
+    raw_prof = torch.zeros((n, 10, nz), device=dev, dtype=torch.float32)
     raw_prof[:, 1, :] = 6.0  # Strong deep convective mass flux logit
     raw_prof[:, 0, :] = 1.0  # Mild upward enthalpy logit
     raw_scal = torch.zeros((n, 3), device=dev, dtype=torch.float32)
@@ -203,7 +203,7 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     qp = torch.zeros_like(qn)
     thm = (t_sc / ex) * (1.0 + C.RV_OVER_RD * qn)
 
-    raw_prof = torch.zeros((n, 9, nz))
+    raw_prof = torch.zeros((n, 10, nz))
     raw_prof[:, 1, :] = -20.0  # disable streamtube mass exchange to isolate local condensation/fallout
     raw_prof[:, 2, :] = -2.5   # weak NN fallout fraction
     raw_prof[:, 3, :] = -10.0  # narrow subgrid moisture PDF (delta -> 0)
@@ -338,7 +338,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -362,7 +362,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     u_pre = torch.full_like(qn_post_ls, -5.0)
     v_pre = torch.zeros_like(qn_post_ls)
 
-    raw_prof = torch.zeros((n, 9, nz), dtype=torch.float32)
+    raw_prof = torch.zeros((n, 10, nz), dtype=torch.float32)
     raw_prof[:, 0, :] = 0.5
     raw_prof[:, 1, :] = 4.0
     raw_prof[:, 2, :] = 0.5   # positive alpha_nn -> rapid fallout q_out
@@ -439,7 +439,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -463,7 +463,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     u_pre = torch.full_like(qn_post_ls, -5.0)
     v_pre = torch.zeros_like(qn_post_ls)
 
-    raw_prof = torch.zeros((n, 9, nz), dtype=torch.float32)
+    raw_prof = torch.zeros((n, 10, nz), dtype=torch.float32)
     raw_prof[:, 0, :] = 0.0    # zero NN enthalpy flux to isolate evaporative cooling
     raw_prof[:, 1, :] = -10.0  # suppress plume overturning so sub-cloud moistening isolates E_prec
     raw_prof[:, 2, :] = 2.0    # rapid upper cloud fallout
@@ -532,7 +532,7 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
         reconstruct_subgrid_heterogeneity,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 62
+    assert CRM_DISTILL_CLOSURE_VERSION == 63
     nz, n = 24, 2
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -552,14 +552,14 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
     zeros_n = torch.zeros((n,))
     tsfc = torch.full((n,), 300.0)
 
-    rp_g = torch.zeros((n, 9, nz), dtype=torch.float32, requires_grad=True)
+    rp_g = torch.zeros((n, 10, nz), dtype=torch.float32, requires_grad=True)
     rs = torch.zeros((n, 3), dtype=torch.float32)
     out_g = apply_exact_conservation_closure(rp_g, rs, rho_d, dz_c, exner, tsfc, thm, qn, qp, qc, qi, u, v, zeros_n, zeros_n, zeros_n, zeros_n, 720.0)
     (out_g["q_c"].sum() + out_g["q_i"].sum()).backward()
     assert rp_g.grad is not None
     assert torch.allclose(rp_g.grad[:, 7, :], torch.zeros_like(rp_g.grad[:, 7, :]), atol=1e-12)
 
-    rp1 = torch.zeros((n, 9, nz), dtype=torch.float32)
+    rp1 = torch.zeros((n, 10, nz), dtype=torch.float32)
     rp1[:, 7, :] = 4.0
     out1 = apply_exact_conservation_closure(rp1, rs, rho_d, dz_c, exner, tsfc, thm, qn, qp, qc, qi, u, v, zeros_n, zeros_n, zeros_n, zeros_n, 720.0)
 
