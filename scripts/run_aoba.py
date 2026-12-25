@@ -5733,7 +5733,7 @@ def main() -> None:
                                     _lp_prec = model.rad_cache.get("_last_pool_prec_t") if isinstance(getattr(model, "rad_cache", None), dict) else None
                                     if _lp_prec is not None and len(_lp_prec) == 2 and int(_lp_prec[0].numel()) > 0:
                                         _tp_ids, _tp_val = _lp_prec
-                                        _p_r = float(_tp_val.mean().item()) / max(float(_p_c.index_select(0, _tp_ids).mean().item()), 1.0e-4)
+                                        _p_r = (float(_tp_val.mean().item()) * 86400.0) / max(float(_p_c.index_select(0, _tp_ids).mean().item()), 1.0e-4)
                                     elif bool(_m_tea.any()) and bool(_m_stu.any()):
                                         _p_r = float(_p_c[_m_tea].mean().item()) / max(float(_p_c[_m_stu].mean().item()), 1.0e-4)
                                     _has_par = True

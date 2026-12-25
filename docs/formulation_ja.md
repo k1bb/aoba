@@ -2715,8 +2715,7 @@ $$
 
 $$
 \begin{aligned}
-q_{\mathrm{cld,det},k} &= \begin{cases} 0, & k = 0, \\ \dfrac{\max(m_{\mathrm{up},k-1/2} - m_{\mathrm{up},k+1/2},\ 0)\,\Delta q_{\mathrm{det},u,k-1/2}}{\Delta m_k}, & k \ge 1, \end{cases} \\
-q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n + q_{\mathrm{cld,det},k}\big), \\
+q_{\mathrm{cld,src},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ q_{c,k}^n + q_{i,k}^n\big), \\
 s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad q_{\mathrm{cond,pdf},k} = \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), \\
 q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ \sigma(r_{8,k})\,q_{\mathrm{cld,src},k} + q_{\mathrm{cond,pdf},k})\big), \\
 q_{\mathrm{cond},k} &= q_{\mathrm{cond,raw},k} + \operatorname{sg}\!\left(q_{\mathrm{cond,raw},k}\,\mathbb{I}[q_{\mathrm{cond,raw},k} > 10^{-9}] - q_{\mathrm{cond,raw},k}\right), \\

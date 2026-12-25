@@ -8690,8 +8690,6 @@ kernel void crm_distill_extract_col(
                 x_out[xb + 1ul * nz_u] = sm_t[1u * s_str + rs];
                 x_out[xb + 2ul * nz_u] = sm_t[2u * s_str + rs];
                 x_out[xb + 3ul * nz_u] = sm_t[3u * s_str + rs];
-                x_out[xb + 4ul * nz_u] = 0.0f;
-                x_out[xb + 5ul * nz_u] = 0.0f;
                 x_out[xb + 6ul * nz_u] = 0.0f;
                 x_out[xb + 7ul * nz_u] = sm_t[4u * s_str + rs];
             }
@@ -8725,13 +8723,15 @@ kernel void crm_distill_extract_col(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // Group C (2 features: 12=q_rad scaled, 13=log(dz_c))
+        // Group C (4 features: 4=log1p(q_c*1e3), 5=log1p(q_i*1e3), 12=q_rad scaled, 13=log(dz_c))
         if (active) {
             for (uint dk = 0u; dk < klen; ++dk) {
                 ulong idx = ulong(k0 + dk) * N_u + c_u;
                 uint s_off = lane * 33u + dk;
                 sm_t[0u * s_str + s_off] = log(max(dz_c[idx], 10.0f) * 2.0e-3f);
                 sm_t[1u * s_str + s_off] = clamp(q_rad[idx] * 86400.0f, -30.0f, 30.0f) * 0.1f;
+                sm_t[2u * s_str + s_off] = aoba_log1p(max(q_c[idx], 0.0f) * 1.0e3f);
+                sm_t[3u * s_str + s_off] = aoba_log1p(max(q_i[idx], 0.0f) * 1.0e3f);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -8740,6 +8740,8 @@ kernel void crm_distill_extract_col(
             for (uint r = 0u; r < n_valid; ++r) {
                 ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
                 uint rs = r * 33u + lane;
+                x_out[xb + 4ul * nz_u]  = sm_t[2u * s_str + rs];
+                x_out[xb + 5ul * nz_u]  = sm_t[3u * s_str + rs];
                 x_out[xb + 12ul * nz_u] = sm_t[1u * s_str + rs];
                 x_out[xb + 13ul * nz_u] = sm_t[0u * s_str + rs];
             }
@@ -9024,8 +9026,7 @@ kernel void crm_distill_closure_col(
         float s_q = disp_k * qn_tr;
         float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
         float q_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam0) * aoba_softplus(z_sub)) : q_eq;
-        float q_cld_det_k = (max(m_in_k - m_out_k, 0.0f) * dq_det_pl_cur) * inv_dm_k;
-        float q_cld_src = min(qn_tr, qc0 + qi0 + q_cld_det_k);
+        float q_cld_src = min(qn_tr, qc0 + qi0);
         float f_ret_k = aoba_sigmoid(RP_LOAD(8u, k));
         float q_cond_tot = min(qn_tr, max(q_eq, f_ret_k * q_cld_src + q_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;

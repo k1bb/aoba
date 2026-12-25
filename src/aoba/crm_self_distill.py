@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 61  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 62  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -381,21 +381,19 @@ def extract_crm_distill_features(
     qc_p = torch.clamp(q_c, min=0.0)
     qi_p = torch.clamp(q_i, min=0.0)
     qn_tot = torch.clamp(torch.clamp(q_v, min=0.0) + qc_p + qi_p, min=0.0)
-    # Conserved moist variables (T_li, theta_l, q_n, RH_tot) eliminate autoregressive (q_c, q_i, q_p)
-    # self-feedback loops so student clouds respond purely to thermodynamic state and forcing.
+    # Include (q_c, q_i) so cloud-retention gate f_ret and autoconversion f_fall observe existing condensate directly.
     t_li = torch.clamp(temp - (C.L_V0 * qc_p + C.L_S0 * qi_p) / C.CP_D, min=150.0, max=400.0)
     th_l = t_li / torch.clamp(exner, min=0.005)
     qs = torch.clamp(qsat_mixed_val(t_li, pres), min=1.0e-7, max=0.2)
     rh_tot = torch.clamp(qn_tot / qs, min=0.0, max=2.0)
-    z0 = torch.zeros_like(qn_tot)
 
     prof = torch.stack([
         (t_li - 250.0) * 0.02,
         (torch.log(torch.clamp(pres, min=1.0)) - 10.0) * 0.4,
         (th_l - 320.0) * 0.0125,
         torch.log1p(qn_tot * 1.0e3),
-        z0,
-        z0,
+        torch.log1p(qc_p * 1.0e3),
+        torch.log1p(qi_p * 1.0e3),
         torch.log1p(torch.clamp(q_p, min=0.0) * 1.0e3),
         rh_tot,
         torch.clamp(u * (1.0 / 30.0), -4.0, 4.0),
@@ -843,9 +841,10 @@ def apply_exact_conservation_closure(
         (s_q / gamma0) * F.softplus(z_sub),
         q_eq,
     )
-    # Conserved prognostic + plume-detrained condensate source retained by neural fraction f_ret = sigmoid(rp[8]),
-    # decoupling persistent/detrained anvil clouds from new subgrid humidity-variance condensation (disp_k).
-    q_cld_src = torch.minimum(qn_trans, qc0 + qi0 + q_cld_det)
+    # Conserved pre-step condensate retained by neural fraction f_ret = sigmoid(rp[8]), decoupling persistent
+    # clouds/anvils from new subgrid humidity-variance condensation (disp_k). Detrained plume total water
+    # enters qn_trans conservatively via fq_dn/fq_up rather than bypassing saturation adjustment into f_ret.
+    q_cld_src = torch.minimum(qn_trans, qc0 + qi0)
     f_ret = torch.sigmoid(rp[8])
     q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, f_ret * q_cld_src + q_cond_pdf))
     q_cond_clean = torch.where(q_cond_raw > 1.0e-9, q_cond_raw, torch.zeros_like(q_cond_raw))
