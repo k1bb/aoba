@@ -13,7 +13,7 @@
 9. [海洋循環 (`ocean_mode`)・独立高解像海洋・波浪・EVP–ITD 海氷・FlexPFT 海洋 BGC](#9-海洋循環-ocean_mode独立高解像海洋波浪evpitd-海氷flexpft-海洋-bgc)
 10. [大気化学 (`o3_mode`)・自然/火山/人為エアロゾル・炭素/微量気体循環 (`co2_mode`)・水安定同位体](#10-大気化学-o3_mode自然火山人為エアロゾル炭素微量気体循環-co2_mode水安定同位体)
 11. [動的氷床モデル・ミランコビッチ軌道進化・汎用惑星プリセット](#11-動的氷床モデルミランコビッチ軌道進化汎用惑星プリセット)
-12. [一元 564 パラメータ TOML レジストリ（延べ 565 エントリ）・診断（Köppen–Geiger / CMIP7 / COSP2）・Zarr v3・AOBA Studio](#12-一元-564-パラメータ-toml-レジストリ延べ-565-エントリ診断köppengeiger--cmip7--cosp2-zarr-v3aoba-studio)
+12. [一元 564 パラメータ TOML レジストリ（延べ 565 エントリ）・診断（Köppen–Geiger / CMIP7 / COSP2）・Zarr v3・AOBA Studio](#12-一元-564-パラメータ-toml-レジストリ延べ-565-エントリ診断köppengeiger--cmip7--cosp2zarr-v3aoba-studio)
 
 ---
 

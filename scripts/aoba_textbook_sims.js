@@ -4,8 +4,8 @@
   const DPR_CAP = 2;
   const LOGICAL_W = 880;
   const LOGICAL_H = 404;
-  const FONT_UI = '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", -apple-system, BlinkMacSystemFont, sans-serif';
-  const FONT_MONO = '"SFMono-Regular", "IBM Plex Mono", Menlo, Monaco, Consolas, monospace';
+  const FONT_UI = '"IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const FONT_MONO = '"IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace';
 
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
   function lerp(a, b, t) { return a + (b - a) * t; }
@@ -3279,6 +3279,7 @@
 
       // Pointer drag hook (e.g. stirring eddies in 2D Navier-Stokes!)
       if (spec.onPointer) {
+        canvas.classList.add("interactive-pointer");
         let dragging = false, prevX = 0, prevY = 0;
         const handlePtr = (clientX, clientY, isStart) => {
           const r = canvas.getBoundingClientRect();
@@ -3382,5 +3383,10 @@
     document.addEventListener("DOMContentLoaded", () => mountAllSimulators(document));
   } else {
     mountAllSimulators(document);
+  }
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => {
+      instances.forEach((inst) => { if (!inst.playing) inst.renderOnce(); });
+    }).catch(() => {});
   }
 })();

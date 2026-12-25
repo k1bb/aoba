@@ -1544,16 +1544,18 @@ figure.book-figure:hover .inline-widget-bar,
 
 .assist-drawer {
   position: fixed;
-  top: 56px;
+  top: var(--topbar-h);
   right: 0;
-  width: min(var(--drawer-w), 100vw);
-  height: calc(100vh - 56px);
+  width: min(var(--drawer-w), 100%);
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));
   background: #ffffff;
   border-left: 1px solid #cbd5e1;
   box-shadow: -8px 0 30px rgba(15, 23, 42, 0.12);
-  z-index: 85;
+  z-index: 90;
   display: flex;
   flex-direction: column;
+  overscroll-behavior: contain;
   transform: translateX(102%);
   transition: transform 0.22s ease;
 }
@@ -1783,7 +1785,7 @@ figure.book-figure:hover .inline-widget-bar,
 }
 
 .chat-composer {
-  padding: 9px 11px 11px;
+  padding: 9px 11px calc(11px + env(safe-area-inset-bottom));
   background: #ffffff;
   border-top: 1px solid #e2e8f0;
 }
@@ -1791,9 +1793,21 @@ figure.book-figure:hover .inline-widget-bar,
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 0.72rem;
   color: #64748b;
   margin-bottom: 6px;
+}
+#activeSecIndicator {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-opts label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .chat-input-row {
   display: flex;
@@ -1917,7 +1931,7 @@ figure.book-figure:hover .inline-widget-bar,
 }
 
 .fb-footer {
-  padding: 10px 12px 12px;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
   background: #ffffff;
   border-top: 1px solid #e2e8f0;
   display: flex;
@@ -1973,6 +1987,9 @@ figure.book-figure:hover .inline-widget-bar,
 .fb-modal-backdrop.active { display: flex; }
 .fb-modal {
   width: min(520px, 96vw);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   background: #ffffff;
   border-radius: 12px;
   padding: 18px 20px;
@@ -2133,7 +2150,11 @@ figure.book-figure:hover .inline-widget-bar,
   margin: 0 auto;
   border-radius: 8px;
   background: #f8fafc;
+  touch-action: pan-y pinch-zoom;
+}
+.aoba-sim-canvas.interactive-pointer {
   touch-action: none;
+  cursor: crosshair;
 }
 .aoba-sim-controls {
   display: grid;
@@ -2159,7 +2180,7 @@ figure.book-figure:hover .inline-widget-bar,
   font-weight: 600;
 }
 .sim-ctrl-val {
-  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-family: var(--mono);
   color: #0f766e;
   font-weight: 700;
   font-size: 0.75rem;
@@ -2174,7 +2195,7 @@ figure.book-figure:hover .inline-widget-bar,
   padding: 7px 14px 9px;
   background: #f1f5f9;
   border-top: 1px solid #e2e8f0;
-  font-family: "SFMono-Regular", "Hiragino Kaku Gothic ProN", monospace, sans-serif;
+  font-family: "IBM Plex Mono", "IBM Plex Sans JP", ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif;
   font-size: 0.76rem;
   font-weight: 600;
   color: #0f172a;
@@ -2283,9 +2304,14 @@ figure.book-figure:hover .inline-widget-bar,
     width: 100%;
     margin-bottom: 4px;
   }
+  .chapter-pager-title {
+    white-space: normal;
+    max-width: 100%;
+  }
   .chapter-pager-btn {
     flex: 1;
     max-width: none;
+    min-height: 40px;
   }
 }
 
@@ -3609,7 +3635,96 @@ APP_JS_TEMPLATE = r"""
     });
   }
 
+  function syncTopbarHeight() {
+    const tb = document.querySelector(".topbar");
+    if (tb) {
+      document.documentElement.style.setProperty("--topbar-h", Math.ceil(tb.getBoundingClientRect().height) + "px");
+    }
+  }
+
+  function syncOverlayBackdrop() {
+    const sb = document.getElementById("textbookSidebar");
+    const dr = document.getElementById("assistDrawer");
+    const bd = document.getElementById("mobileDrawerBackdrop");
+    const sbOpen = Boolean(sb && sb.classList.contains("open"));
+    const drOpen = Boolean(dr && dr.classList.contains("open"));
+    const showBd = sbOpen || (drOpen && window.innerWidth <= 768);
+    if (bd) bd.classList.toggle("active", showBd);
+    document.body.classList.toggle("mobile-overlay-open", showBd && window.innerWidth <= 1024);
+  }
+
+  function toggleMobileToc(forceOpen) {
+    const sb = document.getElementById("textbookSidebar");
+    const btn = document.getElementById("btnTopToggleToc");
+    if (!sb) return;
+    const next = typeof forceOpen === "boolean" ? forceOpen : !sb.classList.contains("open");
+    if (next) {
+      const dr = document.getElementById("assistDrawer");
+      if (dr && dr.classList.contains("open")) toggleAssistDrawer(false);
+      setMobileDisplayToolsOpen(false);
+    }
+    sb.classList.toggle("open", next);
+    if (btn) btn.setAttribute("aria-expanded", String(next));
+    syncOverlayBackdrop();
+  }
+
+  function setMobileDisplayToolsOpen(forceOpen) {
+    const panel = document.getElementById("topbarDisplayTools");
+    const btn = document.getElementById("btnTopMobileTools");
+    if (!panel) return;
+    const next = typeof forceOpen === "boolean" ? forceOpen : !panel.classList.contains("open");
+    panel.classList.toggle("open", next);
+    if (btn) btn.setAttribute("aria-expanded", String(next));
+    syncTopbarHeight();
+  }
+
   function bindStaticPageControls() {
+    syncTopbarHeight();
+    const topbarEl = document.querySelector(".topbar");
+    if (topbarEl && "ResizeObserver" in window) {
+      new ResizeObserver(syncTopbarHeight).observe(topbarEl);
+    }
+    const btnToggleToc = document.getElementById("btnTopToggleToc");
+    if (btnToggleToc) btnToggleToc.addEventListener("click", () => toggleMobileToc());
+    const btnCloseToc = document.getElementById("btnCloseTocSidebar");
+    if (btnCloseToc) btnCloseToc.addEventListener("click", () => toggleMobileToc(false));
+    const btnMobileTools = document.getElementById("btnTopMobileTools");
+    if (btnMobileTools) btnMobileTools.addEventListener("click", () => setMobileDisplayToolsOpen());
+    const backdropEl = document.getElementById("mobileDrawerBackdrop");
+    if (backdropEl) {
+      backdropEl.addEventListener("click", () => {
+        toggleMobileToc(false);
+        toggleAssistDrawer(false);
+      });
+    }
+    window.addEventListener("resize", () => {
+      syncTopbarHeight();
+      if (window.innerWidth > 1024) {
+        toggleMobileToc(false);
+        setMobileDisplayToolsOpen(false);
+      }
+      syncOverlayBackdrop();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      const lbEl = document.getElementById("lightbox");
+      if (lbEl && lbEl.classList.contains("active")) { lbEl.classList.remove("active"); return; }
+      const fbModal = document.getElementById("fbModalBackdrop");
+      if (fbModal && fbModal.classList.contains("active")) { closeFeedbackModal(); return; }
+      const sb = document.getElementById("textbookSidebar");
+      if (sb && sb.classList.contains("open")) { toggleMobileToc(false); return; }
+      const dr = document.getElementById("assistDrawer");
+      if (dr && dr.classList.contains("open")) { toggleAssistDrawer(false); }
+    });
+    const btnTbLbClose = document.getElementById("btnTbLightboxClose");
+    if (btnTbLbClose) {
+      btnTbLbClose.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const lbEl = document.getElementById("lightbox");
+        if (lbEl) lbEl.classList.remove("active");
+      });
+    }
+
     const btnOpenAi = document.getElementById("btnTopOpenAi");
     if (btnOpenAi) btnOpenAi.addEventListener("click", () => toggleAssistDrawer(true, "chat"));
     const btnOpenRefs = document.getElementById("btnTopOpenRefs");
@@ -3671,6 +3786,7 @@ APP_JS_TEMPLATE = r"""
         const target = (a.getAttribute("href") || "").slice(1);
         if (!target) return;
         ev.preventDefault();
+        toggleMobileToc(false);
         navigateToAnchorOrEquation(target, true);
       });
     }
@@ -3949,8 +4065,7 @@ APP_JS_TEMPLATE = r"""
   const selPopover = document.getElementById("selPopover");
   let pendingSelection = null;
 
-  document.addEventListener("mouseup", (ev) => {
-    if (selPopover.contains(ev.target)) return;
+  function scheduleSelectionPopoverCheck(isTouch) {
     setTimeout(() => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
@@ -3979,12 +4094,39 @@ APP_JS_TEMPLATE = r"""
         quote: txt,
         fig_src: ""
       };
-      const top = Math.max(62, rect.top - 42);
-      const left = Math.min(window.innerWidth - 250, Math.max(12, rect.left + rect.width / 2 - 110));
+      const coarse = isTouch || (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+      const popW = Math.min(250, Math.max(180, selPopover.offsetWidth || 236));
+      const popH = selPopover.offsetHeight || 38;
+      let top = coarse ? (rect.bottom + 10) : (rect.top - popH - 8);
+      if (coarse && top + popH > window.innerHeight - 12) {
+        top = Math.max(62, rect.top - popH - 10);
+      } else if (!coarse) {
+        top = Math.max(62, top);
+      }
+      const left = Math.min(
+        Math.max(8, window.innerWidth - popW - 8),
+        Math.max(8, rect.left + rect.width / 2 - popW / 2)
+      );
       selPopover.style.top = top + "px";
       selPopover.style.left = left + "px";
       selPopover.classList.add("visible");
-    }, 15);
+    }, isTouch ? 120 : 15);
+  }
+
+  document.addEventListener("mouseup", (ev) => {
+    if (selPopover.contains(ev.target)) return;
+    scheduleSelectionPopoverCheck(false);
+  });
+  document.addEventListener("touchend", (ev) => {
+    if (selPopover.contains(ev.target)) return;
+    scheduleSelectionPopoverCheck(true);
+  }, { passive: true });
+  document.addEventListener("selectionchange", () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      selPopover.classList.remove("visible");
+      pendingSelection = null;
+    }
   });
 
   document.getElementById("btnSelAsk").addEventListener("click", () => {
@@ -4007,8 +4149,18 @@ APP_JS_TEMPLATE = r"""
     const dr = document.getElementById("assistDrawer");
     if (!dr) return;
     const next = typeof forceOpen === "boolean" ? forceOpen : !dr.classList.contains("open");
+    if (next && window.innerWidth <= 1024) {
+      const sb = document.getElementById("textbookSidebar");
+      if (sb && sb.classList.contains("open")) {
+        sb.classList.remove("open");
+        const tocBtn = document.getElementById("btnTopToggleToc");
+        if (tocBtn) tocBtn.setAttribute("aria-expanded", "false");
+      }
+      setMobileDisplayToolsOpen(false);
+    }
     dr.classList.toggle("open", next);
     document.body.classList.toggle("drawer-open", next);
+    syncOverlayBackdrop();
     if (next && tabName) switchDrawerTab(tabName);
     if (next && tabName !== "refs") {
       ensureRagLoaded();
@@ -5768,16 +5920,36 @@ def build_html_document(
         .replace("__REFS_SIDEBAR_HTML__", refs_sidebar_html)
         .replace("__REF_COUNT__", str(ref_count))
     )
+    mobile_portal_strip_html = (
+        f'<div class="mobile-portal-strip">{portal_nav_html}</div>'
+        if portal_nav_html
+        else ""
+    )
+    sidebar_portal_html = (
+        f'<div class="sidebar-mobile-portal">{portal_nav_html}</div>'
+        if portal_nav_html
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、社会経済結合、計算機実装までを AOBA を題材に学ぶ全15章の教科書">
 <title>地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
 <link rel="icon" type="image/svg+xml" href="{favicon_href}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;600;700&amp;family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&amp;family=IBM+Plex+Serif:ital,wght@0,400;0,600;0,700;1,400&amp;display=swap" rel="stylesheet">
 {katex_head_tag}
 <style>
+@font-face {{
+  font-family: "IBM Plex Math";
+  src: url("https://cdn.jsdelivr.net/npm/@ibm/plex-math@1.1.0/fonts/complete/woff2/IBMPlexMath-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}}
 :root {{
   --bg-page: #f8fafc;
   --bg-paper: #ffffff;
@@ -5792,32 +5964,55 @@ def build_html_document(
   --blue-bd: #3b82f6;
   --border: #e2e8f0;
   --sidebar-w: 336px;
+  --topbar-h: 56px;
+  --sans: "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --math: "IBM Plex Math", "STIX Two Math", "Cambria Math", Georgia, serif;
+  --serif: "IBM Plex Serif", "Hiragino Mincho ProN", "Noto Serif JP", "Yu Mincho", Georgia, serif;
 }}
 
 * {{ box-sizing: border-box; }}
-html {{ scroll-behavior: smooth; font-size: 16px; }}
+html {{ scroll-behavior: smooth; font-size: 16px; overflow-x: clip; }}
 body {{
   margin: 0;
+  overflow-x: clip;
   background: var(--bg-page);
   color: var(--ink-body);
-  font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", "BIZ UDPGothic", "Yu Gothic", "Meiryo", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--sans);
   line-height: 1.84;
   -webkit-font-smoothing: antialiased;
 }}
+button, input, select, textarea {{ font-family: var(--sans); }}
 
 .topbar {{
   position: sticky;
   top: 0;
   z-index: 70;
-  height: 56px;
+  min-height: 52px;
+  height: auto;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   background: rgba(15, 23, 42, 0.96);
   backdrop-filter: blur(8px);
   color: #f8fafc;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
+  padding: 6px 20px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}}
+.mobile-toc-btn,
+.mobile-tools-toggle,
+.tb-btn-lbl-short,
+.mobile-portal-strip,
+.sidebar-mobile-head,
+.mobile-backdrop {{
+  display: none;
+}}
+.topbar-secondary-tools {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }}
 .brand {{
   display: flex;
@@ -5914,7 +6109,8 @@ body {{
 
 .layout {{
   display: flex;
-  min-height: calc(100vh - 56px);
+  min-height: calc(100vh - var(--topbar-h));
+  min-height: calc(100dvh - var(--topbar-h));
 }}
 
 .sidebar {{
@@ -5923,10 +6119,12 @@ body {{
   background: var(--bg-sidebar);
   color: var(--fg-sidebar);
   position: sticky;
-  top: 56px;
-  height: calc(100vh - 56px);
+  top: var(--topbar-h);
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));
   overflow-y: auto;
-  padding: 16px 14px 36px;
+  overscroll-behavior: contain;
+  padding: 16px 14px calc(36px + env(safe-area-inset-bottom));
   border-right: 1px solid #1e293b;
 }}
 .toc-search {{
@@ -6027,13 +6225,13 @@ body {{
 }}
 
 body.serif-mode .paper {{
-  font-family: "Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", Georgia, serif;
+  font-family: var(--serif);
 }}
 h1, h2, h3, h4 {{
-  font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+  font-family: var(--sans);
   color: var(--ink);
   line-height: 1.38;
-  scroll-margin-top: 74px;
+  scroll-margin-top: calc(var(--topbar-h) + 18px);
 }}
 h1 {{
   font-size: 1.92rem;
@@ -6130,7 +6328,7 @@ hr {{
 }}
 
 code {{
-  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 0.87em;
   background: #f1f5f9;
   color: #0f172a;
@@ -6144,6 +6342,7 @@ pre {{
   padding: 16px 18px;
   border-radius: 8px;
   overflow-x: auto;
+  font-family: var(--mono);
   font-size: 0.85rem;
   line-height: 1.55;
 }}
@@ -6162,7 +6361,10 @@ pre code {{
   border-radius: 8px;
   overflow-x: auto;
   overflow-y: hidden;
+  font-family: var(--math);
 }}
+.katex .text {{ font-family: var(--sans); }}
+.math-display .katex-display > .katex > .katex-html > .tag {{ font-family: var(--mono); }}
 .math-display .katex-display {{
   margin: 0.2em 0;
 }}
@@ -6192,7 +6394,7 @@ a.doi-link {{
   border: 1px solid #bfdbfe;
   color: #1d4ed8;
   font-size: 0.82em;
-  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-family: var(--mono);
   text-decoration: none;
   word-break: break-all;
 }}
@@ -6428,19 +6630,286 @@ tbody tr:hover {{ background: #f0fdfa; }}
   padding: 10px;
   box-shadow: 0 12px 48px rgba(0,0,0,0.45);
 }}
+.lightbox-close {{
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 105;
+}}
+.lightbox-close:hover {{ background: rgba(30, 41, 59, 0.96); }}
 
 {AI_AND_FEEDBACK_CSS}
 
 @media (max-width: 1024px) {{
-  .sidebar {{ display: none; }}
-  .brand-sub {{ display: none; }}
+  .topbar {{
+    padding: 6px 12px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+    gap: 6px 8px;
+  }}
+  .brand {{ flex: 1 1 0; min-width: 0; gap: 7px; }}
+  .brand .portal-nav-pills, .brand-sub {{ display: none; }}
+  .mobile-toc-btn {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    background: #1e293b;
+    border-color: #475569;
+    padding: 5px 9px;
+    min-height: 36px;
+  }}
+  .mobile-tools-toggle {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 5px 8px;
+  }}
+  .mobile-tools-toggle[aria-expanded="true"] {{
+    background: #0f766e;
+    border-color: #2dd4bf;
+    color: #ffffff;
+  }}
+  .topbar-actions {{
+    display: contents;
+  }}
+  .topbar-primary-actions {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-left: auto;
+  }}
+  .topbar-secondary-tools {{
+    display: none;
+    width: 100%;
+    order: 10;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 7px 0 3px;
+    border-top: 1px solid rgba(148, 163, 184, 0.22);
+  }}
+  .topbar-secondary-tools.open {{
+    display: flex;
+  }}
+  .mobile-portal-strip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    width: 100%;
+    padding-bottom: 4px;
+    border-bottom: 1px dashed rgba(148, 163, 184, 0.22);
+  }}
+  .mobile-backdrop {{
+    display: block;
+    position: fixed;
+    inset: 0;
+    top: var(--topbar-h);
+    z-index: 82;
+    background: rgba(15, 23, 42, 0.52);
+    backdrop-filter: blur(2px);
+    opacity: 0;
+    pointer-events: none;
+    touch-action: none;
+    transition: opacity 0.2s ease;
+  }}
+  .mobile-backdrop.active {{
+    opacity: 1;
+    pointer-events: auto;
+  }}
+  .sidebar {{
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    width: min(340px, 88%);
+    height: calc(100vh - var(--topbar-h));
+    height: calc(100dvh - var(--topbar-h));
+    z-index: 88;
+    transform: translateX(-104%);
+    transition: transform 0.22s ease;
+    box-shadow: 8px 0 30px rgba(15, 23, 42, 0.45);
+    padding-top: 12px;
+  }}
+  .sidebar.open {{ transform: translateX(0); }}
+  .sidebar-mobile-head {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  }}
+  .sidebar-mobile-portal {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    width: 100%;
+  }}
+  .sidebar-mobile-title {{
+    font-size: 0.84rem;
+    color: #5eead4;
+  }}
+  .sidebar-close-btn {{
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-size: 0.96rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }}
+  .main-wrap {{ padding: 20px 14px calc(64px + env(safe-area-inset-bottom)); }}
   .paper {{ padding: 28px 20px; }}
+}}
+
+@media (hover: none), (max-width: 768px) {{
+  .anchor-link {{ opacity: 0.5; }}
+  .inline-widget-bar {{
+    position: static;
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed #e2e8f0;
+    opacity: 1;
+    pointer-events: auto;
+  }}
+  .iw-pill {{
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    padding: 4px 9px;
+    font-size: 0.72rem;
+    backdrop-filter: none;
+  }}
+  .iw-pill:hover {{
+    background: #e2e8f0;
+    color: #0f172a;
+    border-color: #94a3b8;
+  }}
+  .const-legend-hint {{ display: none; }}
+}}
+
+@media (max-width: 768px) {{
+  .toc-search,
+  .engine-select,
+  .ollama-cfg input,
+  .chat-textarea,
+  .refs-search-input,
+  .fb-comment-edit,
+  .fb-meta-inputs input,
+  .fb-modal textarea {{
+    font-size: 16px;
+  }}
+  .math-display {{
+    padding: 10px 10px;
+    -webkit-overflow-scrolling: touch;
+    font-size: 0.92rem;
+  }}
+  .math-display .katex-display > .katex {{
+    padding: 0 0.25em;
+    min-width: 100%;
+  }}
+  .math-display .katex-display > .katex > .katex-html > .tag {{
+    position: static;
+    display: block;
+    text-align: right;
+    margin-top: 6px;
+    font-size: 0.86em;
+    color: #475569;
+  }}
+  .table-wrap {{ -webkit-overflow-scrolling: touch; }}
+  .paper pre {{ -webkit-overflow-scrolling: touch; }}
+}}
+
+@media (max-width: 640px) {{
+  .topbar {{ padding: 6px 10px; gap: 5px 6px; }}
+  .brand {{ gap: 6px; font-size: 0.86rem; }}
+  .brand-icon {{ width: 24px; height: 24px; }}
+  .brand-main-title {{
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .tb-btn-lbl-full {{ display: none; }}
+  .tb-btn-lbl-short {{ display: inline; }}
+  .topbar-primary-actions {{ gap: 4px; }}
+  .topbar .btn-tool {{
+    padding: 5px 7px;
+    font-size: 0.75rem;
+    min-height: 34px;
+    gap: 3px;
+  }}
+  .fb-count-badge {{
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    font-size: 0.68rem;
+  }}
+  .main-wrap {{ padding: 12px 8px calc(56px + env(safe-area-inset-bottom)); }}
+  .paper {{
+    padding: 20px 14px 32px;
+    border-radius: 11px;
+    overflow-wrap: break-word;
+  }}
+  p {{ text-align: left; }}
+  ul, ol {{ padding-left: 20px; }}
+  h1 {{ font-size: 1.42rem; padding-bottom: 14px; margin-bottom: 18px; }}
+  .h1-beta-stamp {{ font-size: 1.05rem; padding: 4px 12px; }}
+  .h1-beta-note {{ font-size: 0.78rem; padding: 4px 10px; }}
+  h2 {{ font-size: 1.18rem; margin: 34px 0 14px; padding: 9px 12px; }}
+  h3 {{ font-size: 1.03rem; margin: 26px 0 10px; }}
+  blockquote.callout {{ padding: 12px 13px; margin: 14px 0 18px; }}
+  .paper details {{ padding: 10px 12px; }}
+  figure.book-figure {{ padding: 10px 8px; margin: 18px 0; }}
+  .const-legend-bar {{ padding: 8px 10px; gap: 6px; }}
+  .tb-ai-provenance-bar, .tb-ai-footer-note {{ padding: 9px 11px; font-size: 0.76rem; }}
+  .tb-ai-main {{ flex-basis: 100%; }}
+  table {{ font-size: 0.80rem; }}
+  th, td {{ padding: 7px 9px; }}
+  .aoba-sim {{ margin: 18px 0; border-radius: 10px; }}
+  .aoba-sim-head {{ padding: 9px 11px; gap: 7px; }}
+  .aoba-sim-actions {{ width: 100%; justify-content: flex-start; gap: 6px; }}
+  .sim-btn {{ min-height: 34px; padding: 5px 10px; font-size: 0.74rem; }}
+  .aoba-sim-presets {{ padding: 7px 10px; gap: 6px; }}
+  .sim-preset-chip {{ min-height: 32px; padding: 4px 10px; }}
+  .aoba-sim-canvas-wrap {{ padding: 6px 4px 4px; }}
+  .aoba-sim-controls {{ grid-template-columns: 1fr; gap: 10px; padding: 10px 12px; }}
+  .sim-ctrl-item input[type="range"] {{ min-height: 28px; }}
+  .aoba-sim-readout {{ padding: 8px 11px; font-size: 0.74rem; overflow-wrap: anywhere; }}
+}}
+
+@media (max-width: 480px) {{
+  .fb-meta-inputs, .ollama-cfg {{ flex-direction: column; }}
 }}
 
 @media print {{
   @page {{ size: A4; margin: 15mm 13mm 16mm 13mm; }}
   body {{ background: #ffffff; font-size: 10.2pt; line-height: 1.65; }}
-  .topbar, .sidebar, .anchor-link, .lightbox {{ display: none !important; }}
+  .topbar, .sidebar, .mobile-backdrop, .anchor-link, .lightbox {{ display: none !important; }}
   .layout {{ display: block; }}
   .main-wrap {{ padding: 0 !important; }}
   .paper {{
@@ -6462,24 +6931,36 @@ tbody tr:hover {{ background: #f0fdfa; }}
 
 <header class="topbar">
   <div class="brand">
+    <button type="button" class="btn-tool mobile-toc-btn no-print" id="btnTopToggleToc" aria-expanded="false" aria-controls="textbookSidebar">☰ 目次</button>
     {portal_nav_html}
     {brand_icon_html}
-    <span>地球システムモデル入門</span>
+    <span class="brand-main-title">地球システムモデル入門</span>
     <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装</span>
   </div>
   <div class="topbar-actions">
-    <button type="button" class="btn-tool ai-btn" id="btnTopOpenAi">🤖 AI 質問</button>
-    <button type="button" class="btn-tool ref-btn" id="btnTopOpenRefs" title="引用文献一覧を右サイドバーで開く">📚 引用文献 <span class="fb-count-badge ref-badge">{ref_count}</span></button>
-    <button type="button" class="btn-tool fb-btn" id="btnTopOpenFb">📝 改善要望 <span class="fb-count-badge empty" id="topFbCountBadge">0</span></button>
-    <button type="button" class="btn-tool secondary const-toggle-btn active" id="btnTopToggleConstColor" title="数式中の普遍物理定数・地球定数・調整パラメタの色分けを切り替え">🎨 定数色分け</button>
-    <button type="button" class="btn-tool secondary mode-btn" id="btnTopFullMode" title="全章一括表示と章別表示を切り替え">📄 全章一括表示</button>
-    <button type="button" class="btn-tool secondary" id="btnTopToggleSerif">明朝 / ゴシック</button>
-    <button type="button" class="btn-tool secondary" id="btnTopPrint">印刷 / PDF</button>
+    <div class="topbar-primary-actions">
+      <button type="button" class="btn-tool ai-btn" id="btnTopOpenAi">🤖 <span class="tb-btn-lbl-full">AI 質問</span><span class="tb-btn-lbl-short">AI</span></button>
+      <button type="button" class="btn-tool ref-btn" id="btnTopOpenRefs" title="引用文献一覧を右サイドバーで開く">📚 <span class="tb-btn-lbl-full">引用文献</span> <span class="fb-count-badge ref-badge">{ref_count}</span></button>
+      <button type="button" class="btn-tool fb-btn" id="btnTopOpenFb">📝 <span class="tb-btn-lbl-full">改善要望</span> <span class="fb-count-badge empty" id="topFbCountBadge">0</span></button>
+      <button type="button" class="btn-tool secondary mobile-tools-toggle" id="btnTopMobileTools" aria-expanded="false" aria-controls="topbarDisplayTools" title="表示設定・ポータルリンク">⚙️</button>
+    </div>
+    <div class="topbar-secondary-tools" id="topbarDisplayTools">
+      {mobile_portal_strip_html}
+      <button type="button" class="btn-tool secondary const-toggle-btn active" id="btnTopToggleConstColor" title="数式中の普遍物理定数・地球定数・調整パラメタの色分けを切り替え">🎨 定数色分け</button>
+      <button type="button" class="btn-tool secondary mode-btn" id="btnTopFullMode" title="全章一括表示と章別表示を切り替え">📄 全章一括表示</button>
+      <button type="button" class="btn-tool secondary" id="btnTopToggleSerif">明朝 / ゴシック</button>
+      <button type="button" class="btn-tool secondary" id="btnTopPrint">印刷 / PDF</button>
+    </div>
   </div>
 </header>
 
 <div class="layout">
-  <aside class="sidebar" aria-label="教科書目次">
+  <aside class="sidebar" id="textbookSidebar" aria-label="教科書目次">
+    <div class="sidebar-mobile-head no-print">
+      {sidebar_portal_html}
+      <strong class="sidebar-mobile-title">目次（全 15 章）</strong>
+      <button type="button" class="sidebar-close-btn" id="btnCloseTocSidebar" aria-label="目次を閉じる">✕</button>
+    </div>
     <input type="search" id="tocSearch" class="toc-search" placeholder="章・節タイトルで絞り込み...">
     <div class="toc-controls">
       <span>全 15 章</span>
@@ -6529,7 +7010,9 @@ tbody tr:hover {{ background: #f0fdfa; }}
   </main>
 </div>
 
+<div class="mobile-backdrop no-print" id="mobileDrawerBackdrop"></div>
 <div class="lightbox" id="lightbox">
+  <button type="button" class="lightbox-close" id="btnTbLightboxClose" aria-label="閉じる">✕</button>
   <img id="lightboxImg" src="" alt="">
 </div>
 
@@ -6550,9 +7033,9 @@ def write_cloudflare_headers(out_dir: Path) -> None:
         "script-src-elem 'self' blob: cdn.jsdelivr.net challenges.cloudflare.com",
         "worker-src 'self' blob:",
         "child-src 'self' blob: challenges.cloudflare.com",
-        "style-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline' fonts.googleapis.com",
         "img-src 'self' data: blob:",
-        "font-src 'self' data:",
+        "font-src 'self' data: fonts.gstatic.com cdn.jsdelivr.net",
         f"connect-src 'self' data: blob: cdn.jsdelivr.net huggingface.co *.huggingface.co *.hf.co *.xethub.hf.co *.cdn.hf.co *.aws.cdn.hf.co *.gcp.cdn.hf.co challenges.cloudflare.com {loopback_http}",
         "frame-src challenges.cloudflare.com",
         "frame-ancestors 'none'",

@@ -28,6 +28,16 @@ DOI_ID = "10.21203/rs.3.rs-12146859/v1"
 PREPRINT_URL = f"{HTTPS}doi.org/{DOI_ID}"
 SITE_CANONICAL = f"{HTTPS}aoba-esm.dev"
 
+def _read_aoba_version(repo_root: Path) -> str:
+    """Read AOBA semantic version from src/aoba/_version.py using stdlib regex only."""
+    ver_file = repo_root / "src" / "aoba" / "_version.py"
+    if ver_file.is_file():
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', ver_file.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    return "3.3.1"
+
+
 # Ordered to match AOBA Studio Tab 7 ("Model Documentation") primary items first,
 # followed by extended benchmarks, tutorial, roadmap, and development history.
 DOC_SPECS: tuple[dict, ...] = (
@@ -39,7 +49,7 @@ DOC_SPECS: tuple[dict, ...] = (
             "rel_path": "docs/formulation_ja.md",
             "title": "数理定式化モデル記述書 (全12章)",
             "short": "数理定式化 (全12章)",
-            "desc": "SCVT 非静力学大気・埋め込み CRM・OSSP・放射・2モーメント微物理・発雷・自律 EEO 陸面・3D z* 海洋・EVP-ITD 海氷・FlexPFT BGC・大気化学・451 パラメータの完全支配方程式仕様書。",
+            "desc": "SCVT 非静力学大気・埋め込み CRM・OSSP・放射・2モーメント微物理・発雷・自律 EEO 陸面・3D z* 海洋・EVP-ITD 海氷・FlexPFT BGC・大気化学・564 パラメータの完全支配方程式仕様書。",
         },
         "en": {
             "rel_path": "docs/formulation.md",
@@ -73,30 +83,30 @@ DOC_SPECS: tuple[dict, ...] = (
             "rel_path": "docs/configurations_ja.md",
             "title": "実験構成例 (Configurations)",
             "short": "実験構成例",
-            "desc": "10 本の標準 TOML プリセット（CMIP7 DECK・段階スピンアップ・オフライン深海加速・古気候・系外惑星・HESM）および OSSP・GPU メモリ運用指針。",
+            "desc": "13 本の標準 TOML プリセット（CMIP7 DECK・段階スピンアップ・オフライン深海加速・古気候・系外惑星・HESM）および OSSP・GPU メモリ運用指針。",
         },
         "en": {
             "rel_path": "docs/configurations.md",
             "title": "Experiment Configurations",
             "short": "Configurations",
-            "desc": "Guide to the 10 ready-to-run TOML presets (CMIP7 DECK, multi-stage spin-up, offline OGCM acceleration, paleoclimate, exoplanets, HESM), OSSP tuning, and GPU memory scaling.",
+            "desc": "Guide to the 13 ready-to-run TOML presets (CMIP7 DECK, multi-stage spin-up, offline OGCM acceleration, paleoclimate, exoplanets, HESM), OSSP tuning, and GPU memory scaling.",
         },
     },
     {
         "id": "architecture",
         "category": "core",
-        "badge": "71 Modules · 252 GPU Kernels · Citations",
+        "badge": "79 Modules · 259 GPU Kernels · Citations",
         "ja": {
             "rel_path": "docs/architecture_ja.md",
             "title": "アーキテクチャ ＆ 根拠文献",
             "short": "アーキテクチャ＆文献",
-            "desc": "全モジュール構成、252 個の単一ソース融合 Metal/CUDA カーネル設計、計算パイプライン、および各物理・生態・経済スキームの原著根拠文献トレーサビリティ一覧。",
+            "desc": "全モジュール構成、259 個の単一ソース融合 Metal/CUDA カーネル設計、計算パイプライン、および各物理・生態・経済スキームの原著根拠文献トレーサビリティ一覧。",
         },
         "en": {
             "rel_path": "docs/architecture.md",
             "title": "Architecture & Literature Traceability",
             "short": "Architecture & Refs",
-            "desc": "System module map, 252 single-source fused Metal/CUDA GPU kernels, coupling pipeline, and primary peer-reviewed literature traceability across every physical and socioeconomic scheme.",
+            "desc": "System module map, 259 single-source fused Metal/CUDA GPU kernels, coupling pipeline, and primary peer-reviewed literature traceability across every physical and socioeconomic scheme.",
         },
     },
     {
@@ -176,13 +186,13 @@ DOC_SPECS: tuple[dict, ...] = (
             "rel_path": "docs/development_history.md",
             "title": "開発履歴・変更記録 (EN)",
             "short": "開発履歴 (EN)",
-            "desc": "初期プロトタイプから v3.2.0（252 GPU カーネル・OSSP・3D 海洋 B–C・EEO 陸面・2層 HESM）に至る技術的進化と設計判断の詳細記録（英語）。",
+            "desc": "初期プロトタイプから v3.3.1（259 GPU カーネル・OSSP・3D 海洋 B–C・EEO 陸面・2層 HESM）に至る技術的進化と設計判断の詳細記録（英語）。",
         },
         "en": {
             "rel_path": "docs/development_history.md",
             "title": "Development History & Changelog",
             "short": "Development History",
-            "desc": "Chronological engineering log documenting architectural milestones, numerical stability refinements, GPU kernel optimizations, and human–AI collaborative development up to v3.2.0.",
+            "desc": "Chronological engineering log documenting architectural milestones, numerical stability refinements, GPU kernel optimizations, and human–AI collaborative development up to v3.3.1.",
         },
     },
 )
@@ -539,6 +549,13 @@ def audit_doc_fragment(variant_key: str, fragment_html: str, docs_dir: Path) -> 
 
 
 DOCS_CSS = r"""
+@font-face {
+  font-family: "IBM Plex Math";
+  src: url("https://cdn.jsdelivr.net/npm/@ibm/plex-math@1.1.0/fonts/complete/woff2/IBMPlexMath-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   --bg-page: #f1f5f9;
   --bg-paper: #ffffff;
@@ -555,20 +572,37 @@ DOCS_CSS = r"""
   --blue: #0284c7;
   --border: #e2e8f0;
   --sidebar-w: 348px;
+  --topbar-h: 56px;
+  --sans: "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --math: "IBM Plex Math", "STIX Two Math", "Cambria Math", Georgia, serif;
+  --serif: "IBM Plex Serif", "Hiragino Mincho ProN", "Noto Serif JP", "Yu Mincho", Georgia, serif;
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; font-size: 16px; }
+html { scroll-behavior: smooth; font-size: 16px; overflow-x: clip; }
 body {
   margin: 0;
+  overflow-x: clip;
   background: var(--bg-page);
   color: var(--ink-body);
-  font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "BIZ UDPGothic", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--sans);
   line-height: 1.82;
   -webkit-font-smoothing: antialiased;
 }
+button, input, select, textarea { font-family: var(--sans); }
 body.serif-mode .paper {
-  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "BIZ UDPMincho", Georgia, "Times New Roman", serif;
+  font-family: var(--serif);
+}
+body.serif-mode .paper h1,
+body.serif-mode .paper h2,
+body.serif-mode .paper h3,
+body.serif-mode .paper h4 {
+  font-family: var(--sans);
+}
+body.serif-mode .paper code,
+body.serif-mode .paper pre {
+  font-family: var(--mono);
 }
 
 /* Global Portal Topbar */
@@ -611,6 +645,7 @@ body.serif-mode .paper {
   flex-shrink: 0;
 }
 .version-pill {
+  font-family: var(--mono);
   font-size: 0.72rem;
   font-weight: 700;
   padding: 2px 7px;
@@ -674,6 +709,7 @@ body.serif-mode .paper {
 }
 .search-box input::placeholder { color: #94a3b8; }
 .search-count {
+  font-family: var(--mono);
   font-size: 0.72rem;
   color: #94a3b8;
   min-width: 34px;
@@ -731,21 +767,61 @@ body.serif-mode .paper {
 }
 
 .mobile-menu-btn { display: none; }
+.mobile-only-btn { display: none; }
+.topbar-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.doc-tools-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.sidebar-backdrop {
+  display: none;
+}
+.sidebar-mobile-head {
+  display: none;
+}
+.lightbox-close {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 205;
+}
+.lightbox-close:hover { background: rgba(30, 41, 59, 0.96); }
 
 /* Main Two-Column Reader Layout */
 .layout {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  min-height: calc(100vh - 56px);
+  min-height: calc(100vh - var(--topbar-h));
+  min-height: calc(100dvh - var(--topbar-h));
 }
 .sidebar {
   position: sticky;
-  top: 56px;
-  height: calc(100vh - 56px);
+  top: var(--topbar-h);
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg-sidebar);
   color: var(--fg-sidebar);
-  padding: 14px 14px 36px;
+  padding: 14px 14px calc(36px + env(safe-area-inset-bottom));
   border-right: 1px solid rgba(148, 163, 184, 0.18);
   display: flex;
   flex-direction: column;
@@ -815,7 +891,7 @@ body.serif-mode .paper {
 .doc-btn-path {
   font-size: 0.71rem;
   color: #94a3b8;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
 }
 
 .doc-meta-box {
@@ -836,7 +912,7 @@ body.serif-mode .paper {
   gap: 8px;
 }
 .doc-meta-file {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   color: #5eead4;
   font-weight: 600;
   font-size: 0.74rem;
@@ -1086,7 +1162,7 @@ body.serif-mode .paper {
   background: linear-gradient(90deg, #f0fdfa 0%, rgba(240, 253, 250, 0) 100%);
   border-left: 4px solid #0f766e;
   border-radius: 0 8px 8px 0;
-  scroll-margin-top: 74px;
+  scroll-margin-top: calc(var(--topbar-h) + 16px);
 }
 .paper h3 {
   font-size: 1.11rem;
@@ -1095,13 +1171,16 @@ body.serif-mode .paper {
   margin: 28px 0 10px;
   padding-bottom: 4px;
   border-bottom: 1px solid #e2e8f0;
-  scroll-margin-top: 74px;
+  scroll-margin-top: calc(var(--topbar-h) + 16px);
 }
 .paper h4 {
   font-size: 0.98rem;
   color: #1e293b;
   margin: 20px 0 8px;
-  scroll-margin-top: 74px;
+  scroll-margin-top: calc(var(--topbar-h) + 16px);
+}
+.math-display[id] {
+  scroll-margin-top: calc(var(--topbar-h) + 16px);
 }
 .heading-permalink {
   opacity: 0;
@@ -1135,7 +1214,7 @@ body.serif-mode .paper {
 .paper blockquote p:last-child { margin-bottom: 0; }
 
 .paper code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 0.87em;
   background: #f1f5f9;
   color: #0f172a;
@@ -1153,6 +1232,7 @@ body.serif-mode .paper {
   padding: 15px 18px;
   border-radius: 10px;
   overflow-x: auto;
+  font-family: var(--mono);
   font-size: 0.84rem;
   line-height: 1.62;
   margin: 0;
@@ -1187,8 +1267,11 @@ body.serif-mode .paper {
   border-radius: 8px;
   overflow-x: auto;
   overflow-y: hidden;
+  font-family: var(--math);
 }
 .math-display .katex-display { margin: 0.25em 0; }
+.katex .text { font-family: var(--sans); }
+.math-display .katex-display > .katex > .katex-html > .tag { font-family: var(--mono); }
 
 .table-wrap {
   overflow-x: auto;
@@ -1388,24 +1471,223 @@ body.serif-mode .paper {
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 
+@media (hover: none) {
+  .heading-permalink { opacity: 0.55; }
+}
+
 @media (max-width: 980px) {
-  .mobile-menu-btn { display: inline-flex; }
+  .topbar {
+    flex-wrap: wrap;
+    padding: 7px 12px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+    gap: 6px 8px;
+  }
+  .topbar-left {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .topbar-right {
+    display: contents;
+  }
+  .topbar-quick-actions {
+    margin-left: auto;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+    min-height: 36px;
+    padding: 6px 9px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .mobile-only-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 5px 8px;
+  }
+  .mobile-only-btn[aria-expanded="true"] {
+    background: #0f766e;
+    border-color: #2dd4bf;
+    color: #ffffff;
+  }
+  .search-box {
+    display: none;
+    order: 10;
+    width: 100%;
+    padding: 4px 8px;
+  }
+  .search-box.mobile-open {
+    display: flex;
+  }
+  .search-box input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .doc-tools-group {
+    display: none;
+    order: 11;
+    width: 100%;
+    padding-top: 6px;
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+    gap: 6px;
+  }
+  .doc-tools-group.mobile-open {
+    display: flex;
+  }
+  .doc-tools-group .btn-tool {
+    min-height: 36px;
+  }
   .layout { grid-template-columns: 1fr; }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    top: var(--topbar-h);
+    z-index: 90;
+    background: rgba(15, 23, 42, 0.52);
+    backdrop-filter: blur(2px);
+    opacity: 0;
+    pointer-events: none;
+    touch-action: none;
+    transition: opacity 0.2s ease;
+  }
+  .sidebar-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .sidebar {
     position: fixed;
-    top: 56px;
+    top: var(--topbar-h);
     left: 0;
     bottom: 0;
-    width: min(340px, 88vw);
+    width: min(340px, 88%);
+    height: calc(100vh - var(--topbar-h));
+    height: calc(100dvh - var(--topbar-h));
     z-index: 95;
     transform: translateX(-105%);
     transition: transform 0.22s ease;
     box-shadow: 8px 0 28px rgba(15, 23, 42, 0.45);
   }
   .sidebar.open { transform: translateX(0); }
-  .main-wrap { padding: 14px 12px 48px; }
+  .sidebar-mobile-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  }
+  .sidebar-mobile-portal {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .sidebar-mobile-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    text-decoration: none;
+    min-height: 34px;
+  }
+  .sidebar-mobile-link:hover { border-color: #38bdf8; color: #ffffff; }
+  .sidebar-close-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-size: 1rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .main-wrap { padding: 14px 12px calc(48px + env(safe-area-inset-bottom)); }
   .paper { padding: 22px 18px 36px; }
-  .search-box input { width: 120px; }
+}
+
+@media (max-width: 768px) {
+  .topbar-left .site-nav { display: none; }
+  .search-box input, .toc-filter { font-size: 16px; }
+  .math-display {
+    padding: 10px 10px;
+    -webkit-overflow-scrolling: touch;
+    font-size: 0.92rem;
+  }
+  .math-display .katex-display > .katex > .katex-html > .tag {
+    position: static;
+    display: block;
+    text-align: right;
+    margin-top: 6px;
+    font-size: 0.86em;
+    color: #475569;
+  }
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+  .pre-wrap pre { -webkit-overflow-scrolling: touch; }
+}
+
+@media (max-width: 640px) {
+  .main-wrap { padding: 10px 8px calc(44px + env(safe-area-inset-bottom)); }
+  .paper {
+    padding: 18px 14px 28px;
+    border-radius: 11px;
+    overflow-wrap: break-word;
+  }
+  .paper h1 { font-size: 1.36rem; padding-bottom: 10px; }
+  .paper h2 { font-size: 1.14rem; margin: 28px 0 12px; padding: 8px 11px; }
+  .paper h3 { font-size: 1.01rem; margin: 22px 0 9px; }
+  .paper ul, .paper ol { padding-left: 20px; }
+  .paper table { font-size: 0.80rem; }
+  .paper th, .paper td { padding: 7px 9px; }
+  .paper pre { padding: 34px 12px 12px; font-size: 0.78rem; }
+  .doc-inline-icon { width: 54px; margin: 0 0 8px 10px; }
+  .doc-banner, .doc-ai-notice { padding: 9px 11px; font-size: 0.78rem; }
+  .doc-ai-main { flex-basis: 100%; }
+  .doc-ai-links { width: 100%; }
+  .doc-ai-pill { flex: 1 1 auto; justify-content: center; min-height: 36px; }
+  .chapter-pager-bar { padding: 9px 10px; gap: 8px; }
+  .chapter-pager-info { order: -1; flex-basis: 100%; }
+  .chapter-pager-title { white-space: normal; max-width: 100%; }
+  .chapter-nav-btn { flex: 1; min-height: 40px; text-align: center; }
+  .doc-footer-nav { flex-direction: column; gap: 10px; margin-top: 28px; }
+  .doc-pager-btn { width: 100%; min-height: 44px; text-align: center; }
+  .toast {
+    left: 12px;
+    right: 12px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    text-align: center;
+  }
+}
+
+@media (max-width: 520px) {
+  .version-pill { display: none; }
+  .brand-link { gap: 6px; font-size: 0.90rem; }
+  .brand-icon { width: 24px; height: 24px; }
+  .mobile-menu-btn { padding: 5px 7px; font-size: 0.74rem; }
+  .mobile-only-btn { min-width: 32px; min-height: 32px; padding: 4px 6px; font-size: 0.78rem; }
+  .lang-btn { padding: 5px 7px; min-height: 32px; font-size: 0.72rem; }
+  .topbar-quick-actions { gap: 4px; }
+  .topbar { padding: 6px 10px; gap: 5px 6px; }
 }
 
 @media print {
@@ -1431,7 +1713,7 @@ DOCS_JS_TEMPLATE = r"""
       nav_home: "🏠 ホーム",
       nav_docs: "📐 ドキュメント",
       nav_textbook: "📘 ESM 教科書",
-      btn_menu: "☰ 文書・目次",
+      btn_menu: "☰ 目次",
       search_ph: "本文・数式・パラメタ検索...",
       btn_full_off: "📄 全章一括",
       btn_full_on: "📑 章別表示に戻す",
@@ -1458,7 +1740,7 @@ DOCS_JS_TEMPLATE = r"""
       fold_summary: "文書冒頭・全体目次（クリックで展開）",
       page_title_suffix: " — AOBA モデルドキュメント",
       ai_badge: "🤖 全AI生成 (モデル・HP・教科書)",
-      ai_notice: "AOBA モデル本体（コード・252 GPU カーネル・数理定式化仕様書）、本公式 HP、およびオンライン教科書はすべて AI 生成です。数式や記述の誤りの指摘・改善要望は GitHub から歓迎します。",
+      ai_notice: "AOBA モデル本体（コード・259 GPU カーネル・数理定式化仕様書）、本公式 HP、およびオンライン教科書はすべて AI 生成です。数式や記述の誤りの指摘・改善要望は GitHub から歓迎します。",
       ai_issues: "📝 GitHub Issues (改善要望) ↗",
       ai_prs: "🔧 Pull Requests ↗",
     },
@@ -1466,7 +1748,7 @@ DOCS_JS_TEMPLATE = r"""
       nav_home: "🏠 Model Home",
       nav_docs: "📐 Docs & Spec",
       nav_textbook: "📘 ESM Textbook",
-      btn_menu: "☰ Docs & TOC",
+      btn_menu: "☰ TOC",
       search_ph: "Search text, TeX, params...",
       btn_full_off: "📄 All Chapters",
       btn_full_on: "📑 Chapter View",
@@ -1493,7 +1775,7 @@ DOCS_JS_TEMPLATE = r"""
       fold_summary: "Document Header & Full TOC (click to expand)",
       page_title_suffix: " — AOBA Model Documentation",
       ai_badge: "🤖 100% AI-Generated (Model · Site · Textbook)",
-      ai_notice: "The AOBA model (codebase, 252 GPU kernels & formulation specs), this official website, and the online ESM textbook are entirely AI-generated. Bug reports, corrections, and improvement requests are warmly welcomed via GitHub.",
+      ai_notice: "The AOBA model (codebase, 259 GPU kernels & formulation specs), this official website, and the online ESM textbook are entirely AI-generated. Bug reports, corrections, and improvement requests are warmly welcomed via GitHub.",
       ai_issues: "📝 GitHub Issues ↗",
       ai_prs: "🔧 Pull Requests ↗",
     },
@@ -1564,6 +1846,13 @@ DOCS_JS_TEMPLATE = r"""
 
     const navHome = document.getElementById("navHomeLink");
     if (navHome) navHome.setAttribute("href", "../?lang=" + currentLang);
+    const mobNavHome = document.getElementById("mobNavHome");
+    if (mobNavHome) {
+      mobNavHome.setAttribute("href", "../?lang=" + currentLang);
+      mobNavHome.textContent = t.nav_home;
+    }
+    const mobNavTb = document.getElementById("mobNavTextbook");
+    if (mobNavTb) mobNavTb.textContent = t.nav_textbook;
 
     const sInput = document.getElementById("docSearchInput");
     if (sInput) sInput.setAttribute("placeholder", t.search_ph);
@@ -2159,9 +2448,58 @@ DOCS_JS_TEMPLATE = r"""
     if (cnt) cnt.textContent = (searchIdx + 1) + "/" + searchHits.length;
   }
 
-  function closeMobileSidebar() {
+  function syncTopbarHeight() {
+    const tb = document.querySelector(".topbar");
+    if (tb) {
+      document.documentElement.style.setProperty("--topbar-h", Math.ceil(tb.getBoundingClientRect().height) + "px");
+    }
+  }
+
+  function setMobileSidebarOpen(open) {
     const sb = document.getElementById("docsSidebar");
-    if (sb) sb.classList.remove("open");
+    const bd = document.getElementById("docsSidebarBackdrop");
+    const btn = document.getElementById("btnMobileMenu");
+    const next = Boolean(open);
+    if (sb) sb.classList.toggle("open", next);
+    if (bd) bd.classList.toggle("open", next);
+    if (btn) btn.setAttribute("aria-expanded", String(next));
+    document.body.classList.toggle("mobile-nav-open", next && window.innerWidth <= 980);
+  }
+
+  function closeMobileSidebar() {
+    setMobileSidebarOpen(false);
+  }
+
+  function setMobileSearchOpen(open) {
+    const box = document.getElementById("docSearchBox");
+    const btn = document.getElementById("btnMobileSearchToggle");
+    const tools = document.getElementById("docToolsGroup");
+    const tBtn = document.getElementById("btnMobileToolsToggle");
+    const next = Boolean(open);
+    if (box) box.classList.toggle("mobile-open", next);
+    if (btn) btn.setAttribute("aria-expanded", String(next));
+    if (next) {
+      if (tools) tools.classList.remove("mobile-open");
+      if (tBtn) tBtn.setAttribute("aria-expanded", "false");
+      const inp = document.getElementById("docSearchInput");
+      if (inp) setTimeout(() => inp.focus(), 40);
+    }
+    syncTopbarHeight();
+  }
+
+  function setMobileToolsOpen(open) {
+    const tools = document.getElementById("docToolsGroup");
+    const btn = document.getElementById("btnMobileToolsToggle");
+    const box = document.getElementById("docSearchBox");
+    const sBtn = document.getElementById("btnMobileSearchToggle");
+    const next = Boolean(open);
+    if (tools) tools.classList.toggle("mobile-open", next);
+    if (btn) btn.setAttribute("aria-expanded", String(next));
+    if (next) {
+      if (box) box.classList.remove("mobile-open");
+      if (sBtn) sBtn.setAttribute("aria-expanded", "false");
+    }
+    syncTopbarHeight();
   }
 
   function bindEvents() {
@@ -2227,9 +2565,37 @@ DOCS_JS_TEMPLATE = r"""
     if (btnMobile) {
       btnMobile.addEventListener("click", () => {
         const sb = document.getElementById("docsSidebar");
-        if (sb) sb.classList.toggle("open");
+        const isOpen = sb ? sb.classList.contains("open") : false;
+        setMobileSidebarOpen(!isOpen);
       });
     }
+    const btnCloseSb = document.getElementById("btnCloseDocsSidebar");
+    if (btnCloseSb) btnCloseSb.addEventListener("click", closeMobileSidebar);
+    const bdSb = document.getElementById("docsSidebarBackdrop");
+    if (bdSb) bdSb.addEventListener("click", closeMobileSidebar);
+
+    const btnMobSearch = document.getElementById("btnMobileSearchToggle");
+    if (btnMobSearch) {
+      btnMobSearch.addEventListener("click", () => {
+        const box = document.getElementById("docSearchBox");
+        setMobileSearchOpen(!(box && box.classList.contains("mobile-open")));
+      });
+    }
+    const btnMobTools = document.getElementById("btnMobileToolsToggle");
+    if (btnMobTools) {
+      btnMobTools.addEventListener("click", () => {
+        const tools = document.getElementById("docToolsGroup");
+        setMobileToolsOpen(!(tools && tools.classList.contains("mobile-open")));
+      });
+    }
+    window.addEventListener("resize", () => {
+      syncTopbarHeight();
+      if (window.innerWidth > 980) {
+        setMobileSidebarOpen(false);
+        setMobileSearchOpen(false);
+        setMobileToolsOpen(false);
+      }
+    });
 
     const tocFilter = document.getElementById("tocFilterInput");
     if (tocFilter) {
@@ -2281,8 +2647,21 @@ DOCS_JS_TEMPLATE = r"""
     if (lb) {
       lb.addEventListener("click", () => lb.classList.remove("open"));
     }
+    const lbClose = document.getElementById("btnDocsLightboxClose");
+    if (lbClose && lb) {
+      lbClose.addEventListener("click", (e) => {
+        e.stopPropagation();
+        lb.classList.remove("open");
+      });
+    }
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && lb) lb.classList.remove("open");
+      if (e.key === "Escape") {
+        if (lb && lb.classList.contains("open")) {
+          lb.classList.remove("open");
+          return;
+        }
+        closeMobileSidebar();
+      }
     });
 
     window.addEventListener("popstate", () => {
@@ -2298,6 +2677,11 @@ DOCS_JS_TEMPLATE = r"""
     detectInitialState();
     bindEvents();
     updateChromeLanguage();
+    syncTopbarHeight();
+    const tb = document.querySelector(".topbar");
+    if (tb && "ResizeObserver" in window) {
+      new ResizeObserver(syncTopbarHeight).observe(tb);
+    }
 
     const resp = await fetch(MANIFEST_URL);
     if (!resp.ok) return;
@@ -2316,15 +2700,23 @@ DOCS_JS_TEMPLATE = r"""
 """
 
 
-def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/aoba") -> str:
+def build_docs_index_html(
+    css_ver: str,
+    js_ver: str,
+    github_repo: str = "k1bb/aoba",
+    aoba_version: str = "3.3.1",
+) -> str:
     return f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="AOBA (Ab initio Ocean-Biosphere-Atmosphere Model) 数理定式化仕様書・HESM社会経済定式化・アーキテクチャ・性能検証 Web ドキュメントリーダー (KaTeX 数式対応)">
 <title>AOBA モデルドキュメント — 数理定式化・アーキテクチャ仕様書</title>
 <link rel="icon" type="image/svg+xml" href="../assets/aoba_icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;600;700&amp;family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&amp;family=IBM+Plex+Serif:ital,wght@0,400;0,600;0,700;1,400&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../katex/katex.min.css">
 <link rel="stylesheet" href="docs.css?v={css_ver}">
 </head>
@@ -2332,11 +2724,11 @@ def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/ao
 
 <header class="topbar no-print">
   <div class="topbar-left">
-    <button type="button" class="btn-tool mobile-menu-btn" id="btnMobileMenu">☰ 文書・目次</button>
+    <button type="button" class="btn-tool mobile-menu-btn" id="btnMobileMenu" aria-expanded="false" aria-controls="docsSidebar">☰ 目次</button>
     <a href="../" class="brand-link" title="AOBA 公式ホームページへ">
       <img src="../assets/aoba_icon.svg" alt="AOBA" class="brand-icon">
       <span>AOBA</span>
-      <span class="version-pill">v3.2.0</span>
+      <span class="version-pill">v{html.escape(aoba_version)}</span>
     </a>
     <nav class="site-nav" aria-label="AOBA サイトナビゲーション">
       <a href="../" class="site-nav-link" id="navHomeLink">🏠 ホーム</a>
@@ -2346,26 +2738,40 @@ def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/ao
   </div>
 
   <div class="topbar-right">
-    <div class="search-box" role="search">
+    <div class="search-box" id="docSearchBox" role="search">
       <input type="search" id="docSearchInput" placeholder="本文・数式・パラメタ検索...">
       <span class="search-count" id="docSearchCount">0/0</span>
       <button type="button" class="icon-btn" id="btnSearchPrev" title="前の一致 (Shift+Enter)">▲</button>
       <button type="button" class="icon-btn" id="btnSearchNext" title="次の一致 (Enter)">▼</button>
       <button type="button" class="icon-btn" id="btnSearchClear" title="検索クリア">✕</button>
     </div>
-    <button type="button" class="btn-tool" id="btnToggleFullDoc" style="display:none;">📄 全章一括</button>
-    <button type="button" class="btn-tool" id="btnToggleSerif">明朝 / ゴシック</button>
-    <button type="button" class="btn-tool" id="btnCopyLink">🔗 リンク</button>
-    <button type="button" class="btn-tool" id="btnPrintDoc">🖨 印刷</button>
-    <div class="lang-switch" role="group" aria-label="Language toggle">
-      <button type="button" class="lang-btn active" data-lang="ja">JA</button>
-      <button type="button" class="lang-btn" data-lang="en">EN</button>
+    <div class="doc-tools-group" id="docToolsGroup">
+      <button type="button" class="btn-tool" id="btnToggleFullDoc" style="display:none;">📄 全章一括</button>
+      <button type="button" class="btn-tool" id="btnToggleSerif">明朝 / ゴシック</button>
+      <button type="button" class="btn-tool" id="btnCopyLink">🔗 リンク</button>
+      <button type="button" class="btn-tool" id="btnPrintDoc">🖨 印刷</button>
+    </div>
+    <div class="topbar-quick-actions">
+      <button type="button" class="btn-tool mobile-only-btn" id="btnMobileSearchToggle" aria-expanded="false" aria-controls="docSearchBox" title="本文・数式検索">🔍</button>
+      <button type="button" class="btn-tool mobile-only-btn" id="btnMobileToolsToggle" aria-expanded="false" aria-controls="docToolsGroup" title="表示設定">⚙️</button>
+      <div class="lang-switch" role="group" aria-label="Language toggle">
+        <button type="button" class="lang-btn active" data-lang="ja">JA</button>
+        <button type="button" class="lang-btn" data-lang="en">EN</button>
+      </div>
     </div>
   </div>
 </header>
 
 <div class="layout">
+  <div class="sidebar-backdrop no-print" id="docsSidebarBackdrop"></div>
   <aside class="sidebar no-print" id="docsSidebar" aria-label="モデルドキュメント一覧と目次">
+    <div class="sidebar-mobile-head">
+      <div class="sidebar-mobile-portal">
+        <a href="../" class="sidebar-mobile-link" id="mobNavHome">🏠 ホーム</a>
+        <a href="../textbook/" class="sidebar-mobile-link" id="mobNavTextbook">📘 ESM 教科書</a>
+      </div>
+      <button type="button" class="sidebar-close-btn" id="btnCloseDocsSidebar" aria-label="メニューを閉じる">✕</button>
+    </div>
     <div class="sidebar-group-label" id="catCoreLabel">主要仕様書 (AOBA Studio 準拠)</div>
     <div class="doc-selector-list" id="docListCore"></div>
 
@@ -2405,7 +2811,7 @@ def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/ao
       <div class="doc-ai-notice no-print" role="note" aria-label="AI生成に関する明記と改善要望の案内">
         <div class="doc-ai-main">
           <span class="doc-ai-badge" id="docAiBadge">🤖 全AI生成 (モデル・HP・教科書)</span>
-          <span id="docAiNoticeText">AOBA モデル本体（コード・252 GPU カーネル・数理定式化仕様書）、本公式 HP、およびオンライン教科書はすべて AI 生成です。数式や記述の誤りの指摘・改善要望は GitHub から歓迎します。</span>
+          <span id="docAiNoticeText">AOBA モデル本体（コード・259 GPU カーネル・数理定式化仕様書）、本公式 HP、およびオンライン教科書はすべて AI 生成です。数式や記述の誤りの指摘・改善要望は GitHub から歓迎します。</span>
         </div>
         <div class="doc-ai-links">
           <a class="doc-ai-pill" id="docAiIssuesLink" href="{HTTPS}github.com/{html.escape(github_repo)}/issues" target="_blank" rel="noopener">📝 GitHub Issues (改善要望) ↗</a>
@@ -2421,6 +2827,7 @@ def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/ao
 </div>
 
 <div class="lightbox" id="lightbox">
+  <button type="button" class="lightbox-close" id="btnDocsLightboxClose" aria-label="閉じる">✕</button>
   <img id="lightboxImg" src="" alt="">
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -2432,6 +2839,13 @@ def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/ao
 
 
 PORTAL_CSS = r"""
+@font-face {
+  font-family: "IBM Plex Math";
+  src: url("https://cdn.jsdelivr.net/npm/@ibm/plex-math@1.1.0/fonts/complete/woff2/IBMPlexMath-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   --bg-dark: #070d19;
   --bg-navy: #0f172a;
@@ -2447,18 +2861,25 @@ PORTAL_CSS = r"""
   --indigo: #4f46e5;
   --amber: #d97706;
   --border: #e2e8f0;
+  --sans: "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --math: "IBM Plex Math", "STIX Two Math", "Cambria Math", Georgia, serif;
+  --serif: "IBM Plex Serif", "Hiragino Mincho ProN", "Noto Serif JP", "Yu Mincho", Georgia, serif;
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; font-size: 16px; }
+html { scroll-behavior: smooth; font-size: 16px; overflow-x: clip; }
 body {
   margin: 0;
+  overflow-x: clip;
   background: var(--bg-page);
   color: var(--ink-body);
-  font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "BIZ UDPGothic", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--sans);
   line-height: 1.74;
   -webkit-font-smoothing: antialiased;
 }
+button, input, select, textarea { font-family: var(--sans); }
+code { font-family: var(--mono); }
 
 html[data-site-lang="ja"] .lang-en { display: none !important; }
 html[data-site-lang="en"] .lang-ja { display: none !important; }
@@ -2501,6 +2922,7 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   border-radius: 7px;
 }
 .version-pill {
+  font-family: var(--mono);
   font-size: 0.73rem;
   font-weight: 700;
   padding: 2px 8px;
@@ -2778,6 +3200,7 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   padding: 13px 14px;
 }
 .metric-val {
+  font-family: var(--mono);
   font-size: 1.24rem;
   font-weight: 900;
   color: #5eead4;
@@ -2859,7 +3282,7 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   gap: 8px;
 }
 .doc-file-tag {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 0.73rem;
   color: #0f766e;
   background: rgba(15, 118, 110, 0.1);
@@ -3106,7 +3529,7 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   color: #e2e8f0;
   border-radius: 10px;
   padding: 14px 16px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 0.81rem;
   line-height: 1.62;
   overflow-x: auto;
@@ -3145,6 +3568,7 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   border-bottom: 1px solid #e2e8f0;
 }
 .sypd-hi {
+  font-family: var(--mono);
   font-weight: 800;
   color: #0f766e;
 }
@@ -3187,6 +3611,37 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   border-radius: 10px;
   padding: 10px;
 }
+.lightbox-close {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 205;
+}
+.bench-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.bench-table-wrap .bench-table {
+  margin-top: 0;
+}
+
+.nav-label-short { display: none; }
+.nav-label-full { display: inline; }
 
 @media (max-width: 1024px) {
   .hero-top, .arch-stage, .two-col { grid-template-columns: 1fr; }
@@ -3194,11 +3649,119 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   .docs-grid, .pillars-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tb-chapters-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 860px) {
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 7px 8px;
+    padding: 8px 14px;
+    padding-left: max(14px, env(safe-area-inset-left));
+    padding-right: max(14px, env(safe-area-inset-right));
+  }
+  .topbar-left { display: contents; }
+  .brand-link {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .topbar-right {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    gap: 6px;
+  }
+  .site-nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 3px;
+  }
+  .site-nav-link {
+    text-align: center;
+    padding: 6px 4px;
+    font-size: 0.77rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 @media (max-width: 640px) {
-  .topbar { padding: 8px 14px; }
-  .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hero { padding: 28px 16px 32px; }
+  .hero-top { gap: 22px; }
+  .hero-kicker {
+    border-radius: 12px;
+    font-size: 0.74rem;
+    padding: 6px 11px;
+    line-height: 1.45;
+  }
+  .hero h1 { font-size: clamp(1.68rem, 6.4vw, 2.25rem); line-height: 1.24; }
+  .hero-lead { font-size: 0.93rem; line-height: 1.72; overflow-wrap: break-word; }
+  .cta-row { flex-direction: column; gap: 9px; }
+  .btn-cta {
+    width: 100%;
+    justify-content: center;
+    text-align: center;
+    min-height: 44px;
+    padding: 11px 14px;
+  }
+  .hero-visual-card { padding: 12px; }
+  .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 24px; }
+  .metric-card { padding: 11px 11px; overflow-wrap: break-word; }
+  .metric-val { font-size: 1.08rem; }
+  .ai-provenance-banner { padding: 14px 15px; }
+  .ai-provenance-body { flex: 1 1 100%; min-width: 0; font-size: 0.84rem; }
+  .ai-provenance-actions { width: 100%; flex-direction: column; gap: 8px; }
+  .btn-ai-gh {
+    width: 100%;
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    min-height: 42px;
+  }
+  .section { padding: 36px 16px; }
+  .sec-head h2 { font-size: 1.35rem; }
   .docs-grid, .pillars-grid, .tb-chapters-grid { grid-template-columns: 1fr; }
+  .doc-card { padding: 15px 16px; }
+  .doc-card-top { flex-wrap: wrap; }
+  .doc-file-tag { word-break: break-all; }
+  .arch-explorer { padding: 14px; }
+  .arch-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 4px;
+    margin-bottom: 14px;
+  }
+  .arch-tabs::-webkit-scrollbar { display: none; }
+  .arch-tab-btn { flex-shrink: 0; min-height: 38px; white-space: nowrap; }
   .textbook-showcase { padding: 22px 18px; }
+  .tb-top h3 { font-size: 1.24rem; }
+  .code-card, .bench-card { padding: 16px 15px; min-width: 0; }
+  .cmd-block {
+    padding: 34px 12px 12px;
+    font-size: 0.76rem;
+    -webkit-overflow-scrolling: touch;
+  }
+  .copy-cmd-btn { top: 6px; right: 6px; min-height: 26px; }
+  .bench-table { font-size: 0.78rem; }
+  .bench-table th, .bench-table td { padding: 7px 8px; }
+  .footer { padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 480px) {
+  .nav-ch-count { display: none; }
+  .nav-label-full { display: none; }
+  .nav-label-short { display: inline; }
+  .ext-pill.preprint-pill { display: none; }
+  .brand-link { gap: 7px; font-size: 0.96rem; }
+  .brand-icon { width: 26px; height: 26px; }
+  .version-pill { font-size: 0.68rem; padding: 2px 6px; }
+  .ext-pill { padding: 4px 8px; font-size: 0.74rem; }
+  .lang-btn { padding: 5px 8px; }
 }
 """
 
@@ -3267,6 +3830,14 @@ PORTAL_JS_TEMPLATE = r"""
       btn.classList.toggle("active", i === currentArchIdx);
       btn.textContent = currentLang === "en" ? ARCH_DATA[i].tab_en : ARCH_DATA[i].tab_ja;
     });
+    const tabsEl = document.querySelector(".arch-tabs");
+    const activeTab = tabsEl ? tabsEl.querySelector(".arch-tab-btn.active") : null;
+    if (tabsEl && activeTab && tabsEl.scrollWidth > tabsEl.clientWidth + 4) {
+      tabsEl.scrollTo({
+        left: Math.max(0, activeTab.offsetLeft - tabsEl.clientWidth / 2 + activeTab.offsetWidth / 2),
+        behavior: "smooth",
+      });
+    }
 
     const img = document.getElementById("archStageImg");
     const title = document.getElementById("archStageTitle");
@@ -3324,6 +3895,13 @@ PORTAL_JS_TEMPLATE = r"""
     if (lb) {
       lb.addEventListener("click", () => lb.classList.remove("open"));
     }
+    const lbClose = document.getElementById("btnLightboxClose");
+    if (lbClose && lb) {
+      lbClose.addEventListener("click", (e) => {
+        e.stopPropagation();
+        lb.classList.remove("open");
+      });
+    }
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && lb) lb.classList.remove("open");
     });
@@ -3362,6 +3940,7 @@ def build_portal_index_html(
     github_repo: str,
     css_ver: str,
     js_ver: str,
+    aoba_version: str = "3.3.1",
 ) -> str:
     gh_url = f"{HTTPS}github.com/{github_repo}"
 
@@ -3440,10 +4019,13 @@ def build_portal_index_html(
 <html lang="ja" data-site-lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="AOBA (Ab initio Ocean-Biosphere-Atmosphere Model) Official Portal: Personal GPU-native Human-Earth System Model, KaTeX Mathematical Formulation Reader, and 15-Chapter ESM Textbook.">
 <title>AOBA — Ab initio Ocean–Biosphere–Atmosphere Human–Earth System Model</title>
 <link rel="icon" type="image/svg+xml" href="assets/aoba_icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;600;700&amp;family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&amp;family=IBM+Plex+Serif:ital,wght@0,400;0,600;0,700;1,400&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="portal.css?v={css_ver}">
 </head>
 <body>
@@ -3453,24 +4035,24 @@ def build_portal_index_html(
     <a href="./" class="brand-link">
       <img src="assets/aoba_icon.svg" alt="AOBA" class="brand-icon">
       <span>AOBA</span>
-      <span class="version-pill">v3.2.0</span>
+      <span class="version-pill">v{html.escape(aoba_version)}</span>
     </a>
     <nav class="site-nav" aria-label="AOBA Global Navigation">
       <a href="./" class="site-nav-link active">
         <span class="lang-ja">🏠 モデル概要</span><span class="lang-en">🏠 Overview</span>
       </a>
       <a href="docs/?lang=ja" data-doc-route="_index" class="site-nav-link">
-        <span class="lang-ja">📐 定式化・ドキュメント</span><span class="lang-en">📐 Formulation &amp; Docs</span>
+        <span class="lang-ja">📐 <span class="nav-label-full">定式化・ドキュメント</span><span class="nav-label-short">定式化・Docs</span></span><span class="lang-en">📐 <span class="nav-label-full">Formulation &amp; Docs</span><span class="nav-label-short">Docs</span></span>
       </a>
       <a href="textbook/" class="site-nav-link">
-        <span class="lang-ja">📘 ESM 教科書 (全{len(toc_chapters)}章)</span><span class="lang-en">📘 ESM Textbook ({len(toc_chapters)} Ch.)</span>
+        <span class="lang-ja">📘 ESM 教科書<span class="nav-ch-count"> (全{len(toc_chapters)}章)</span></span><span class="lang-en">📘 ESM Textbook<span class="nav-ch-count"> ({len(toc_chapters)} Ch.)</span></span>
       </a>
     </nav>
   </div>
 
   <div class="topbar-right">
     <a href="{html.escape(gh_url)}" class="ext-pill" target="_blank" rel="noopener">GitHub ↗</a>
-    <a href="{html.escape(PREPRINT_URL)}" class="ext-pill" target="_blank" rel="noopener">Preprint DOI ↗</a>
+    <a href="{html.escape(PREPRINT_URL)}" class="ext-pill preprint-pill" target="_blank" rel="noopener">Preprint DOI ↗</a>
     <div class="lang-switch" role="group" aria-label="Language toggle">
       <button type="button" class="lang-btn active" data-lang="ja">JA</button>
       <button type="button" class="lang-btn" data-lang="en">EN</button>
@@ -3543,14 +4125,14 @@ def build_portal_index_html(
         </div>
       </div>
       <div class="metric-card">
-        <div class="metric-val">252 Kernels</div>
+        <div class="metric-val">259 Kernels</div>
         <div class="metric-lbl">
           <span class="lang-ja">単一ソース融合 Metal / CUDA GPU カーネル ＋ CUDA Graphs</span>
           <span class="lang-en">Single-Source Fused Metal / CUDA Kernels + CUDA Graphs</span>
         </div>
       </div>
       <div class="metric-card">
-        <div class="metric-val">451 Params</div>
+        <div class="metric-val">564 Params</div>
         <div class="metric-lbl">
           <span class="lang-ja">一元管理 TOML レジストリ ＆ <code>AOBA Studio</code> 7地球儀 GUI</span>
           <span class="lang-en">Centralized TOML Registry &amp; <code>AOBA Studio</code> 7-Globe GUI</span>
@@ -3582,10 +4164,10 @@ def build_portal_index_html(
           </span>
         </div>
         <span class="lang-ja">
-          <strong>AOBA モデル本体</strong>（全 Python ソースコード・252 個の融合 Metal/CUDA GPU カーネル・数理定式化仕様書）、<strong>本公式ホームページ（<code>aoba-esm.dev</code>）</strong>、および<strong>全 {len(toc_chapters)} 章オンライン ESM 教科書</strong>は、<strong>すべて AI によって生成</strong>されています。バグ報告・数式や物理記述の誤りのご指摘・図版やドキュメントの改善要望・機能提案は GitHub（Issues / Pull Requests、および教科書内蔵の「📝 改善要望」トレイ）を通じて心より歓迎いたします。
+          <strong>AOBA モデル本体</strong>（全 Python ソースコード・259 個の融合 Metal/CUDA GPU カーネル・数理定式化仕様書）、<strong>本公式ホームページ（<code>aoba-esm.dev</code>）</strong>、および<strong>全 {len(toc_chapters)} 章オンライン ESM 教科書</strong>は、<strong>すべて AI によって生成</strong>されています。バグ報告・数式や物理記述の誤りのご指摘・図版やドキュメントの改善要望・機能提案は GitHub（Issues / Pull Requests、および教科書内蔵の「📝 改善要望」トレイ）を通じて心より歓迎いたします。
         </span>
         <span class="lang-en">
-          The <strong>AOBA model itself</strong> (entire Python codebase, all 252 fused Metal/CUDA GPU kernels, and mathematical formulation specs), <strong>this official website (<code>aoba-esm.dev</code>)</strong>, and the <strong>{len(toc_chapters)}-chapter online ESM textbook</strong> are <strong>100% AI-generated</strong>. Bug reports, equation or physics corrections, figure/documentation improvements, and feature requests are warmly welcomed via GitHub Issues &amp; Pull Requests (or the textbook’s built-in feedback tray).
+          The <strong>AOBA model itself</strong> (entire Python codebase, all 259 fused Metal/CUDA GPU kernels, and mathematical formulation specs), <strong>this official website (<code>aoba-esm.dev</code>)</strong>, and the <strong>{len(toc_chapters)}-chapter online ESM textbook</strong> are <strong>100% AI-generated</strong>. Bug reports, equation or physics corrections, figure/documentation improvements, and feature requests are warmly welcomed via GitHub Issues &amp; Pull Requests (or the textbook’s built-in feedback tray).
         </span>
       </div>
       <div class="ai-provenance-actions">
@@ -3766,12 +4348,12 @@ def build_portal_index_html(
         <div>
           <div class="pillar-icon">⚙️</div>
           <h3>
-            <span class="lang-ja">252 融合 Metal/CUDA カーネル・FP32 補償保存・AOBA Studio</span>
-            <span class="lang-en">252 Fused Metal/CUDA Kernels &amp; AOBA Studio GUI</span>
+            <span class="lang-ja">259 融合 Metal/CUDA カーネル・FP32 補償保存・AOBA Studio</span>
+            <span class="lang-en">259 Fused Metal/CUDA Kernels &amp; AOBA Studio GUI</span>
           </h3>
           <p>
-            <span class="lang-ja">単一ソースから Apple Silicon Metal と NVIDIA CUDA C++17 / CUDA Graphs の双方へ自動コンパイルされる 252 カーネル、Neumaier–Kahan 補償加算とテレスコーピング陰解法による単精度長期保存性、Zarr v3 出力、対話型 Web ワークベンチ AOBA Studio を提供。</span>
-            <span class="lang-en">252 single-source GPU kernels running natively on Apple Silicon Metal and NVIDIA CUDA Graphs, paired with Neumaier–Kahan compensated FP32 conservation, CF/UGRID Zarr v3 I/O, and the interactive 7-globe AOBA Studio workbench.</span>
+            <span class="lang-ja">単一ソースから Apple Silicon Metal と NVIDIA CUDA C++17 / CUDA Graphs の双方へ自動コンパイルされる 259 カーネル、Neumaier–Kahan 補償加算とテレスコーピング陰解法による単精度長期保存性、Zarr v3 出力、対話型 Web ワークベンチ AOBA Studio を提供。</span>
+            <span class="lang-en">259 single-source GPU kernels running natively on Apple Silicon Metal and NVIDIA CUDA Graphs, paired with Neumaier–Kahan compensated FP32 conservation, CF/UGRID Zarr v3 I/O, and the interactive 7-globe AOBA Studio workbench.</span>
           </p>
         </div>
         <div class="pillar-links">
@@ -3855,7 +4437,7 @@ def build_portal_index_html(
           <span class="lang-ja"><code>AG6z64 + OG7z64</code>（上端 90 km Helmholtz A–C 大気 ＋ <code>24×24</code> 1.25 km 3D CRM ＋ 4タイル MAML EEO 陸面 ＋ Helmholtz B–C 海洋 ＋ RRTMGP/3D-TICA ＋ 6クラス2M微物理 ＋ 予報 O3/NOx ＋ FlexPFT BGC ＋ EVP-ITD 海氷 ＋ C/N/火災 ＋ 水同位体）</span>
           <span class="lang-en"><code>AG6z64 + OG7z64</code> (90 km Helmholtz A–C atmosphere + <code>24×24</code> 1.25 km 3D CRM + 4-tile MAML EEO land + Helmholtz B–C 3D ocean + RRTMGP/3D-TICA + 6-class 2M + O3/NOx + FlexPFT BGC + EVP-ITD sea ice + C/N/fire + water isotopes)</span>
         </p>
-        <table class="bench-table">
+        <div class="bench-table-wrap"><table class="bench-table">
           <thead>
             <tr>
               <th>Hardware</th>
@@ -3895,7 +4477,7 @@ def build_portal_index_html(
               <td class="sypd-hi">~0.5 SYPD</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
         <div style="margin-top:14px; display:flex; flex-wrap:wrap; gap:10px;">
           <a class="mini-link" href="docs/?doc=performance&amp;lang=ja" data-doc-route="performance">
             <span class="lang-ja">📊 性能検証・Yanase (2020) RCE 比較を見る →</span>
@@ -3914,7 +4496,7 @@ def build_portal_index_html(
 <footer class="footer">
   <div class="footer-inner">
     <div>
-      <strong>AOBA v3.2.0</strong> — Ab initio Ocean–Biosphere–Atmosphere Human–Earth System Model.<br>
+      <strong>AOBA v{html.escape(aoba_version)}</strong> — Ab initio Ocean–Biosphere–Atmosphere Human–Earth System Model.<br>
       <span class="lang-ja">🤖 モデル本体・公式 HP・オンライン教科書はすべて AI 生成です。改善要望・ご指摘は GitHub Issues / PRs にて歓迎いたします。</span>
       <span class="lang-en">🤖 Model, official website, and online textbook are 100% AI-generated. Improvement requests &amp; feedback are welcome via GitHub Issues / PRs.</span><br>
       MIT License · Copyright © 2026 Keiichi Hashimoto.
@@ -3932,6 +4514,7 @@ def build_portal_index_html(
 </footer>
 
 <div class="lightbox" id="lightbox">
+  <button type="button" class="lightbox-close" id="btnLightboxClose" aria-label="Close">✕</button>
   <img id="lightboxImg" src="" alt="">
 </div>
 
@@ -4108,8 +4691,9 @@ def build_portal_and_docs(
             "variants": variants_out,
         })
 
+    aoba_version = _read_aoba_version(repo_root)
     docs_manifest = {
-        "version": "3.2.0",
+        "version": aoba_version,
         "doc_count": len(manifest_docs),
         "unique_source_files": len(unique_sources),
         "total_math_expressions": len(all_math_items),
@@ -4133,7 +4717,12 @@ def build_portal_and_docs(
     (docs_dir / "docs.js").write_text(docs_js_str, encoding="utf-8")
     docs_js_ver = hashlib.sha256(docs_js_str.encode("utf-8")).hexdigest()[:10]
 
-    docs_index_html = build_docs_index_html(css_ver=docs_css_ver, js_ver=docs_js_ver, github_repo=github_repo)
+    docs_index_html = build_docs_index_html(
+        css_ver=docs_css_ver,
+        js_ver=docs_js_ver,
+        github_repo=github_repo,
+        aoba_version=aoba_version,
+    )
     (docs_dir / "index.html").write_text(docs_index_html, encoding="utf-8")
 
     # 5. Write `/` (`site/portal.css`, `site/portal.js`, `site/index.html`)
@@ -4141,9 +4730,17 @@ def build_portal_and_docs(
     (out_dir / "portal.css").write_text(portal_css_str, encoding="utf-8")
     portal_css_ver = hashlib.sha256(portal_css_str.encode("utf-8")).hexdigest()[:10]
 
+    arch_figures_live = [
+        {
+            **fig,
+            "title_ja": fig["title_ja"].replace("v3.2.0", f"v{aoba_version}"),
+            "title_en": fig["title_en"].replace("v3.2.0", f"v{aoba_version}"),
+        }
+        for fig in ARCH_FIGURES
+    ]
     portal_js_str = (
         PORTAL_JS_TEMPLATE.strip()
-        .replace("__ARCH_FIGURES_JSON__", json.dumps(list(ARCH_FIGURES), ensure_ascii=False))
+        .replace("__ARCH_FIGURES_JSON__", json.dumps(arch_figures_live, ensure_ascii=False))
         + "\n"
     )
     (out_dir / "portal.js").write_text(portal_js_str, encoding="utf-8")
@@ -4156,6 +4753,7 @@ def build_portal_and_docs(
         github_repo=github_repo,
         css_ver=portal_css_ver,
         js_ver=portal_js_ver,
+        aoba_version=aoba_version,
     )
     (out_dir / "index.html").write_text(portal_index_html, encoding="utf-8")
 
