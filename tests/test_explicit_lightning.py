@@ -457,15 +457,13 @@ def test_ossp_lightning_host_moment_matching(dev: torch.device) -> None:
             rain_t_3d=rain_t, snow_t_3d=snow_t,
         )
 
-    assert ld.ema_tea_fl_gpu is not None and ld.ema_stu_fl_gpu is not None
-    tea_ema = float(ld.ema_tea_fl_gpu.item())
-    stu_ema = float(ld.ema_stu_fl_gpu.item())
+    tea_mean = float(diag.flash_tot_cell[t_idx].mean().item())
     stu_pred = float(diag.flash_tot_cell[s_idx].mean().item())
-    assert tea_ema > 0.0 and stu_ema > 0.0
-    # After Jensen gain correction using Host EMA, student output must match Teacher EMA closely
-    # rather than being suppressed by the dilute Host features.
-    assert 0.5 <= (stu_pred / tea_ema) <= 2.0, (
-        f"Host moment-matching failed: stu_pred={stu_pred:.3e}, tea_ema={tea_ema:.3e}, stu_ema={stu_ema:.3e}"
+    assert tea_mean > 0.0
+    # With zero post-hoc Jensen correction factor, unbiased Host-feature training + shifted Poisson
+    # deviance must match Teacher mean closely even under 4x dilute Host condensate.
+    assert 0.5 <= (stu_pred / tea_mean) <= 2.0, (
+        f"Host Poisson expectation matching failed: stu_pred={stu_pred:.3e}, tea_mean={tea_mean:.3e}"
     )
 
     # Also verify 15th CCN feature encodes clean-ocean vs continental contrast cleanly across CPU & GPU
@@ -611,32 +609,32 @@ def test_active_storm_ring_retains_storms_across_dry_steps(dev: torch.device) ->
     for _ in range(600):
         _ring_push_masked_active(state, zero_x, zero_1d, zero_1d, zero_valid, zero_1d)
 
-    assert float(state.act_valid.sum().item()) == 6.0
+    # Dual-zone ring [0:32] + reservoir [32:64] retains all 6 storms in each zone across 600 dry steps
+    assert float(state.act_valid[:32].sum().item()) == 6.0
+    assert float(state.act_valid[32:].sum().item()) == 6.0
     assert state.act_size_gpu is not None and int(state.act_size_gpu.item()) == 6
     _, wp = _sample_active_lightning_indices(state, 32, dev)
     assert float(wp.sum().item()) == 32.0
 
 
-def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
-    """Verify LightningSelfDistillNet learnable riming/convective gates, hard guard, and zero WD."""
+def test_ossp_lightning_conservation_guard_and_zero_closure_params() -> None:
+    """Verify LightningSelfDistillNet has zero closure params, pure mixed-phase guard, and 2 AdamW groups."""
     from aoba.lightning_explicit import (
         LIGHTNING_DISTILL_VERSION,
-        _LGT_GATE_PARAM_SPECS,
         _lt_loss_and_step,
         init_lightning_self_distill_state,
     )
 
-    assert LIGHTNING_DISTILL_VERSION == 31
+    assert LIGHTNING_DISTILL_VERSION == 34
     dev = torch.device("cpu")
     st = init_lightning_self_distill_state(device=dev)
-    exp_def = torch.tensor([s[1] for s in _LGT_GATE_PARAM_SPECS], dtype=torch.float32)
-    assert torch.allclose(st.net.eval_closure_params(), exp_def, rtol=1e-4, atol=1e-6)
-    clos_groups = [pg for pg in st.opt.param_groups if any(p is st.net.closure_raw for p in pg["params"])]
-    assert len(clos_groups) == 1
-    assert clos_groups[0]["weight_decay"] == 0.0
-    assert clos_groups[0]["lr_scale"] == pytest.approx(0.2)
+    assert not hasattr(st.net, "closure_raw")
+    assert not hasattr(st.net, "closure_init_raw")
+    assert len(st.opt.param_groups) == 2
+    assert st.opt.param_groups[0]["weight_decay"] > 0.0
+    assert st.opt.param_groups[1]["weight_decay"] == 0.0
 
-    # Build a synthetic batch of active mixed-phase storms + clear-sky/cirrus columns
+    # Build a synthetic batch of active mixed-phase storms + ice-free/liquid-free columns
     n_a, n_p = 32, 16
     xa = torch.zeros((n_a, 15), device=dev, dtype=torch.float32)
     xa[:, 1] = 0.35   # z_lcl ~ 1.05 km
@@ -648,36 +646,61 @@ def test_ossp_lightning_learnable_gates_grads_and_weight_decay() -> None:
     xa[:, 12] = 0.35  # w_star ~ 0.875 m/s
     xa[:, 13] = 1.20  # rim_prod
     xa[:, 14] = 1.40  # ccn ~ 1.5e8
-    # Half zero mixed-phase liquid water -> hard guard MUST produce exact 0
-    xa[:4, 5] = 0.0
-    g_chk, _, _ = st.net.compute_riming_gates(xa)
+    # Zero mixed-phase liquid water or ice -> exact physical presence guard MUST produce exact 0
+    xa[:2, 5] = 0.0
+    xa[2:4, 4] = 0.0
+    g_chk = st.net.compute_mixed_phase_guard(xa)
     assert float(g_chk[:4].abs().max().item()) == 0.0
-    assert float(g_chk[4:].min().item()) > 0.0
+    assert float(g_chk[4:].min().item()) == 1.0
 
     ha = torch.zeros(n_a, device=dev)
     ha[4:20] = 1.0
     ca = torch.full((n_a,), 0.4, device=dev)
     wa = torch.ones(n_a, device=dev)
+    fa = torch.zeros(n_a, device=dev)
+    fa[4:20] = 8.0
+    ga = torch.ones(n_a, device=dev)
+    ga[:4] = 0.0
     xp = xa[4 : 4 + n_p].clone()
     yp = torch.full((n_p,), 2.2, device=dev)
     fp = torch.full((n_p,), 0.3, device=dev)
     wp = torch.ones(n_p, device=dev)
     cp = torch.full((n_p,), 0.5, device=dev)
+    gp = torch.ones(n_p, device=dev)
 
     st.net.train()
-    loss_out = _lt_loss_and_step(st, [xa, ha, ca, wa, xp, yp, fp, wp, cp])
+    loss_out = _lt_loss_and_step(st, [xa, ha, ca, wa, fa, ga, xp, yp, fp, wp, cp, gp])
     assert torch.isfinite(loss_out[0])
-    assert st.net.closure_raw.grad is not None and torch.isfinite(st.net.closure_raw.grad).all()
-    assert float(st.net.closure_raw.grad.abs().sum().item()) > 0.0
+    # fc_out.weight starts at exact zero, so step 0 activates fc_out and step 1 propagates into fc_in
+    assert st.net.fc_out.weight.grad is not None and torch.isfinite(st.net.fc_out.weight.grad).all()
+    assert float(st.net.fc_out.weight.grad.abs().sum().item()) > 0.0
+    loss_out2 = _lt_loss_and_step(st, [xa, ha, ca, wa, fa, ga, xp, yp, fp, wp, cp, gp])
+    assert torch.isfinite(loss_out2[0])
+    assert st.net.fc_in.weight.grad is not None and torch.isfinite(st.net.fc_in.weight.grad).all()
+    assert float(st.net.fc_in.weight.grad.abs().sum().item()) > 0.0
 
 
-def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
-    """Verify student_only updates ema_stu_fl_gpu from full-globe mean and teacher_only leaves it untouched."""
+def test_ossp_lightning_unbiased_poisson_expectation_and_base_cohort() -> None:
+    """Verify unbiased base_cohort masking, zero-gradient Poisson optimum, and clean decoupled steps."""
     from aoba.crm import CRMState
-    from aoba.lightning_explicit import init_lightning_self_distill_state, step_ossp_distilled_lightning
+    from aoba.lightning_explicit import (
+        LIGHTNING_FLASH_LOG_SCALE,
+        init_lightning_self_distill_state,
+        step_ossp_distilled_lightning,
+    )
 
+    # (a) Shifted Poisson deviance has exact zero gradient at mu == y
+    eps_p = 1.0e-3
+    y_val = torch.tensor([0.0, 0.5, 12.0, 500.0], dtype=torch.float32)
+    mu = y_val.clone().requires_grad_(True)
+    d_pois = (mu - y_val) - (y_val + eps_p) * torch.log((mu + eps_p) / (y_val + eps_p))
+    d_pois.sum().backward()
+    assert torch.allclose(mu.grad, torch.zeros_like(mu), atol=1e-6)
+    assert torch.allclose(d_pois.detach(), torch.zeros_like(d_pois), atol=1e-6)
+
+    # (b) n_base_cohort masks all_valid to unbiased base-cohort cells while harvesting all active storms
     dev = torch.device("cpu")
-    nz, nc, ny, nx, n_t = 12, 8, 1, 4, 2
+    nz, nc, ny, nx, n_t = 12, 8, 1, 4, 4
     dz_c = torch.full((nz, nc), 800.0, device=dev)
     z_c = ((torch.arange(nz, device=dev, dtype=torch.float32) + 0.5) * 800.0).view(nz, 1).expand(nz, nc).contiguous()
     area = torch.full((nc,), 1.0e10, device=dev)
@@ -699,14 +722,10 @@ def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
     st = init_lightning_self_distill_state(device=dev)
     st.grad_updates = 60
     st.steps_seen = 60
-    st.ema_tea_fl_gpu.fill_(1.0e-13)
-    st.ema_stu_fl_gpu.fill_(5.0e-14)
-    # Give student a nonzero strike logit so raw_flash_s > 0
+    st.slot_dwell_age = torch.full((n_t,), 5, device=dev, dtype=torch.int32)
     with torch.no_grad():
         st.net.fc_out.bias[0] = 2.0
-    st.act_size_gpu.fill_(4)
 
-    # teacher_only must NOT alter ema_stu_fl_gpu
     crm_t = CRMState(
         rho_d=rho[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
         theta_m=thm[:, t_idx].unsqueeze(-1).unsqueeze(-1).expand(nz, n_t, ny, nx).contiguous(),
@@ -725,62 +744,99 @@ def test_ossp_lightning_student_only_global_ema_and_teacher_cap() -> None:
         dx=2000.0,
         dy=2000.0,
     )
-    stu_before = float(st.ema_stu_fl_gpu.item())
+    # Only the targeted non-base slots [2, 3] flash
+    fl = torch.tensor([0.0, 0.0, 5.0e-12, 8.0e-12], device=dev, dtype=torch.float32)
+    z_t = torch.zeros((n_t,), device=dev, dtype=torch.float32)
+    fake_diag = type("_FakeDiag", (), {
+        "flash_tot_cell": fl,
+        "flash_cg_cell": 0.3 * fl,
+        "flash_tot_sub": fl.view(n_t, 1, 1).expand(n_t, ny, nx),
+        "flash_cg_sub": (0.3 * fl).view(n_t, 1, 1).expand(n_t, ny, nx),
+        "f_cg_sub": torch.full((n_t, ny, nx), 0.3, device=dev, dtype=torch.float32),
+        "cold_cloud_km_sub": torch.full((n_t, ny, nx), 5.0, device=dev, dtype=torch.float32),
+        "n_dep_lnox_cell": z_t,
+        "n_dep_lnox_sub": torch.zeros((n_t, ny, nx), device=dev, dtype=torch.float32),
+    })()
+
     step_ossp_distilled_lightning(
         lightning_scheme="explicit_bulk", explicit_state=None, distill_state=st,
         teacher_crm=crm_t, t_idx=t_idx, s_idx=s_idx,
         rho_host=rho, theta_m_host=thm, q_v_host=qv, q_c_host=qc, q_i_host=qi, q_p_host=qp,
         z_c_host=z_c, dz_c_host=dz_c, area_cell=area, rain_3d=rain, snow_3d=snow, buoy_sfc=buoy,
         dt=600.0, ny_out=ny, nx_out=nx, dx_crm=2000.0, has_pool=True, teacher_only=True,
+        precomputed_teacher_out=(fake_diag, None), n_base_cohort=2,
     )
-    assert float(st.ema_stu_fl_gpu.item()) == pytest.approx(stu_before, rel=0.0, abs=1e-24)
+    ring_cap = st.all_x.shape[0] // 2
+    assert st.all_valid[:2].sum().item() == pytest.approx(2.0)
+    assert st.all_valid[2].item() == pytest.approx(0.0)
+    assert st.all_valid[ring_cap].item() == pytest.approx(0.0)
+    assert st.all_fl[2].item() == pytest.approx(5.0e-12 / LIGHTNING_FLASH_LOG_SCALE, rel=1e-4)
+    assert st.all_fl[ring_cap].item() == pytest.approx(8.0e-12 / LIGHTNING_FLASH_LOG_SCALE, rel=1e-4)
+    assert st.act_valid[: st.act_x.shape[0] // 2].sum().item() == pytest.approx(2.0)
+    assert st.act_valid[st.act_x.shape[0] // 2 :].sum().item() == pytest.approx(2.0)
 
-    # student_only must move ema_stu_fl_gpu toward global mean (away from 5.0e-14)
-    tea_before = float(st.ema_tea_fl_gpu.item())
-    step_ossp_distilled_lightning(
+    # (c) Decoupled student_only step executes cleanly with zero NaNs
+    diag_s, _ = step_ossp_distilled_lightning(
         lightning_scheme="explicit_bulk", explicit_state=None, distill_state=st,
         teacher_crm=None, t_idx=t_idx, s_idx=s_idx,
         rho_host=rho, theta_m_host=thm, q_v_host=qv, q_c_host=qc, q_i_host=qi, q_p_host=qp,
         z_c_host=z_c, dz_c_host=dz_c, area_cell=area, rain_3d=rain, snow_3d=snow, buoy_sfc=buoy,
         dt=600.0, ny_out=ny, nx_out=nx, dx_crm=2000.0, has_pool=True, student_only=True,
     )
-    assert float(st.ema_tea_fl_gpu.item()) == pytest.approx(tea_before, rel=0.0, abs=1e-24)
-    assert float(st.ema_stu_fl_gpu.item()) != stu_before
+    assert torch.isfinite(diag_s.flash_tot_cell).all()
+    assert not hasattr(st, "ema_tea_fl_gpu")
+    assert not hasattr(st, "ema_stu_fl_gpu")
 
-    # Sparse thunderstorm on teacher cohort (2.0e-12) must NOT be clipped; extreme spike (1.0e-6) must clamp to tea_cap <= 1.0e-11.
-    def _run_with_teacher_flash(val: float) -> float:
-        fl = torch.full((n_t,), val, device=dev, dtype=torch.float32)
-        z_t = torch.zeros((n_t,), device=dev, dtype=torch.float32)
-        fake_diag = type("_FakeDiag", (), {
-            "flash_tot_cell": fl,
-            "flash_cg_cell": 0.3 * fl,
-            "flash_rate_sub": torch.full((n_t, ny, nx), val, device=dev, dtype=torch.float32),
-            "flash_cg_sub": torch.full((n_t, ny, nx), 0.3 * val, device=dev, dtype=torch.float32),
-            "cold_cloud_km_sub": torch.full((n_t, ny, nx), 5.0, device=dev, dtype=torch.float32),
-            "lnox_cell_kgn_m2s": z_t,
-            "n_dep_lnox_sub": torch.zeros((n_t, ny, nx), device=dev, dtype=torch.float32),
-        })()
-        st.ema_tea_fl_gpu.fill_(1.0e-14)
-        st.ema_stu_fl_gpu.fill_(1.0e-14)
-        st.grad_updates = 60
-        st.steps_seen = 60
-        st.slot_dwell_age.fill_(5)
-        step_ossp_distilled_lightning(
-            lightning_scheme="explicit_bulk", explicit_state=None, distill_state=st,
-            teacher_crm=crm_t, t_idx=t_idx, s_idx=s_idx,
-            rho_host=rho, theta_m_host=thm, q_v_host=qv, q_c_host=qc, q_i_host=qi, q_p_host=qp,
-            z_c_host=z_c, dz_c_host=dz_c, area_cell=area, rain_3d=rain, snow_3d=snow, buoy_sfc=buoy,
-            dt=600.0, ny_out=ny, nx_out=nx, dx_crm=2000.0, has_pool=True, teacher_only=True,
-            precomputed_teacher_out=(fake_diag, None),
-        )
-        return float(st.ema_tea_fl_gpu.item())
 
-    alpha_exp = min(max(1.0 / float(max(60 - 8, 1)), 2.0e-4), 0.12)
-    tea_storm = _run_with_teacher_flash(2.0e-12)
-    assert tea_storm == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * 2.0e-12, rel=1e-4)
-    tea_spike = _run_with_teacher_flash(1.0e-6)
-    tea_cap_exp = min(max(25.0 * 1.0e-14, 2.5e-12), 1.0e-9)
-    assert tea_spike == pytest.approx((1.0 - alpha_exp) * 1.0e-14 + alpha_exp * tea_cap_exp, rel=1e-4)
+def test_ossp_lightning_dual_zone_replay_ema_and_ood_lr() -> None:
+    """Verify dual-zone ring+reservoir buffers, restart min_replay guard, EMA net, and adaptive OOD LR."""
+    from aoba.lightning_explicit import (
+        _push_all_lightning_dual,
+        _ring_push_masked_active,
+        _sample_active_lightning_indices,
+        _sample_all_lightning_indices,
+        init_lightning_self_distill_state,
+    )
+
+    dev = torch.device("cpu")
+    st = init_lightning_self_distill_state(device=dev, cap_all=64, cap_act=32)
+    assert st.ema_net is not None
+    assert not hasattr(st, "ema_teacher_flash_mean")
+
+    # Push 160 all-sky samples (20 steps x 8 -> 6/ring + 2/res -> res_seen=40 > 32) to exercise replacement
+    for step in range(20):
+        x = torch.full((8, 15), float(step), device=dev)
+        h = torch.zeros(8, device=dev)
+        c = torch.full((8,), 0.4, device=dev)
+        v = torch.ones(8, device=dev)
+        f = torch.full((8,), 1.0, device=dev)
+        g = torch.ones(8, device=dev)
+        _push_all_lightning_dual(st, x, h, c, v, f, g)
+    assert st.all_ring_size == 32
+    assert st.all_res_size == 32
+    assert st.all_size == 64
+    assert st.all_res_seen == 40
+    idx_a = _sample_all_lightning_indices(st, 40, dev)
+    assert (idx_a < 32).sum().item() == 20
+    assert (idx_a >= 32).sum().item() == 20
+
+    # Active storm dual-zone ring + reservoir (zero CPU-GPU sync)
+    for step in range(10):
+        tx = torch.full((6, 15), float(step), device=dev)
+        ty = torch.full((6,), 2.0, device=dev)
+        tf = torch.full((6,), 0.3, device=dev)
+        tv = torch.tensor([1, 1, 1, 1, 0, 0], device=dev, dtype=torch.float32)
+        tc = torch.full((6,), 0.5, device=dev)
+        tg = torch.ones(6, device=dev)
+        _ring_push_masked_active(st, tx, ty, tf, tv, tc, tg)
+    assert int(st.act_size_gpu.item()) == 16
+    assert int(st.act_res_size_gpu.item()) == 16
+    assert int(st.act_seen_gpu.item()) == 40
+    idx_p, wp_p = _sample_active_lightning_indices(st, 20, dev)
+    assert idx_p.shape == (20,) and wp_p.shape == (20,)
+    assert (idx_p < 16).sum().item() == 10
+    assert (idx_p >= 16).sum().item() == 10
+    assert float(wp_p.min().item()) == 1.0
 
 
 def main() -> None:
@@ -794,7 +850,7 @@ def main() -> None:
         test_ossp_lightning_host_moment_matching(dev)
         test_ossp_lightning_telemetry_warmup_transition(dev)
         test_active_storm_ring_retains_storms_across_dry_steps(dev)
-    test_ossp_lightning_learnable_gates_grads_and_weight_decay()
+    test_ossp_lightning_conservation_guard_and_zero_closure_params()
     test_cpu_vs_gpu_parity()
     print("ALL EXPLICIT BULK LIGHTNING TESTS PASSED!")
 

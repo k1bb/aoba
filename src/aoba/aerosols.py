@@ -93,6 +93,7 @@ MAX_AEROSOL_PLUME_SUBSTEPS: int = 32
 # Chameides, 1986; Jacob et al., 2000; Liu et al., 2001; as written in Luo et al., 2019, GMD 12, 3439, Eq. 1-2, 5-6)
 RAINOUT_K_MIN_S: float = 1.0e-4      # Minimum conversion rate of cloud water to precipitation [s^-1]
 RAINOUT_L_CLOUD: float = 1.5e-3      # Fallback condensed water inside precipitating cloud at 0 C and above (Liu et al., 2001) [kg m^-3]
+RAINOUT_L_CLOUD_MODE: str = "prognostic"  # "prognostic" (rho_d*q_cond/f_cld with f_cld cap) | "temperature" (Gultepe et al., 2002 L(T))
 RAINOUT_L_MIN: float = 5.0e-4        # Lower bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3] (Liu et al., 2001; Luo et al., 2019)
 RAINOUT_L_MAX: float = 2.0e-3        # Upper bound for prognostic in-cloud water rho_d * q_cond / f_cld [kg m^-3]
 RAINOUT_FCLD_MIN: float = 0.05       # Minimum cloud fraction denominator for prognostic L [ - ]
@@ -860,7 +861,8 @@ def _aerosol_rainout_core(
     nz = int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     l_fit = rainout_cloud_water(t_cond)
-    if has_fcld:
+    allow_prog = has_fcld and (str(RAINOUT_L_CLOUD_MODE).strip().lower() != "temperature")
+    if allow_prog:
         use_prog = (q_cond > 1.0e-12) & (f_cld > 1.0e-4)
         l_prog = torch.clamp((rho_d * q_cond) / torch.clamp(f_cld, min=RAINOUT_FCLD_MIN), RAINOUT_L_MIN, RAINOUT_L_MAX)
         l_cloud = torch.where(use_prog, l_prog, l_fit)
@@ -901,11 +903,12 @@ def aerosol_rainout(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`_aerosol_rainout_core` on the fused GPU kernel when available."""
     if get_active_gpu_backend(q.device) in ("mps", "cuda") and q.dtype == torch.float32:
+        temp_only_flag = 1.0 if str(RAINOUT_L_CLOUD_MODE).strip().lower() == "temperature" else 0.0
         return dispatch_aerosol_rainout_metal(
             q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash,
             (float(dt), RAINOUT_K_MIN_S, RAINOUT_L_CLOUD, RAINOUT_T_ICE_K),
             (float(C.T_FREEZE), RAINOUT_L_FIT[0], RAINOUT_L_FIT[1], RAINOUT_L_T_MIN_C),
-            (RAINOUT_L_MIN, RAINOUT_L_MAX, RAINOUT_FCLD_MIN, 0.0),
+            (RAINOUT_L_MIN, RAINOUT_L_MAX, RAINOUT_FCLD_MIN, temp_only_flag),
         )
     return _aerosol_rainout_core(q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash, dt)
 

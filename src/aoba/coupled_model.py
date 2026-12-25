@@ -3719,9 +3719,9 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
 
     if model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
         n_cgrad = 4
-    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 0.8:
+    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 1800, 1800) and model.crm_distill.ema_val_rmse_thm < 0.8:
         n_cgrad = 1 if (step_count_launch % 4 == 0) else 0
-    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 120, 120) and model.crm_distill.ema_val_rmse_thm < 1.2:
+    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 1.2:
         n_cgrad = 1 if (step_count_launch % 2 == 0) else 0
     elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
         n_cgrad = 1
@@ -3894,6 +3894,7 @@ def step_aoba_model(
                 replay_size=int(cfg.crm_distill_replay_size),
                 ny=ny_t,
                 nx=nx_t,
+                k_top_crm=model.rad_cache.get("_k_top_crm_sp"),
             )
         _cached_cohort = getattr(pool, "_last_cohort", None)
         if (_pend_top is not None or (not _will_launch_tea)) and _cached_cohort is not None:
@@ -7783,6 +7784,8 @@ def step_aoba_model(
         else:
             k_top_crm_sp = None
         model.rad_cache["_k_top_crm_sp"] = k_top_crm_sp
+    if model.crm_distill is not None:
+        model.crm_distill.k_top_crm = k_top_crm_sp
     has_sp_gw = bool(cfg.enable_superparam and cfg.enable_nonoro_gwd and (k_top_crm_sp is not None))
 
     k_trop_adv: int = model.rad_cache.get("_k_trop_adv", -1)
@@ -8531,6 +8534,7 @@ def step_aoba_model(
                 replay_size=int(cfg.crm_distill_replay_size),
                 ny=ny_t,
                 nx=nx_t,
+                k_top_crm=model.rad_cache.get("_k_top_crm_sp"),
             )
         _can_super_ossp_t = (
             use_distill
@@ -8609,7 +8613,6 @@ def step_aoba_model(
             from aoba.crm_self_distill import (
                 apply_subgrid_coldpool_outflow,
                 apply_subgrid_surface_microclimate,
-                augment_subgrid_gust_with_org,
                 compute_pool_org_invariants,
                 compute_subgrid_structure_features,
                 evaluate_crm_shadow_on_teachers,
@@ -10544,9 +10547,9 @@ def step_aoba_model(
                         )
                 if (has_pool or sparse_warmup_crm) and model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
                     n_cgrad = 4
-                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 0.8:
+                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 1800, 1800) and model.crm_distill.ema_val_rmse_thm < 0.8:
                     n_cgrad = 1 if (model.step_count % 4 == 0) else 0
-                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 120, 120) and model.crm_distill.ema_val_rmse_thm < 1.2:
+                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 1.2:
                     n_cgrad = 1 if (model.step_count % 2 == 0) else 0
                 elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
                     n_cgrad = 1
@@ -10735,11 +10738,7 @@ def step_aoba_model(
                         rain_3d = rain_3d.contiguous().clone()
                     if (not snow_3d.is_contiguous()) or snow_3d._base is not None:
                         snow_3d = snow_3d.contiguous().clone()
-                    _ug_stu = (
-                        augment_subgrid_gust_with_org(stu_out["u_gust"], model.crm_distill)
-                        if stu_out.get("u_gust") is not None
-                        else None
-                    )
+                    _ug_stu = stu_out.get("u_gust")
                     if _has_stu_2d_cache and _qke_col_cache is not None:
                         _qke_col_cache.copy_(qke_mynn_sd)
                     if (
@@ -11046,7 +11045,7 @@ def step_aoba_model(
                             u0_cp, v0_cp = apply_subgrid_coldpool_outflow(
                                 u_stu_mean[0], v_stu_mean[0],
                                 stu_out["dthm_cp"],
-                                augment_subgrid_gust_with_org(stu_out["u_gust"], model.crm_distill),
+                                stu_out["u_gust"],
                                 all_ids, step_count=model.step_count,
                             )
                             crm.u[0] = _tile3d_to_crm3d(u0_cp)
@@ -11140,7 +11139,7 @@ def step_aoba_model(
                     u0_cp, v0_cp = apply_subgrid_coldpool_outflow(
                         u_stu_s[0], v_stu_s[0],
                         stu_out["dthm_cp"],
-                        augment_subgrid_gust_with_org(stu_out["u_gust"], model.crm_distill, s_idx),
+                        stu_out["u_gust"],
                         s_idx, step_count=model.step_count,
                     )
                     crm_u_upd[0] = _tile3d_to_crm3d(u0_cp)

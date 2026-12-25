@@ -518,6 +518,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             {
                 "lgt_version": int(__import__("aoba.lightning_explicit", fromlist=["LIGHTNING_DISTILL_VERSION"]).LIGHTNING_DISTILL_VERSION),
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
+                "ema_net_state": (
+                    {k: v.detach().cpu() for k, v in model.lightning_distill.ema_net.state_dict().items()}
+                    if getattr(model.lightning_distill, "ema_net", None) is not None
+                    else None
+                ),
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
                     model.lightning_distill.slot_cell_ids.detach().cpu()
@@ -534,23 +539,23 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "teacher_frac_last": float(getattr(model.lightning_distill, "teacher_frac_last", 1.0)),
                 "ema_loss": float(model.lightning_distill.ema_loss),
                 "ema_val_corr": float(model.lightning_distill.ema_val_corr),
-                "ema_tea_fl": (
-                    float(model.lightning_distill.ema_tea_fl_gpu.detach().cpu().item())
-                    if getattr(model.lightning_distill, "ema_tea_fl_gpu", None) is not None
-                    else 0.0
-                ),
-                "ema_stu_fl": (
-                    float(model.lightning_distill.ema_stu_fl_gpu.detach().cpu().item())
-                    if getattr(model.lightning_distill, "ema_stu_fl_gpu", None) is not None
-                    else 0.0
-                ),
+                "all_ptr": int(getattr(model.lightning_distill, "all_ptr", 0)),
+                "all_size": int(getattr(model.lightning_distill, "all_size", 0)),
+                "all_ring_size": int(getattr(model.lightning_distill, "all_ring_size", 0)),
+                "all_res_size": int(getattr(model.lightning_distill, "all_res_size", 0)),
+                "all_res_ptr": int(getattr(model.lightning_distill, "all_res_ptr", 0)),
+                "all_res_seen": int(getattr(model.lightning_distill, "all_res_seen", 0)),
                 **{
                     _ak: (
                         getattr(model.lightning_distill, _ak).detach().cpu()
                         if getattr(model.lightning_distill, _ak, None) is not None
                         else None
                     )
-                    for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_gate", "act_ptr_gpu", "act_size_gpu")
+                    for _ak in (
+                        "all_x", "all_hit", "all_ccd", "all_valid", "all_fl", "all_gate",
+                        "act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_gate",
+                        "act_ptr_gpu", "act_size_gpu", "act_res_ptr_gpu", "act_res_size_gpu", "act_seen_gpu",
+                    )
                 },
             }
             if getattr(model, "lightning_distill", None) is not None
@@ -585,7 +590,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "rad_distill": (
             {
-                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 3)),
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 5)),
                 "net_state": {k: v.detach().cpu() for k, v in model.rad_distill.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in model.rad_distill.ema_net.state_dict().items()}
@@ -739,7 +744,7 @@ def _save_ossp_weights_snapshot(
         "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.3)),
         "crm_distill": (
             {
-                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 53)),
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 59)),
                 "net_state": {k: v.detach().cpu() for k, v in cd.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in cd.ema_net.state_dict().items()}
@@ -757,7 +762,7 @@ def _save_ossp_weights_snapshot(
         ),
         "rad_distill": (
             {
-                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 3)),
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 5)),
                 "net_state": {k: v.detach().cpu() for k, v in rd.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in rd.ema_net.state_dict().items()}
@@ -778,21 +783,17 @@ def _save_ossp_weights_snapshot(
             {
                 "lgt_version": int(__import__("aoba.lightning_explicit", fromlist=["LIGHTNING_DISTILL_VERSION"]).LIGHTNING_DISTILL_VERSION),
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
+                "ema_net_state": (
+                    {k: v.detach().cpu() for k, v in ld.ema_net.state_dict().items()}
+                    if getattr(ld, "ema_net", None) is not None
+                    else None
+                ),
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
                 "teacher_frac_last": float(getattr(ld, "teacher_frac_last", 1.0)),
                 "ema_loss": float(ld.ema_loss),
                 "ema_val_corr": float(ld.ema_val_corr),
-                "ema_tea_fl": (
-                    float(ld.ema_tea_fl_gpu.detach().cpu().item())
-                    if getattr(ld, "ema_tea_fl_gpu", None) is not None
-                    else 0.0
-                ),
-                "ema_stu_fl": (
-                    float(ld.ema_stu_fl_gpu.detach().cpu().item())
-                    if getattr(ld, "ema_stu_fl_gpu", None) is not None
-                    else 0.0
-                ),
+                "act_seen": int(ld.act_seen_gpu.detach().cpu().item()) if getattr(ld, "act_seen_gpu", None) is not None else 0,
             }
             if ld is not None
             else None
@@ -2042,6 +2043,16 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.lightning_distill.net.load_state_dict(
                 {k: v.to(device=device) for k, v in ck_net.items()}, strict=False
             )
+            if getattr(model.lightning_distill, "ema_net", None) is not None:
+                _ck_ema_l = ck_ld.get("ema_net_state")
+                if isinstance(_ck_ema_l, dict):
+                    model.lightning_distill.ema_net.load_state_dict(
+                        {k: v.to(device=device) for k, v in _ck_ema_l.items()}, strict=False
+                    )
+                else:
+                    model.lightning_distill.ema_net.load_state_dict(
+                        model.lightning_distill.net.state_dict(), strict=False
+                    )
             _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
             for _lk in ("slot_cell_ids", "slot_dwell_age"):
                 _lv = ck_ld.get(_lk)
@@ -2068,15 +2079,18 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.lightning_distill.ema_val_corr_gpu.fill_(restored_corr)
                 if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
                     model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
-            if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
-                model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
-            if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
-                model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
-            for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_gate", "act_ptr_gpu", "act_size_gpu"):
+            for _ak in (
+                "all_x", "all_hit", "all_ccd", "all_valid", "all_fl", "all_gate",
+                "act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_gate",
+                "act_ptr_gpu", "act_size_gpu", "act_res_ptr_gpu", "act_res_size_gpu", "act_seen_gpu",
+            ):
                 _av = ck_ld.get(_ak)
                 _cur_a = getattr(model.lightning_distill, _ak, None)
                 if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
                     _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
+            for _sk in ("all_ptr", "all_size", "all_ring_size", "all_res_size", "all_res_ptr", "all_res_seen"):
+                if _sk in ck_ld:
+                    setattr(model.lightning_distill, _sk, int(ck_ld.get(_sk, 0)))
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:
@@ -2545,7 +2559,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             flush=True,
         )
     else:
-        _ALLOWED_NEW_CLOS_KEYS = {"closure_raw", "_clos_lo", "_clos_span", "clos_mod.weight", "clos_mod.bias"}
+        _ALLOWED_NEW_CLOS_KEYS: set[str] = set()
 
         def _load_ossp_net_warm(net_mod: Any, sd_raw: dict[str, Any], dev_t: torch.device) -> tuple[bool, bool]:
             cur_sd = net_mod.state_dict()
@@ -2564,7 +2578,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ck_ver = int(ck_cd.get("closure_version", 1))
             if ck_ver != int(_CRM_CLOS_VER):
                 _warm_ok = False
-                if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 44 and not needs_subremap:
+                if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 59 and not needs_subremap:
                     try:
                         _ok_n, _ = _load_ossp_net_warm(model.crm_distill.net, ck_cd["net_state"], device)
                         if _ok_n and getattr(model.crm_distill, "ema_net", None) is not None:
@@ -2584,7 +2598,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps)
                     model.crm_distill.grad_updates = 900
                     model.crm_distill.ema_loss = 0.5
-                    model.crm_distill.ema_val_rmse_thm = 0.25
+                    model.crm_distill.ema_val_rmse_thm = 1.5
                     model.crm_distill.ema_val_rmse_qn = 1.5e-4
                 else:
                     print(
@@ -2646,9 +2660,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ck_rd = ckpt["rad_distill"]
             ckpt_fv = int(ck_rd.get("feature_version", 1))
             cur_fv = int(getattr(model.rad_distill, "feature_version", 2))
-            if ckpt_fv != cur_fv:
+            ckpt_rv = int(ck_rd.get("closure_version", 3))
+            cur_rv = int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 5))
+            if ckpt_fv != cur_fv or ckpt_rv != cur_rv:
                 print(
-                    f"  [RAD-OSSP] Checkpoint rad_distill feature_version={ckpt_fv} != current={cur_fv}; "
+                    f"  [RAD-OSSP] Checkpoint rad_distill (fv={ckpt_fv}, cv={ckpt_rv}) != current (fv={cur_fv}, cv={cur_rv}); "
                     "reinitializing rad_distill for clean warmup."
                 )
             else:
@@ -2710,14 +2726,24 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         _snap = torch.load(_snaps[-1], map_location="cpu", weights_only=False)
                         _healed_parts: list[str] = []
                         _s_rd = _snap.get("rad_distill") if isinstance(_snap, dict) else None
+                        _cur_rad_ver = int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 5))
                         if (
                             _need_rad_heal
                             and _rd_h is not None
                             and isinstance(_s_rd, dict)
                             and int(_s_rd.get("feature_version", 1)) == int(getattr(_rd_h, "feature_version", 2))
+                            and int(_s_rd.get("closure_version", -1)) == _cur_rad_ver
                             and int(_s_rd.get("grad_updates", 0)) >= 1000
                             and float(_s_rd.get("ema_val_rmse_olr", 99.0)) <= 6.0
+                            and isinstance(_s_rd.get("net_state"), dict)
                         ):
+                            _rd_h.net.load_state_dict({k: v.to(device=device) for k, v in _s_rd["net_state"].items()}, strict=False)
+                            if getattr(_rd_h, "ema_net", None) is not None:
+                                _s_rd_ema = _s_rd.get("ema_net_state")
+                                if isinstance(_s_rd_ema, dict):
+                                    _rd_h.ema_net.load_state_dict({k: v.to(device=device) for k, v in _s_rd_ema.items()}, strict=False)
+                                else:
+                                    _rd_h.ema_net.load_state_dict(_rd_h.net.state_dict(), strict=False)
                             _rd_h.steps_seen = max(int(_rd_h.steps_seen), int(_s_rd["steps_seen"]))
                             _rd_h.grad_updates = max(int(_rd_h.grad_updates), int(_s_rd["grad_updates"]))
                             _rd_h.ema_loss = float(_s_rd.get("ema_loss", _rd_h.ema_loss))
@@ -2727,12 +2753,22 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                                 f"Rad(steps={_rd_h.steps_seen}, OLR={_rd_h.ema_val_rmse_olr:.2f}, ASR={_rd_h.ema_val_rmse_asr:.2f})"
                             )
                         _s_cd = _snap.get("crm_distill") if isinstance(_snap, dict) else None
+                        _cur_crm_ver = int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 59))
                         if (
                             _cd_h is not None
                             and int(getattr(_cd_h, "steps_seen", 0)) < 500
                             and isinstance(_s_cd, dict)
+                            and int(_s_cd.get("closure_version", -1)) == _cur_crm_ver
                             and int(_s_cd.get("grad_updates", 0)) >= 500
+                            and isinstance(_s_cd.get("net_state"), dict)
                         ):
+                            _cd_h.net.load_state_dict({k: v.to(device=device) for k, v in _s_cd["net_state"].items()}, strict=False)
+                            if getattr(_cd_h, "ema_net", None) is not None:
+                                _s_cd_ema = _s_cd.get("ema_net_state")
+                                if isinstance(_s_cd_ema, dict):
+                                    _cd_h.ema_net.load_state_dict({k: v.to(device=device) for k, v in _s_cd_ema.items()}, strict=False)
+                                else:
+                                    _cd_h.ema_net.load_state_dict(_cd_h.net.state_dict(), strict=False)
                             _cd_h.steps_seen = max(int(_cd_h.steps_seen), int(_s_cd["steps_seen"]))
                             _cd_h.grad_updates = max(int(_cd_h.grad_updates), int(_s_cd["grad_updates"]))
                             _cd_h.ema_val_rmse_thm = min(float(_cd_h.ema_val_rmse_thm), float(_s_cd.get("ema_val_rmse_thm", 1.0)))
@@ -2747,6 +2783,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             and isinstance(_s_ld.get("net_state"), dict)
                         ):
                             _ld_h.net.load_state_dict({k: v.to(device=device) for k, v in _s_ld["net_state"].items()}, strict=False)
+                            if getattr(_ld_h, "ema_net", None) is not None:
+                                _s_ld_ema = _s_ld.get("ema_net_state")
+                                if isinstance(_s_ld_ema, dict):
+                                    _ld_h.ema_net.load_state_dict({k: v.to(device=device) for k, v in _s_ld_ema.items()}, strict=False)
+                                else:
+                                    _ld_h.ema_net.load_state_dict(_ld_h.net.state_dict(), strict=False)
+                            if getattr(_ld_h, "act_seen_gpu", None) is not None and int(_s_ld.get("act_seen", 0)) > 0:
+                                _ld_h.act_seen_gpu.fill_(int(_s_ld["act_seen"]))
                             _ld_h.steps_seen = int(_s_ld.get("steps_seen", 0))
                             _ld_h.grad_updates = int(_s_ld.get("grad_updates", 0))
                             _ld_h.teacher_frac_last = float(_s_ld.get("teacher_frac_last", 1.0))
@@ -2756,10 +2800,6 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                                 _ld_h.ema_val_corr_gpu.fill_(_ld_h.ema_val_corr)
                                 if getattr(_ld_h, "ema_val_corr_valid_gpu", None) is not None:
                                     _ld_h.ema_val_corr_valid_gpu.fill_(1.0)
-                            if "ema_tea_fl" in _s_ld and getattr(_ld_h, "ema_tea_fl_gpu", None) is not None:
-                                _ld_h.ema_tea_fl_gpu.fill_(float(_s_ld.get("ema_tea_fl", 0.0)))
-                            if "ema_stu_fl" in _s_ld and getattr(_ld_h, "ema_stu_fl_gpu", None) is not None:
-                                _ld_h.ema_stu_fl_gpu.fill_(float(_s_ld.get("ema_stu_fl", 0.0)))
                             _healed_parts.append(f"Lgt(grad={_ld_h.grad_updates}, r={_ld_h.ema_val_corr:.2f})")
                         if _healed_parts:
                             print(
@@ -5675,12 +5715,12 @@ def main() -> None:
                             _pool = getattr(model, "sparse_crm_pool", None)
                             _p_r = _lwp_r = _iwp_r = float("nan")
                             _has_par = False
-                            if isinstance(_pool, dict) and _pool.get("slot_cell_ids") is not None and _pool.get("crm") is not None:
-                                _sids = _pool["slot_cell_ids"]
+                            _sids = _pool.get("slot_cell_ids") if isinstance(_pool, dict) else getattr(_pool, "slot_cell_ids", None)
+                            _pc = _pool.get("crm") if isinstance(_pool, dict) else getattr(_pool, "crm", None)
+                            if _sids is not None and _pc is not None:
                                 _val = _sids >= 0
                                 if bool(_val.any()):
                                     _t_ids = _sids[_val].long()
-                                    _pc = _pool["crm"]
                                     _pqc = _pc.q_c.index_select(1, torch.nonzero(_val, as_tuple=False).squeeze(-1)).mean(dim=(-2, -1))
                                     _pqi = _pc.q_i.index_select(1, torch.nonzero(_val, as_tuple=False).squeeze(-1)).mean(dim=(-2, -1))
                                     _pdm = _dm_c.index_select(1, _t_ids)
