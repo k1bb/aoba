@@ -8821,7 +8821,7 @@ kernel void crm_distill_closure_col(
     device const float* sfc_7        [[buffer(12)]], // [7, N]: [temp_sfc, shf, evap, tau_x, tau_y, buoy_flux_sfc, m_org]
     device float* out_prof           [[buffer(13)]], // [11, nz, N]: 0..8 outputs, 9=p_fall_ice scratch, 10=w_evap scratch
     device float* out_scal           [[buffer(14)]], // [3, N]: [p_rain, p_snow, f_prec]
-    constant ulong4& u_dim           [[buffer(15)]], // [nz, N, is_soa, write out_flux]
+    constant ulong4& u_dim           [[buffer(15)]], // [nz, N, is_soa | (kl_flag << 8), write out_flux]
     constant float4& f_p0            [[buffer(16)]], // [dt, cp_d, l_v0, l_f0]
     constant float4& f_p1            [[buffer(17)]], // [rv_rd, p_ref, t_frz, eps_w]
     constant float4& f_p2            [[buffer(18)]], // [r_v_gas, e_tr, t_ice_all, t_span_mixed]
@@ -8831,6 +8831,8 @@ kernel void crm_distill_closure_col(
     uint nz = uint(u_dim.x);
     uint N = uint(u_dim.y);
     bool is_soa = (u_dim.z & 1ul) != 0ul;
+    uint kl_raw = uint(u_dim.z >> 8ul);
+    uint kl = (kl_raw > 0u && kl_raw < nz) ? kl_raw : nz;
     bool has_flux = (u_dim.w != 0ul);
     if (c >= N || nz == 0u) return;
 
@@ -8846,7 +8848,6 @@ kernel void crm_distill_closure_col(
     float e_tr = f_p2.y;
     float t_ice_all = f_p2.z;
     float inv_t_span_m = 1.0f / max(f_p2.w, 1.0f);
-    const float g_acc = 9.80665f;
 
     ulong N_u = ulong(N);
     ulong nz_u = ulong(nz);
@@ -8863,21 +8864,23 @@ kernel void crm_distill_closure_col(
     float f_sed = aoba_sigmoid(raw_scal[rs_base + 0u]);
     float f_snw_sig = aoba_sigmoid(raw_scal[rs_base + 1u]);
     float f_prc_sig = aoba_sigmoid(raw_scal[rs_base + 2u]);
-    float eta_evap = aoba_sigmoid(RP_LOAD(0u, nz - 1u));
+    float eta_evap = aoba_sigmoid(RP_LOAD(0u, kl - 1u));
 
-    // Pass 1 (bottom-up): conserved upward streamtube, telescoping fluxes, CC + max-entropy condensation
+    // Pass 1 (bottom-up over active CRM domain 0..kl-1): conserved streamtube,
+    // Galilean-invariant convex eddy exchange, CC + logistic subgrid condensation.
     float m_prev = 0.0f;
     float q_u = 0.0f;
     float th_u = 0.0f;
+    float u_u = 0.0f;
+    float v_u = 0.0f;
     float fq_below = 0.0f;
     float hf_below = shf * dt;
     float fu_below = tau_x * dt;
     float fv_below = tau_y * dt;
     float q_out_pl_cur = 0.0f;
     float q_ice_pl_cur = 0.0f;
-    float q_cld_det_cur = 0.0f;
 
-    for (uint k = 0u; k < nz; ++k) {
+    for (uint k = 0u; k < kl; ++k) {
         ulong idx = ulong(k) * N_u + c_u;
         float dm_k = max(rho_d[idx] * dz_c[idx], 1.0e-6f);
         float ex_k = max(exner[idx], 0.005f);
@@ -8907,23 +8910,24 @@ kernel void crm_distill_closure_col(
         float fv_int_k = 0.0f;
         float q_out_pl_next = 0.0f;
         float q_ice_pl_next = 0.0f;
-        float q_cld_det_next = 0.0f;
 
-        if (k + 1u < nz) {
+        if (k + 1u < kl) {
             ulong idx1 = ulong(k + 1u) * N_u + c_u;
             float dm_k1 = max(rho_d[idx1] * dz_c[idx1], 1.0e-6f);
             float ex_k1 = max(exner[idx1], 0.005f);
             float ex2_k1 = ex_k1 * ex_k1;
             float p_env_k1 = p_ref * ex2_k1 * ex_k1 * sqrt(ex_k1);
             float ex_int_k = 0.5f * (ex_k + ex_k1);
-            float dz_int_k = max(0.5f * (dz_c[idx] + dz_c[idx1]), 1.0f);
             float m_max_k = 0.49f * min(dm_k, dm_k1);
             float m_up_k = m_max_k * aoba_sigmoid(RP_LOAD(1u, k));
+            float m_rem_k = max(m_max_k - m_up_k, 0.0f);
             float m_ret_k = min(m_prev, m_up_k);
             float w_keep_k = (m_up_k > 1.0e-12f) ? clamp(m_ret_k / max(m_up_k, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
 
             float q_u_mix = w_keep_k * q_u + (1.0f - w_keep_k) * q_tot_k;
             float th_u_mix = w_keep_k * th_u + (1.0f - w_keep_k) * th_l0;
+            float u_u_mix = w_keep_k * u_u + (1.0f - w_keep_k) * u_pre[idx];
+            float v_u_mix = w_keep_k * v_u + (1.0f - w_keep_k) * v_pre[idx];
             float t_u_dry = clamp(th_u_mix * ex_k1, 180.0f, 340.0f);
             float qs_u0, om_u0, le_u0, gam_u0;
             aoba_qsat_cc_step(t_u_dry, p_env_k1, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
@@ -8937,7 +8941,6 @@ kernel void crm_distill_closure_col(
 
             float f_out_u = aoba_sigmoid(RP_LOAD(2u, k + 1u));
             float dq_out_u = f_out_u * dq_cond_u;
-            float dq_det_u = (1.0f - f_out_u) * dq_cond_u;
             float q_u_next = max(q_u_mix - dq_out_u, 0.0f);
             float l_out_u = l_v0 + f_sed * (1.0f - om_u1) * l_f0;
             float th_u_next = th_u_mix + (l_out_u / (cp_d * ex_k1)) * dq_out_u;
@@ -8957,22 +8960,14 @@ kernel void crm_distill_closure_col(
             fq_dn_k = m_up_k * (q_u_mix - qn1);
             fq_up_k = m_up_k * (q_u_next - qn1);
             float h_pl_k = m_up_k * cp_d * (th_u_mix - th_l1) * ex_int_k;
-            float h_eddy_k = m_max_k * (g_acc * dz_int_k) * tanh(RP_LOAD(0u, k));
+            float h_eddy_k = m_rem_k * aoba_sigmoid(RP_LOAD(0u, k)) * cp_d * (th_l0 - th_l1) * ex_int_k;
             h_int_k = h_pl_k + h_eddy_k;
-            float v_int_k = sqrt(g_acc * dz_int_k);
-            fu_int_k = m_max_k * v_int_k * tanh(RP_LOAD(5u, k));
-            fv_int_k = m_max_k * v_int_k * tanh(RP_LOAD(6u, k));
+            fu_int_k = m_up_k * (u_u_mix - u_pre[idx1]) + m_rem_k * aoba_sigmoid(RP_LOAD(5u, k)) * (u_pre[idx] - u_pre[idx1]);
+            fv_int_k = m_up_k * (v_u_mix - v_pre[idx1]) + m_rem_k * aoba_sigmoid(RP_LOAD(6u, k)) * (v_pre[idx] - v_pre[idx1]);
 
             float inv_dm1 = 1.0f / dm_k1;
             q_out_pl_next = (m_up_k * dq_out_u) * inv_dm1;
             q_ice_pl_next = (m_up_k * dq_out_u * (1.0f - om_u1)) * inv_dm1;
-            float m_up_next = 0.0f;
-            if (k + 2u < nz) {
-                ulong idx2 = ulong(k + 2u) * N_u + c_u;
-                float dm_k2 = max(rho_d[idx2] * dz_c[idx2], 1.0e-6f);
-                m_up_next = 0.49f * min(dm_k1, dm_k2) * aoba_sigmoid(RP_LOAD(1u, k + 1u));
-            }
-            q_cld_det_next = (max(m_up_k - m_up_next, 0.0f) * dq_det_u) * inv_dm1;
 
             if (has_flux) {
                 out_flux[1u * plane + idx] = m_up_k;
@@ -8984,6 +8979,8 @@ kernel void crm_distill_closure_col(
             m_prev = m_up_k;
             q_u = q_u_next;
             th_u = th_u_next;
+            u_u = u_u_mix;
+            v_u = v_u_mix;
         } else if (has_flux) {
             for (ulong f = 1ul; f < 6ul; ++f) out_flux[f * plane + idx] = 0.0f;
         }
@@ -9010,15 +9007,12 @@ kernel void crm_distill_closure_col(
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
-        float delta_k = aoba_sigmoid(RP_LOAD(3u, k));
-        float dq_half = delta_k * qn_tr;
-        float a_pdf = max(qn_tr - dq_half - qs0, 0.0f);
-        float b_pdf = max(qn_tr + dq_half - qs0, 0.0f);
-        float q_cond_pdf = (dq_half > 1.0e-15f)
-            ? (((b_pdf - a_pdf) * (b_pdf + a_pdf)) / (4.0f * gam0 * max(dq_half, 1.0e-15f)))
-            : q_eq;
-        float q_cond_avail = min(qn_tr, qc0 + qi0 + q_cld_det_cur);
-        float q_cond_tot = min(qn_tr, max(max(q_eq, q_cond_pdf), delta_k * q_cond_avail));
+        // Smooth logistic survival integral for subgrid moisture excess (zero dead-ReLU trap)
+        float disp_k = aoba_softplus(RP_LOAD(3u, k));
+        float s_q = disp_k * qn_tr;
+        float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
+        float q_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam0) * aoba_softplus(z_sub)) : q_eq;
+        float q_cond_tot = min(qn_tr, max(q_eq, q_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);
 
@@ -9029,7 +9023,7 @@ kernel void crm_distill_closure_col(
         float q_cld = max(q_cond_tot - q_out_strat, 0.0f);
         float qc_n = q_cld * (1.0f - f_ice);
         float qi_n = q_cld * f_ice;
-        float f_cld_k = (q_cld > 1.0e-9f) ? aoba_sigmoid(RP_LOAD(7u, k)) : 0.0f;
+        float f_cld_k = (q_cld > 1.0e-9f) ? ((q_cld / (q_cld + 1.0e-7f)) * aoba_sigmoid(RP_LOAD(7u, k))) : 0.0f;
 
         float qp_avail = qp0 + q_out_strat + q_out_pl_cur;
         float qp_n = (1.0f - f_sed) * qp_avail;
@@ -9067,13 +9061,12 @@ kernel void crm_distill_closure_col(
         fv_below = fv_int_k;
         q_out_pl_cur = q_out_pl_next;
         q_ice_pl_cur = q_ice_pl_next;
-        q_cld_det_cur = q_cld_det_next;
     }
 
-    // Pass 2 (top-down): wet-bulb evaporation, Stefan melting, exact enthalpy & theta_m update
+    // Pass 2 (top-down over 0..kl-1): wet-bulb evaporation, Stefan melting, exact enthalpy & theta_m update
     float p_down = 0.0f;
     float pi_down = 0.0f;
-    for (int ki = int(nz) - 1; ki >= 0; --ki) {
+    for (int ki = int(kl) - 1; ki >= 0; --ki) {
         uint k = uint(ki);
         ulong idx = ulong(k) * N_u + c_u;
         float dm_k = max(rho_d[idx] * dz_c[idx], 1.0e-6f);
@@ -9135,6 +9128,36 @@ kernel void crm_distill_closure_col(
         out_prof[1u * plane + idx] = qn_new;
         out_prof[3u * plane + idx] = qv_new;
         if (has_flux) out_flux[9u * plane + idx] = dq_evap_k;
+    }
+
+    // Above the Teacher 3D CRM rigid lid (kl..nz-1): exact identity matching _advance_quiescent_crm_lid_pure
+    for (uint k = kl; k < nz; ++k) {
+        ulong idx = ulong(k) * N_u + c_u;
+        float qn0 = max(qn_post_ls[idx], 0.0f);
+        float qp0 = max(qp_pre[idx], 0.0f);
+        float qc0 = max(qc_pre[idx], 0.0f);
+        float qi0 = max(qi_pre[idx], 0.0f);
+        float qci0 = qc0 + qi0;
+        if (qci0 > qn0) {
+            float sc = qn0 / max(qci0, 1.0e-12f);
+            qc0 *= sc;
+            qi0 *= sc;
+        }
+        float qv0 = max(qn0 - qc0 - qi0, 0.0f);
+        out_prof[0u * plane + idx] = thm_post_ls[idx];
+        out_prof[1u * plane + idx] = qn0;
+        out_prof[2u * plane + idx] = qp0;
+        out_prof[3u * plane + idx] = qv0;
+        out_prof[4u * plane + idx] = qc0;
+        out_prof[5u * plane + idx] = qi0;
+        out_prof[6u * plane + idx] = u_pre[idx];
+        out_prof[7u * plane + idx] = v_pre[idx];
+        out_prof[8u * plane + idx] = 0.0f;
+        out_prof[9u * plane + idx] = 0.0f;
+        out_prof[10u * plane + idx] = 0.0f;
+        if (has_flux) {
+            for (ulong f = 0ul; f < 12ul; ++f) out_flux[f * plane + idx] = 0.0f;
+        }
     }
 #undef RP_LOAD
 }
@@ -16526,13 +16549,16 @@ def run_crm_distill_closure_metal(
     buoy_flux_sfc: torch.Tensor | None = None,
     m_org: torch.Tensor | None = None,
     want_flux: bool = False,
+    k_top_crm: int | None = None,
     clos_params: torch.Tensor | None = None,
     clos_mod: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     nz, n_col = rho_d.shape
     dev = rho_d.device
     dtype = rho_d.dtype
-    flags_z = 1 if is_soa else 0
+    kl = nz if k_top_crm is None else max(1, min(int(k_top_crm), nz))
+    kl_flag = 0 if kl >= nz else kl
+    flags_z = (1 if is_soa else 0) | (kl_flag << 8)
     buoy_in = buoy_flux_sfc if buoy_flux_sfc is not None else torch.zeros_like(shf)
     morg_in = m_org if m_org is not None else torch.zeros_like(shf)
     sfc_7 = torch.stack([temp_sfc, shf, evap, tau_x, tau_y, buoy_in, morg_in], dim=0).contiguous()

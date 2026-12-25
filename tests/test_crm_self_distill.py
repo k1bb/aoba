@@ -946,21 +946,35 @@ def test_scvt_convective_memory_advection_and_plume_anvil_parity() -> None:
         ex_i = (0.5 * (ex_c[:-1] + ex_c[1:])).contiguous()
         p_c = C.P_REF * torch.pow(ex_c, 3.5)
         dm_c = torch.full((nz_p, b_p), 600.0, device=dev_m)
+        u_c = torch.linspace(-5.0, 12.0, nz_p, device=dev_m).unsqueeze(1).expand(nz_p, b_p).contiguous()
+        v_c = torch.linspace(4.0, -8.0, nz_p, device=dev_m).unsqueeze(1).expand(nz_p, b_p).contiguous()
         if can_use_autograd_metal(m_up_c):
-            fq_d, fq_u, hp, qop, qip, dqd = _EntrainingPlumeScanFn.apply(
-                m_up_c, f_out_c, f_sed_c, qn_c, th_l_c, ex_c, ex_i, p_c, dm_c,
+            fq_d, fq_u, hp, fup, fvp, qop, qip, dqd = _EntrainingPlumeScanFn.apply(
+                m_up_c, f_out_c, f_sed_c, qn_c, th_l_c, ex_c, ex_i, p_c, dm_c, u_c, v_c,
             )
-            loss = fq_d.sum() + 0.5 * fq_u.sum() + 1e-3 * hp.sum() + 1e3 * qop.sum() + 1e3 * qip.sum() + 1e2 * dqd.sum()
+            loss = (
+                fq_d.sum() + 0.5 * fq_u.sum() + 1e-3 * hp.sum()
+                + 1e-2 * fup.sum() + 1e-2 * fvp.sum()
+                + 1e3 * qop.sum() + 1e3 * qip.sum() + 1e2 * dqd.sum()
+            )
             loss.backward()
             assert m_up_c.grad is not None and torch.isfinite(m_up_c.grad).all()
             eps = 1.0e-2
             with torch.no_grad():
                 m_p = m_up_c.detach().clone(); m_p[3, 1] += eps
                 m_n = m_up_c.detach().clone(); m_n[3, 1] -= eps
-                o_p = _EntrainingPlumeScanFn.apply(m_p, f_out_c, f_sed_c, qn_c, th_l_c, ex_c, ex_i, p_c, dm_c)
-                o_n = _EntrainingPlumeScanFn.apply(m_n, f_out_c, f_sed_c, qn_c, th_l_c, ex_c, ex_i, p_c, dm_c)
-                lp = o_p[0].sum() + 0.5 * o_p[1].sum() + 1e-3 * o_p[2].sum() + 1e3 * o_p[3].sum() + 1e3 * o_p[4].sum() + 1e2 * o_p[5].sum()
-                ln = o_n[0].sum() + 0.5 * o_n[1].sum() + 1e-3 * o_n[2].sum() + 1e3 * o_n[3].sum() + 1e3 * o_n[4].sum() + 1e2 * o_n[5].sum()
+                o_p = _EntrainingPlumeScanFn.apply(m_p, f_out_c, f_sed_c, qn_c, th_l_c, ex_c, ex_i, p_c, dm_c, u_c, v_c)
+                o_n = _EntrainingPlumeScanFn.apply(m_n, f_out_c, f_sed_c, qn_c, th_l_c, ex_c, ex_i, p_c, dm_c, u_c, v_c)
+                lp = (
+                    o_p[0].sum() + 0.5 * o_p[1].sum() + 1e-3 * o_p[2].sum()
+                    + 1e-2 * o_p[3].sum() + 1e-2 * o_p[4].sum()
+                    + 1e3 * o_p[5].sum() + 1e3 * o_p[6].sum() + 1e2 * o_p[7].sum()
+                )
+                ln = (
+                    o_n[0].sum() + 0.5 * o_n[1].sum() + 1e-3 * o_n[2].sum()
+                    + 1e-2 * o_n[3].sum() + 1e-2 * o_n[4].sum()
+                    + 1e3 * o_n[5].sum() + 1e3 * o_n[6].sum() + 1e2 * o_n[7].sum()
+                )
                 fd = float((lp - ln) / (2.0 * eps))
                 ad = float(m_up_c.grad[3, 1])
                 assert abs(fd - ad) / max(abs(fd), 1.0) < 5.0e-2, f"FD={fd} AD={ad}"
@@ -1243,10 +1257,15 @@ def test_ossp_learnable_closure_prior_grads_and_mps_parity() -> None:
         f_sed_s = torch.full((B_s,), 0.55, device=dev, requires_grad=True)
         qn_s = torch.linspace(0.018, 0.002, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
         th_l_s = torch.linspace(300.0, 322.0, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
+        u_s = torch.linspace(-6.0, 14.0, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
+        v_s = torch.linspace(5.0, -9.0, K_s + 1, device=dev).unsqueeze(1).expand(K_s + 1, B_s).contiguous()
 
         def _plume_obj(mu, fo, fs):
-            o = _EntrainingPlumeScanFn.apply(mu, fo, fs, qn_s, th_l_s, ex_s, ex_i, p_s, dm_s)
-            return 1e3 * o[3].sum() + 1e3 * o[4].sum() + 1e2 * o[5].sum() + 1e-4 * o[2].sum() + 1e1 * o[0].sum()
+            o = _EntrainingPlumeScanFn.apply(mu, fo, fs, qn_s, th_l_s, ex_s, ex_i, p_s, dm_s, u_s, v_s)
+            return (
+                1e3 * o[5].sum() + 1e3 * o[6].sum() + 1e2 * o[7].sum()
+                + 1e-4 * o[2].sum() + 1e-2 * o[3].sum() + 1e-2 * o[4].sum() + 1e1 * o[0].sum()
+            )
 
         _plume_obj(m_up_s, f_out_s, f_sed_s).backward()
         for nm, ten, eps, slot, idx_t in (
@@ -1345,6 +1364,161 @@ def test_phase1_res_seen_ood_and_telemetry_unfreeze() -> None:
     st.steps_seen = 200 + 12
     t_idx2, _ = select_teacher_indices(st)
     assert 5 in set(t_idx2.tolist())
+
+
+def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
+    """Verify smooth logistic subgrid condensation + strictly proper MSE learns unbiased E[Y|X]."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        _compute_distill_loss,
+        apply_exact_conservation_closure,
+    )
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 58
+    torch.manual_seed(123)
+    nz, b = 12, 256
+    dt = 720.0
+    z = torch.linspace(200.0, 11200.0, nz)
+    dz = torch.full((nz, b), 1000.0)
+    t_env = torch.clamp(298.0 - 6.5e-3 * z, min=215.0)
+    p_prof = C.P_REF * torch.pow(t_env / 298.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    ex = torch.pow(p_prof / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, b).contiguous()
+    rho = (p_prof / (C.R_D * t_env)).unsqueeze(1).expand(nz, b).contiguous()
+    es = 611.2 * torch.exp(17.67 * (t_env - C.T_FREEZE) / (t_env - 29.65))
+    qs = (C.EPS_WATER * es / (p_prof - es)).unsqueeze(1).expand(nz, b).contiguous()
+    # Grid-mean RH = 0.78 everywhere (below dead-ReLU threshold of v57 symmetric box PDF)
+    qn = 0.78 * qs
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.zeros_like(qn)
+    u = torch.zeros_like(qn)
+    v = torch.zeros_like(qn)
+    thm = (t_env.unsqueeze(1).expand(nz, b) * (1.0 + C.RV_OVER_RD * qn)) / ex
+    z_b = torch.zeros((b,))
+    tsfc = torch.full((b,), 298.0)
+
+    # Stochastic teacher: 25% of realizations convect & rain ~14 mm/d (E[P] ~ 3.5 mm/d)
+    is_conv = torch.rand((b,)) < 0.25
+    tgt_p = torch.zeros((b, 8, nz))
+    tgt_p[:, 0, :] = thm.T
+    tgt_p[:, 1, :] = qn.T
+    qc_t = torch.zeros((b, nz))
+    qc_t[is_conv, 2] = 3.5e-4
+    qi_t = torch.zeros((b, nz))
+    qi_t[is_conv, 7] = 2.0e-4
+    fcld_t = torch.zeros((b, nz))
+    fcld_t[is_conv, 2] = 0.65
+    fcld_t[is_conv, 7] = 0.55
+    tgt_p[:, 3, :] = qc_t
+    tgt_p[:, 4, :] = qi_t
+    tgt_p[:, 7, :] = fcld_t
+    tgt_s = torch.zeros((b, 3))
+    tgt_s[is_conv, 0] = 14.0 / 86400.0
+    tgt_s[is_conv, 2] = 0.30
+
+    # Optimize raw logits directly through v58 closure + strictly proper MSE loss
+    rp = torch.zeros((1, 8, nz), requires_grad=False)
+    rp_p = rp.clone()
+    rp_p[:, 1, :] = -6.0
+    rp_p[:, 3, :] = -1.5
+    rp_p = rp_p.requires_grad_(True)
+    rs_p = torch.zeros((1, 3), requires_grad=True)
+    opt = torch.optim.Adam([rp_p, rs_p], lr=0.15)
+    dm = rho * dz
+    for _ in range(180):
+        out = apply_exact_conservation_closure(
+            rp_p.expand(b, -1, -1), rs_p.expand(b, -1),
+            rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+        )
+        loss, _, _ = _compute_distill_loss(
+            None, None, tgt_p, tgt_s, ex, dt, dm=dm, pred_both={k: (torch.cat([val, val], dim=1) if val.ndim == 2 else torch.cat([val, val], dim=0)) for k, val in out.items()},
+        )
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    with torch.no_grad():
+        out_f = apply_exact_conservation_closure(
+            rp_p.expand(b, -1, -1), rs_p.expand(b, -1),
+            rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+        )
+        p_pred = float((out_f["precip_rain"] * 86400.0).mean())
+        p_true = float((tgt_s[:, 0] * 86400.0).mean())
+        lwp_pred = float(((dm * out_f["q_c"]).sum(dim=0) * 1.0e3).mean())
+        lwp_true = float(((dm * tgt_p[:, 3, :].T).sum(dim=0) * 1.0e3).mean())
+        assert abs(p_pred - p_true) < 0.6, f"Unbiased mean rain mismatch: pred={p_pred:.2f} true={p_true:.2f}"
+        assert abs(lwp_pred - lwp_true) < 15.0, f"Unbiased mean LWP mismatch: pred={lwp_pred:.1f} true={lwp_true:.1f}"
+
+
+def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
+    """Verify exact rigid-lid identity above k_top_crm, Galilean invariance, and 240-step stability."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        apply_exact_conservation_closure,
+    )
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 58
+    nz, b, kl = 64, 4, 44
+    z = torch.linspace(100.0, 82000.0, nz)
+    dz = torch.full((nz, b), 82000.0 / nz)
+    t_env = torch.where(z < 12000.0, 295.0 - 6.5e-3 * z, torch.full_like(z, 215.0))
+    t_env = torch.where(z > 30000.0, torch.clamp(215.0 + 1.8e-3 * (z - 30000.0), max=270.0), t_env)
+    ex = torch.clamp(torch.exp(-z / 24000.0), min=0.05).unsqueeze(1).expand(nz, b).contiguous()
+    rho = (torch.exp(-z / 7500.0) * 1.2).unsqueeze(1).expand(nz, b).contiguous()
+    qn = (torch.exp(-z / 3000.0) * 0.012).unsqueeze(1).expand(nz, b).contiguous()
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.zeros_like(qn)
+    thm = (t_env.unsqueeze(1).expand(nz, b) * (1.0 + C.RV_OVER_RD * qn)) / ex
+    u0 = torch.linspace(-15.0, 15.0, nz).unsqueeze(1).expand(nz, b).clone()
+    v0 = torch.linspace(10.0, -10.0, nz).unsqueeze(1).expand(nz, b).clone()
+    z_b = torch.zeros((b,))
+    tsfc = torch.full((b,), 295.0)
+    torch.manual_seed(99)
+    rp = torch.randn((b, 8, nz)) * 4.0
+    rs = torch.randn((b, 3)) * 2.0
+
+    # 1. Exact Galilean invariance on interior wind increments
+    out_a = apply_exact_conservation_closure(
+        rp, rs, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u0, v0, z_b, z_b, z_b, z_b, 720.0, k_top_crm=kl,
+    )
+    out_b = apply_exact_conservation_closure(
+        rp, rs, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u0 + 40.0, v0 - 25.0, z_b, z_b, z_b, z_b, 720.0, k_top_crm=kl,
+    )
+    assert torch.allclose(out_b["u"] - (u0 + 40.0), out_a["u"] - u0, atol=1.0e-4)
+    assert torch.allclose(out_b["v"] - (v0 - 25.0), out_a["v"] - v0, atol=1.0e-4)
+
+    # 2. Exact rigid-lid identity for k >= k_top_crm (both CPU and MPS)
+    for k_name, ref_t in (
+        ("theta_m", thm), ("q_n", qn), ("q_p", qp), ("q_c", qc), ("q_i", qi), ("u", u0), ("v", v0),
+    ):
+        assert torch.equal(out_a[k_name][kl:], ref_t[kl:]), f"Lid identity broken for {k_name}"
+    assert torch.equal(out_a["f_cld"][kl:], torch.zeros_like(qn[kl:]))
+
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_m = apply_exact_conservation_closure(
+            rp.to(dev), rs.to(dev), rho.to(dev), dz.to(dev), ex.to(dev), tsfc.to(dev),
+            thm.to(dev), qn.to(dev), qp.to(dev), qc.to(dev), qi.to(dev),
+            u0.to(dev), v0.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev),
+            720.0, k_top_crm=kl,
+        )
+        for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+            assert torch.allclose(out_m[key].cpu(), out_a[key], rtol=1.0e-4, atol=1.0e-4), f"MPS lid parity failed for {key}"
+
+    # 3. 240-step autoregressive rollout under extreme logits: Discrete Maximum Principle bounds |u|, |v| <= 15
+    u_cur, v_cur, thm_cur, qn_cur, qp_cur, qc_cur, qi_cur = u0.clone(), v0.clone(), thm.clone(), qn.clone(), qp.clone(), qc.clone(), qi.clone()
+    for _ in range(240):
+        o = apply_exact_conservation_closure(
+            rp, rs, rho, dz, ex, tsfc, thm_cur, qn_cur, qp_cur, qc_cur, qi_cur,
+            u_cur, v_cur, z_b, z_b, z_b, z_b, 720.0, k_top_crm=kl,
+        )
+        u_cur, v_cur = o["u"], o["v"]
+        thm_cur, qn_cur, qp_cur, qc_cur, qi_cur = o["theta_m"], o["q_n"], o["q_p"], o["q_c"], o["q_i"]
+    assert torch.isfinite(u_cur).all() and torch.isfinite(thm_cur).all()
+    assert float(u_cur.abs().max()) <= 15.0 + 1.0e-4, f"Wind DMP violated: {float(u_cur.abs().max())}"
+    assert float(v_cur.abs().max()) <= 10.0 + 1.0e-4, f"Meridional wind DMP violated: {float(v_cur.abs().max())}"
+    assert torch.equal(thm_cur[kl:], thm[kl:])
 
 
 if __name__ == "__main__":

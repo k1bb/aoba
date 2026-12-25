@@ -744,7 +744,7 @@ def _save_ossp_weights_snapshot(
         "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.3)),
         "crm_distill": (
             {
-                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 53)),
+                "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 58)),
                 "net_state": {k: v.detach().cpu() for k, v in cd.net.state_dict().items()},
                 "ema_net_state": (
                     {k: v.detach().cpu() for k, v in cd.ema_net.state_dict().items()}
@@ -2575,7 +2575,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ck_ver = int(ck_cd.get("closure_version", 1))
             if ck_ver != int(_CRM_CLOS_VER):
                 _warm_ok = False
-                if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 57 and not needs_subremap:
+                if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 58 and not needs_subremap:
                     try:
                         _ok_n, _ = _load_ossp_net_warm(model.crm_distill.net, ck_cd["net_state"], device)
                         if _ok_n and getattr(model.crm_distill, "ema_net", None) is not None:
@@ -2750,7 +2750,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                                 f"Rad(steps={_rd_h.steps_seen}, OLR={_rd_h.ema_val_rmse_olr:.2f}, ASR={_rd_h.ema_val_rmse_asr:.2f})"
                             )
                         _s_cd = _snap.get("crm_distill") if isinstance(_snap, dict) else None
-                        _cur_crm_ver = int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 57))
+                        _cur_crm_ver = int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 58))
                         if (
                             _cd_h is not None
                             and int(getattr(_cd_h, "steps_seen", 0)) < 500

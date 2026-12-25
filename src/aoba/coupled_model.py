@@ -3894,6 +3894,7 @@ def step_aoba_model(
                 replay_size=int(cfg.crm_distill_replay_size),
                 ny=ny_t,
                 nx=nx_t,
+                k_top_crm=k_top_crm_sp,
             )
         _cached_cohort = getattr(pool, "_last_cohort", None)
         if (_pend_top is not None or (not _will_launch_tea)) and _cached_cohort is not None:
@@ -7782,6 +7783,8 @@ def step_aoba_model(
         else:
             k_top_crm_sp = None
         model.rad_cache["_k_top_crm_sp"] = k_top_crm_sp
+    if model.crm_distill is not None:
+        model.crm_distill.k_top_crm = k_top_crm_sp
     has_sp_gw = bool(cfg.enable_superparam and cfg.enable_nonoro_gwd and (k_top_crm_sp is not None))
 
     k_trop_adv: int = model.rad_cache.get("_k_trop_adv", -1)
@@ -8501,6 +8504,7 @@ def step_aoba_model(
                 replay_size=int(cfg.crm_distill_replay_size),
                 ny=ny_t,
                 nx=nx_t,
+                k_top_crm=k_top_crm_sp,
             )
         _can_super_ossp_t = (
             use_distill

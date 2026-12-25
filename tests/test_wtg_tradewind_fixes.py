@@ -167,6 +167,7 @@ def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
     args_all_off = list(args_cpu)
     rp_all_off = args_cpu[0].clone()
     rp_all_off[:, 1, :] = -20.0
+    rp_all_off[:, 3, :] = -20.0  # disable subgrid moisture dispersion to isolate transport shutoff
     args_all_off[0] = rp_all_off
     out_all_off = apply_exact_conservation_closure(*args_all_off, dt=dt)
     assert float((out_all_off["q_n"][6:14] - qn0[6:14]).abs().max()) < 1.0e-5
@@ -337,7 +338,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 57
+    assert CRM_DISTILL_CLOSURE_VERSION == 58
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -365,7 +366,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     raw_prof[:, 0, :] = 0.5
     raw_prof[:, 1, :] = 4.0
     raw_prof[:, 2, :] = 0.5   # positive alpha_nn -> rapid fallout q_out
-    raw_prof[:, 3, :] = 2.0
+    raw_prof[:, 3, :] = -1.5  # moderate logistic subgrid moisture dispersion (~0.20)
     raw_prof[:, 4, :] = 2.0
     raw_scal = torch.zeros((n, 3), dtype=torch.float32)
     shf = torch.full((n,), 15.0)
@@ -438,7 +439,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 57
+    assert CRM_DISTILL_CLOSURE_VERSION == 58
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -466,6 +467,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     raw_prof[:, 0, :] = 0.0    # zero NN enthalpy flux to isolate evaporative cooling
     raw_prof[:, 1, :] = -10.0  # suppress plume overturning so sub-cloud moistening isolates E_prec
     raw_prof[:, 2, :] = 2.0    # rapid upper cloud fallout
+    raw_prof[:, 3, :] = -10.0  # suppress subgrid condensation in dry sub-cloud layer
     raw_prof[:, 4, :] = 1.0
     raw_scal = torch.zeros((n, 3), dtype=torch.float32)
     raw_scal[:, 0] = 2.0       # high beta_sed -> precipitation falls down through sub-cloud layers
@@ -530,7 +532,7 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
         reconstruct_subgrid_heterogeneity,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 57
+    assert CRM_DISTILL_CLOSURE_VERSION == 58
     nz, n = 24, 2
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
