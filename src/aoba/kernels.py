@@ -6328,7 +6328,8 @@ def run_crm_rk3_hevi_metal(
             inv_ngrp = 1.0 / float(n_grp)
             stride_c = ny * nx
             tiles_uv = ((nx + 15) // 16) * ((ny + 7) // 8)
-            use_fp16_py = bool(use_fp16_fast and (n_grp == 1 or init_slot == 3))
+            # Dense half-precision `w` intermediates of a later column block would overwrite finished float32 `w`
+            use_fp16_py = bool(use_fp16_fast and b_col_py >= n_col and (n_grp == 1 or init_slot == 3))
             out_slot = init_slot
             for col_0 in range(0, n_col, b_col_py):
                 cur_b = min(b_col_py, n_col - col_0)

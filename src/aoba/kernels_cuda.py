@@ -2063,7 +2063,9 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
         }}
         cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
         const bool in_cap = (cudaStreamIsCapturing(stream, &cap_st) == cudaSuccess) && (cap_st != cudaStreamCaptureStatusNone);
-        const bool can_fp16_state = enable_fp16_fast && (n_grp == 1 || safe_init == 3);
+        // Half-precision intermediate `w` is stored densely (2-byte stride) in the full-size float bank, so with
+        // column blocking (b_col < n_col) a later block would overwrite the finished float32 `w` of earlier blocks.
+        const bool can_fp16_state = enable_fp16_fast && (b_col >= n_col) && (n_grp == 1 || safe_init == 3);
         bool ran_fp16_stage2 = false;
         const unsigned int tiles_uv = static_cast<unsigned int>(((nx + 15) / 16) * ((ny + 7) / 8));
         for (int64_t col_0 = 0; col_0 < n_col; col_0 += b_col) {{

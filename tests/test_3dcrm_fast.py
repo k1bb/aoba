@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import sys
 
@@ -14,6 +15,7 @@ import torch
 
 from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
 from aoba.crm import (
+    CRMState,
     _get_crm_lid_vgrid,
     build_discrete_hydrostatic_rcemip_crm,
     fct_advect_3d,
@@ -1730,6 +1732,38 @@ def test_crm_tile8x4_warps_z_parity(
             (fz_1, fz_m),
         ):
             assert torch.allclose(arr_1.cpu(), arr_m.cpu(), atol=1.0e-5, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("nz", [40, 56])
+@pytest.mark.parametrize("n_sub_grp", [1, 2])
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_crm_column_blocking_keeps_w_with_fp16(device: str, n_sub_grp: int, nz: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Blocked FP16-enabled dynamics must match unblocked FP32 (half `w` once overwrote finished column blocks)."""
+    n_col, ny, nx = 8, 24, 24
+    vg = build_vertical_grid(nz=nz, z_top=30000.0, device=device)
+    x = torch.linspace(0.0, 2.0 * math.pi, nx + 1, device=device)[:-1]
+    wave = torch.sin(x).view(1, 1, 1, nx) * torch.cos(x[:ny]).view(1, 1, ny, 1)
+    prof = torch.sin(math.pi * vg.zeta_w / vg.zeta_w[-1]).view(nz + 1, 1, 1, 1)
+    z = vg.zeta_c.view(nz, 1, 1, 1)
+    amp = torch.linspace(0.2, 1.0, n_col, device=device).view(1, n_col, 1, 1)
+    out: dict[str, list[torch.Tensor]] = {}
+    for cols, fp16 in (("ref", False), ("1", True), ("3", True)):
+        monkeypatch.setenv("AOBA_CRM_L2_CHUNK_COLS", "-1" if cols == "ref" else cols)
+        monkeypatch.setenv("AOBA_MPS_CRM_BCOL", str(n_col) if cols == "ref" else cols)
+        shape = (nz, n_col, ny, nx)
+        rho = (1.15 * torch.exp(-z / 8500.0)).expand(shape).clone()
+        zero = torch.zeros(shape, device=device)
+        crm = CRMState(
+            rho_d=rho, u=(5.0 + amp * wave).expand(shape).clone(), v=(amp * wave).expand(shape).clone(),
+            w=(prof * amp * wave).clone(), theta_m=(300.0 + 0.004 * z + 0.1 * amp * wave).expand(shape).clone(),
+            q_n=zero.clone(), q_p=zero.clone(), q_v=zero.clone(), q_c=zero.clone(), q_i=zero.clone(),
+            qke=zero.clone(), dx=1250.0, dy=1250.0,
+        )
+        step_crm_rk3_hevi(crm, vg, 22.5, n_sub_grp=n_sub_grp, enable_fp16_fast=fp16)
+        out[cols] = [crm.w, crm.rho_d, crm.theta_m, crm.u, crm.v]
+    for cols in ("1", "3"):
+        for got, ref in zip(out[cols], out["ref"]):
+            assert (got - ref).abs().max().item() < 1.0e-2 * ref.abs().max().item()
 
 
 @pytest.mark.parametrize("device", _gpu_devices())
