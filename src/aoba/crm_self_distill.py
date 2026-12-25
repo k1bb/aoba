@@ -653,6 +653,7 @@ def apply_exact_conservation_closure(
         qv_lid = torch.clamp(qn_lid - qc_lid - qi_lid, min=0.0)
         u_lid = u_pre[kl:]
         v_lid = v_pre[kl:]
+        t_lid = thm_lid * exner[kl:] / (1.0 + C.RV_OVER_RD * qv_lid)
         rho_d = rho_d[:kl]
         dz_c = dz_c[:kl]
         exner = exner[:kl]
@@ -978,7 +979,9 @@ def apply_exact_conservation_closure(
             q_cond_tot, q_out_strat, p_fall, dq_evap, t_eq, f_cld_pred[:kl],
         ], dim=0)
         if has_lid:
-            wf_lid = torch.zeros((12, nz_full - kl, b_out), device=qn0.device, dtype=qn0.dtype)
+            # No water moves above `k_top_crm`, but its amount and temperature are still needed (isotope ratios)
+            z_lid = torch.zeros_like(qn_lid)
+            wf_lid = torch.stack([qn_lid, *[z_lid] * 4, t_lid, *[z_lid] * 4, t_lid, z_lid], dim=0)
             out["water_flux"] = torch.cat([wf_act, wf_lid], dim=1)
         else:
             out["water_flux"] = wf_act

@@ -1458,7 +1458,34 @@ def test_suspended_precipitation_preserves_a_uniform_ratio(monkeypatch: pytest.M
     a[0] = a[1] = 0.95 * out["water_flux"][0]
     res = wi._step_convective_isotopes_core(*a, *_qp_args(f, out, 0.95, 0.95))
     assert (res[0] - 0.95 * out["q_n"]).abs().max() < 1.0e-12
-    assert (res[8] - 0.95 * out["q_p"]).abs().max() < 1.0e-12 and (res[2] + 50.0).abs().max() < 1.0e-8
+    assert (res[8] - 0.95 * out["q_p"]).abs().max() < 1.0e-12 and (res[2] + 50.0)[res[2] != 0.0].abs().max() < 1.0e-8
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+def test_layers_above_the_crm_top_keep_their_isotopes(dev: str) -> None:
+    """The closure leaves the layers above `k_top_crm` alone; their isotope ratios must not change either."""
+    from aoba.crm_self_distill import apply_exact_conservation_closure
+    from aoba.kernels import can_use_crm_metal, dispatch_crm_distill_closure_metal
+
+    if dev == "cuda" and not (torch.cuda.is_available() and can_use_crm_metal(torch.ones(40, 8, device=dev))):
+        pytest.skip("GPU kernels unavailable")
+    f, _ = _closure(256, torch.float32, dev, seed=3)
+    kt, nc = 30, 256
+    run = apply_exact_conservation_closure if dev == "cpu" else dispatch_crm_distill_closure_metal
+    out = run(**f, dt=720.0, want_flux=True, k_top_crm=kt)
+    wf, qn = out["water_flux"], out["q_n"]
+    assert torch.equal(wf[0][kt:], qn[kt:]) and float(wf[10][kt:].min()) > 150.0 and float(wf[1:5][:, kt:].abs().max()) == 0.0
+    iso = wi.init_water_isotope_state(f["qn_post_ls"])
+    iso.q_n_18o, iso.q_n_hdo = 0.95 * f["qn_post_ls"], 0.60 * f["qn_post_ls"]
+    iso.q_p_18o, iso.q_p_hdo = 0.95 * f["qp_pre"], 0.60 * f["qp_pre"]
+    z0 = torch.zeros(nc, device=dev)
+    wi.step_water_isotopes(
+        iso, qn, f["thm_post_ls"] * f["exner"], f["rho_d"], f["dz_c"], torch.ones(nc, dtype=torch.long, device=dev),
+        f["temp_sfc"], z0, out["precip_rain"] * 0.0, z0, 720.0, qn_old=f["qn_post_ls"], water_flux=wf,
+        q_p_old=f["qp_pre"], q_p_new=out["q_p"],
+    )
+    for x, q, r in ((iso.q_n_18o, qn, 0.95), (iso.q_n_hdo, qn, 0.60), (iso.q_p_18o, out["q_p"], 0.95), (iso.q_p_hdo, out["q_p"], 0.60)):
+        assert (x - r * q)[kt:].abs().max() < 1.0e-5 * q[kt:].max()
 
 
 @pytest.mark.parametrize("t", [192.8, 250.0])

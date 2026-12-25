@@ -9161,7 +9161,12 @@ kernel void crm_distill_closure_col(
         out_prof[9u * plane + idx] = 0.0f;
         out_prof[10u * plane + idx] = 0.0f;
         if (has_flux) {
-            for (ulong f = 0ul; f < 12ul; ++f) out_flux[f * plane + idx] = 0.0f;
+            // No water moves here, but its amount and temperature are still needed (isotope ratios)
+            float t_lid = thm_post_ls[idx] * max(exner[idx], 0.005f) / (1.0f + rv_rd * qv0);
+            for (ulong f = 1ul; f < 12ul; ++f) out_flux[f * plane + idx] = 0.0f;
+            out_flux[0u * plane + idx] = qn0;
+            out_flux[5u * plane + idx] = t_lid;
+            out_flux[10u * plane + idx] = t_lid;
         }
     }
 #undef RP_LOAD
