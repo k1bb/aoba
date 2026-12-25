@@ -8906,7 +8906,9 @@ kernel void crm_distill_closure_col(
         float t_li0 = t_pre - (l_v0 * (qc0 + qi0) + l_f0 * qi0) / cp_d;
         float th_l0 = t_li0 / ex_k;
         float q_tot_k = (k == 0u) ? max(qn0 + (evap * dt) / dm_k, 0.0f) : qn0;
-        float the_k = th_l0 * exp(min(((l_v0 + l_f0) * q_tot_k) / max(cp_d * t_pre, 100.0f), 4.0f));
+        float the_exp_k = th_l0 * exp(min(((l_v0 + l_f0) * q_tot_k) / max(cp_d * t_pre, 100.0f), 4.0f));
+        float the_lin_k = (t_li0 + ((l_v0 + l_f0) * q_tot_k) / cp_d) / ex_k;
+        float the_k = max(the_exp_k, the_lin_k);
         the_cmax = max(the_cmax, the_k);
 
         float fq_dn_k = 0.0f;

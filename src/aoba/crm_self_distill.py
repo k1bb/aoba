@@ -708,10 +708,13 @@ def apply_exact_conservation_closure(
         dm_min = torch.minimum(dm[:-1], dm[1:])
         m_max = 0.49 * dm_min
         ex_int = 0.5 * (ex_safe[:-1] + ex_safe[1:])
-        # Parameter-free thermodynamic ascent ceiling (exact ice-liquid theta_e conservation)
-        the_ceil = th_l0 * torch.exp(
+        # Parameter-free thermodynamic ascent ceiling: max of exponential theta_e and linear moist
+        # energy form (T_li + (L_v + L_f) q_tot / c_p) / Pi so dense cloud/fog never depresses the ceiling.
+        the_exp = th_l0 * torch.exp(
             torch.clamp(((C.L_V0 + C.L_F0) * q_tot) / torch.clamp(C.CP_D * t_pre, min=100.0), max=4.0)
         )
+        the_lin = (t_li0 + ((C.L_V0 + C.L_F0) * q_tot) / C.CP_D) / ex_safe
+        the_ceil = torch.maximum(the_exp, the_lin)
         can_ascend = torch.cummax(the_ceil, dim=0).values[:-1] > th_l0[1:]
         m_up = torch.where(can_ascend, m_max * torch.sigmoid(rp[1, :-1]), torch.zeros_like(m_max))
         m_rem = torch.where(can_ascend, torch.clamp(m_max - m_up, min=0.0), torch.zeros_like(m_max))

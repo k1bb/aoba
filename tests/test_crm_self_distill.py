@@ -1891,6 +1891,35 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     )
     assert float(o_a["q_i"].min().item()) > 0.98 * 2.8e-6, "Existing dry-air anvil was destroyed"
     assert float(torch.sigmoid(rp_a[:, 3, :]).max().item()) < 0.05
+
+    # 4. Dense lowest-layer fog (q_c=80 g/kg, q_v=0.2 g/kg, T=306 K) must not block convective ascent
+    rho_f = torch.tensor([[1.1], [1.0]])
+    dz_f = torch.tensor([[50.0], [100.0]])
+    ex_f = torch.tensor([[0.995], [0.98]])
+    qv_f = torch.tensor([[0.0002], [0.008]])
+    qc_f = torch.tensor([[0.080], [0.0]])
+    qi_f = torch.zeros_like(qv_f)
+    qn_f = qv_f + qc_f
+    t_f = torch.tensor([[306.0], [295.0]])
+    thm_f = (t_f * (1.0 + C.RV_OVER_RD * qv_f)) / ex_f
+    rp_f = torch.zeros((1, 9, 2))
+    rs_f = torch.zeros((1, 3))
+    z_f = torch.zeros((2, 1))
+    o_f_cpu = apply_exact_conservation_closure(
+        rp_f, rs_f, rho_f, dz_f, ex_f, torch.full((1,), 306.0),
+        thm_f, qn_f, z_f, qc_f, qi_f, z_f, z_f,
+        z_b, z_b, z_b, z_b, 720.0, want_flux=True,
+    )
+    assert float(o_f_cpu["water_flux"][1, 0, 0].item()) > 0.0, "Dense lowest-layer fog blocked convective ascent (CPU)"
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        o_f_mps = apply_exact_conservation_closure(
+            rp_f.to(dev), rs_f.to(dev), rho_f.to(dev), dz_f.to(dev), ex_f.to(dev),
+            torch.full((1,), 306.0, device=dev), thm_f.to(dev), qn_f.to(dev),
+            z_f.to(dev), qc_f.to(dev), qi_f.to(dev), z_f.to(dev), z_f.to(dev),
+            z_b.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), 720.0, want_flux=True,
+        )
+        assert float(o_f_mps["water_flux"][1, 0, 0].cpu().item()) > 0.0, "Dense lowest-layer fog blocked convective ascent (MPS)"
     assert float(tp_s[:, 2].amax().item()) < 0.01
     assert float((ts_s[:, 0] + ts_s[:, 1]).amax().item()) < 1.0e-3
 

@@ -2693,11 +2693,11 @@ $$
 
 `CRMSelfDistillNet` 実行前に、演算子分割前段階が全カラムで放射加熱 $\theta_m^* = \theta_m^n + \Delta t\,Q_{\mathrm{rad}}(1 + (R_v/R_d)q_v^n)/\Pi^n$ と陰的 1 次元 MYNN レベル 2.5 鉛直乱流拡散（`do_sat_adj = false`：真の $\mathrm{SHF}, E_{\mathrm{sfc}}, \tau_x, \tau_y$ を消費し、二重境界層混合を防ぐためクロージャへはゼロ表面フラックスを渡す）を前進させる。
 
-融合 GPU クロージャ（`apply_exact_conservation_closure`, `crm_distill_closure_col`）は解析的パラメタリゼーション定数を一切持たず、厳密保存則と熱力学実行可能条件のみを課す。活性層 $k \in \{0,\dots,k_{\mathrm{top,crm}}-1\}$ 上のネットワークロジット $r_0,\dots,r_7$ およびスカラーロジット $s_0, s_1, s_2$ と、乾燥空気層質量 $\Delta m_k = \max(\rho_{d,k}\Delta z_k, 10^{-6})$、Exner 関数 $\Pi_k$、閉鎖前全非降水水分 $q_{n,k}^0$、液氷温 $T_{li,k}^0$、液氷温位 $\theta_{l,k}^0 = T_{li,k}^0 / \Pi_k$ に対し、上向きストリームチューブ輸送は厳密な熱力学氷液相当温位上昇上限 $\theta_{e,\mathrm{ceil},k}$ でゲートされ、上昇流質量フラックス $m_{\mathrm{up},k+1/2}$ と残余渦質量フラックス $m_{\mathrm{rem},k+1/2}$ はいずれも層 $k$ 以下の気塊が層 $k+1$ を浮力上昇できない場合に厳密にゼロとなる：
+融合 GPU クロージャ（`apply_exact_conservation_closure`, `crm_distill_closure_col`）は解析的パラメタリゼーション定数を一切持たず、厳密保存則と熱力学実行可能条件のみを課す。活性層 $k \in \{0,\dots,k_{\mathrm{top,crm}}-1\}$ 上のネットワークロジット $r_0,\dots,r_8$ およびスカラーロジット $s_0, s_1, s_2$ と、乾燥空気層質量 $\Delta m_k = \max(\rho_{d,k}\Delta z_k, 10^{-6})$、Exner 関数 $\Pi_k$、閉鎖前全非降水水分 $q_{n,k}^0$、液氷温 $T_{li,k}^0$、液氷温位 $\theta_{l,k}^0 = T_{li,k}^0 / \Pi_k$ に対し、上向きストリームチューブ輸送は厳密な熱力学氷液相当温位上昇上限 $\theta_{e,\mathrm{ceil},k}$ でゲートされ、上昇流質量フラックス $m_{\mathrm{up},k+1/2}$ と残余渦質量フラックス $m_{\mathrm{rem},k+1/2}$ はいずれも層 $k$ 以下の気塊が層 $k+1$ を浮力上昇できない場合に厳密にゼロとなる：
 
 $$
 \begin{aligned}
-\theta_{e,\mathrm{ceil},k} &= \theta_{l,k}^0\exp\!\left(\min\!\left(\frac{(L_{v0} + L_{f0})q_{\mathrm{tot},k}}{\max(c_{pd}T_k^{\mathrm{pre}}, 100)},\ 4\right)\right), \qquad \mathbb{I}_{\mathrm{asc},k} = \mathbb{I}\!\left[\max_{j \le k}\theta_{e,\mathrm{ceil},j} > \theta_{l,k+1}^0\right], \\
+\theta_{e,\mathrm{ceil},k} &= \max\!\left(\theta_{l,k}^0\exp\!\left(\min\!\left(\frac{(L_{v0} + L_{f0})q_{\mathrm{tot},k}}{\max(c_{pd}T_k^{\mathrm{pre}}, 100)},\ 4\right)\right),\ \frac{T_{li,k}^0 + (L_{v0} + L_{f0})q_{\mathrm{tot},k}/c_{pd}}{\Pi_k}\right), \qquad \mathbb{I}_{\mathrm{asc},k} = \mathbb{I}\!\left[\max_{j \le k}\theta_{e,\mathrm{ceil},j} > \theta_{l,k+1}^0\right], \\
 m_{\max,k+1/2} &= 0.49\,\min(\Delta m_k, \Delta m_{k+1}), \qquad m_{\mathrm{up},k+1/2} = \mathbb{I}_{\mathrm{asc},k}\,m_{\max,k+1/2}\,\sigma(r_{1,k}), \\
 m_{\mathrm{rem},k+1/2} &= \mathbb{I}_{\mathrm{asc},k}\,\max(m_{\max,k+1/2} - m_{\mathrm{up},k+1/2},\ 0), \\
 w_{\mathrm{keep},k} &= \operatorname{clamp}\!\left(\frac{\min(m_{\mathrm{up},k-1/2}, m_{\mathrm{up},k+1/2})}{\max(m_{\mathrm{up},k+1/2}, 10^{-12})},\ 0,\ 1\right), \\
