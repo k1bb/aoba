@@ -5716,7 +5716,7 @@ def run_explicit_bulk_lightning_metal(
     z_cg_max: float,
     rar_half: float = 1.6,
     w_charge_half_ref: float = 1.2,
-    nc_charge_half: float = 6.0e7,
+    nc_charge_half: float = 1.6e8,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,

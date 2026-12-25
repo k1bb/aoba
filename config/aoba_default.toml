@@ -618,7 +618,7 @@ lgt_e_crit_sl = 260000.0
 lgt_neut_frac = 0.3
 lgt_rar_half = 1.6
 lgt_w_charge_half_ref = 1.2
-lgt_nc_charge_half = 60000000.0
+lgt_nc_charge_half = 160000000.0
 lgt_q_per_flash = 4.85
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
