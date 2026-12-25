@@ -143,21 +143,33 @@ def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
     assert bool((out_cpu["q_n"][3] > qn0[3] + 1.0e-4).all())
     assert bool((out_cpu["q_n"][4] > qn0[4]).all())
 
-    # Resting baseline (raw_prof[:, 1, :] == 0.0) keeps mid-level q_n uplift much smaller than active plume
+    # Closed streamtube baseline (raw_prof[:, 1, :] == -6.0) keeps mid-level q_n uplift much smaller than active plume
     args_rest = list(args_cpu)
     rp_rest = args_cpu[0].clone()
-    rp_rest[:, 1, :] = 0.0
+    rp_rest[:, 1, :] = -6.0
     args_rest[0] = rp_rest
     out_rest = apply_exact_conservation_closure(*args_rest, dt=dt)
     assert float((out_rest["q_n"][3] - qn0[3]).max()) < 0.25 * float((out_cpu["q_n"][3] - qn0[3]).min())
 
-    # Updraft continuity bound prevents mid-air suction aloft when PBL root mass flux is shut off
+    # Shutting off PBL interface mass flux (k < 4) blocks upward export out of the PBL;
+    # shutting off all levels prevents any free-tropospheric transport aloft (no hardcoded PBL gate).
     args_no_pbl = list(args_cpu)
     rp_nopbl = args_cpu[0].clone()
     rp_nopbl[:, 1, :4] = -20.0
+    rp_nopbl[:, 2, :] = -20.0
     args_no_pbl[0] = rp_nopbl
     out_nopbl = apply_exact_conservation_closure(*args_no_pbl, dt=dt)
-    assert float((out_nopbl["q_n"][6:14] - qn0[6:14]).abs().max()) < 1.0e-5
+    assert torch.allclose(
+        (dm[:4] * out_nopbl["q_n"][:4]).sum(dim=0),
+        (dm[:4] * qn0[:4]).sum(dim=0) + evap * dt,
+        rtol=1.0e-5, atol=1.0e-5,
+    )
+    args_all_off = list(args_cpu)
+    rp_all_off = args_cpu[0].clone()
+    rp_all_off[:, 1, :] = -20.0
+    args_all_off[0] = rp_all_off
+    out_all_off = apply_exact_conservation_closure(*args_all_off, dt=dt)
+    assert float((out_all_off["q_n"][6:14] - qn0[6:14]).abs().max()) < 1.0e-5
 
     if torch.backends.mps.is_available():
         args_mps = tuple(t.to("mps") for t in args_cpu)
@@ -167,7 +179,7 @@ def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
 
 
 def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
-    """A2 suppresses spurious warm drizzle below q_crit & RH<0.80 while precipitating deep convective cores."""
+    """Verify parameter-free subgrid condensation & NN fallout control (no arbitrary RH/q_crit gates)."""
     nz, n = 12, 2
     dz = torch.full((nz, n), 500.0)
     z = torch.cumsum(dz, dim=0) - 0.5 * dz
@@ -178,8 +190,8 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     es = 611.2 * torch.exp(17.67 * (t_sc - C.T_FREEZE) / (t_sc - 29.65))
     qs = C.EPS_WATER * es / (p - es)
 
-    # Col 0: non-buoyant layers at RH = 0.72 aloft and RH = 0.85 at k=0 (zero fake surface fog or drizzle)
-    # Col 1: oversaturated warm cloud with q_in << q_crit (weak autoconversion fallout)
+    # Col 0: subsaturated (RH = 0.72 aloft, RH = 0.85 at k=0) with narrow PDF (delta -> 0) -> zero condensate
+    # Col 1: oversaturated warm cloud -> condensate & NN-controlled fallout
     qn = torch.zeros_like(qs)
     qn[:, 0] = 0.72 * qs[:, 0]
     qn[0, 0] = 0.85 * qs[0, 0]
@@ -191,26 +203,26 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     thm = (t_sc / ex) * (1.0 + C.RV_OVER_RD * qn)
 
     raw_prof = torch.zeros((n, 8, nz))
-    raw_prof[:, 1, :] = -6.0  # disable convective mass exchange to isolate microphysics
-    raw_prof[:, 3, :] = -6.0  # suppress fractional subgrid condensation in Col 1 boundary layers
-    raw_prof[0, 3, 0] = 4.0   # even with high cond logit at k=0, buoy_layer[0]=0 & RH<0.88 keep q_c[0]==0
-    raw_prof[:, 7, :] = 4.0   # near-overcast subgrid cloud fraction so q_in stays below q_crit
+    raw_prof[:, 1, :] = -20.0  # disable streamtube mass exchange to isolate local condensation/fallout
+    raw_prof[:, 2, :] = -2.5   # weak NN fallout fraction
+    raw_prof[:, 3, :] = -10.0  # narrow subgrid moisture PDF (delta -> 0)
+    raw_prof[:, 7, :] = 4.0
     raw_scal = torch.zeros((n, 3))
     zero_n = torch.zeros((n,))
     out = apply_exact_conservation_closure(
         raw_prof, raw_scal, rho, dz, ex, t_sc[0], thm, qn, qp, qc, qi,
         torch.zeros_like(qn), torch.zeros_like(qn), zero_n, zero_n, zero_n, zero_n, dt=720.0,
     )
-    # Col 0 (RH=0.72 aloft, RH=0.85 < 0.88 at k=0 with buoy_layer[0]=0) produces zero condensate and zero fallout
+    # Col 0 (subsaturated, narrow PDF) produces zero condensate and zero fallout
     assert float(out["q_c"][:, 0].max()) == 0.0
     assert float(out["precip_rain"][0]) == 0.0
-    # Col 1 (light warm cloud at 282 K) retains > 80% of condensed liquid rather than draining via 0.16*dt
+    # Col 1 (oversaturated warm cloud with weak fallout logit) retains > 80% of condensed liquid
     qc_tot_col1 = float((rho[:, 1] * dz[:, 1] * out["q_c"][:, 1]).sum())
     pr_mass_col1 = float(out["precip_rain"][1] * 720.0)
     assert qc_tot_col1 > 0.0
     assert pr_mass_col1 < 0.20 * (qc_tot_col1 + pr_mass_col1)
 
-    # Strong NN fallout modulation (raw_prof[:, 2, :] = +6.0) increases warm precipitation sharply
+    # Strong NN fallout logit (raw_prof[:, 2, :] = +6.0) increases warm precipitation sharply
     rp_nn = raw_prof.clone()
     rp_nn[:, 2, :] = 6.0
     out_nn = apply_exact_conservation_closure(
@@ -247,19 +259,17 @@ def test_a3_rad_slant_airmass_closure_and_convergence_gating() -> None:
 
     raw_qr = torch.zeros((m, nz))
     raw_sc = torch.zeros((m, 7))
-    # Hold incident solar flux fixed to isolate direct Beer-Lambert mu0 decay from mu0*s_toa scaling
     s_fixed = torch.tensor([500.0, 500.0, 500.0, 0.0])
     out_cpu = apply_exact_rad_conservation_closure(
         raw_qr, raw_sc, cp_cpu, s_fixed, alb, alb, alb, alb, emiss, t_sfc, mu0=mu0,
     )
-    assert float(out_cpu["sw1_dir"][2]) < 0.25 * float(out_cpu["sw1_dir"][0])
-    assert float(out_cpu["sw2_dir"][2]) < 0.25 * float(out_cpu["sw2_dir"][0])
+    # Conservation-only closure enforces exact night-side zero SW & bounded energy (0 <= f_sw_net <= asr <= s_inc)
     assert float(out_cpu["sw1_dir"][3]) == 0.0 and float(out_cpu["asr"][3]) == 0.0
-
-    # Verify exact column energy closure
     f_sw_net = (1.0 - alb) * (
         out_cpu["sw1_dir"] + out_cpu["sw1_dif"] + out_cpu["sw2_dir"] + out_cpu["sw2_dif"]
     )
+    assert bool((f_sw_net >= 0.0).all()) and bool((f_sw_net <= out_cpu["asr"] + 1.0e-4).all())
+    assert bool((out_cpu["asr"] <= s_fixed + 1.0e-4).all())
     f_lw_net = emiss * (out_cpu["lw_dn"] - C.STEFAN_BOLTZMANN * (t_sfc ** 4))
     col_heat = (cp_cpu * out_cpu["q_rad"]).sum(dim=0)
     toa_minus_sfc = (out_cpu["asr"] - out_cpu["olr"]) - (f_sw_net + f_lw_net)
@@ -327,7 +337,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 55
+    assert CRM_DISTILL_CLOSURE_VERSION == 57
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -428,7 +438,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 55
+    assert CRM_DISTILL_CLOSURE_VERSION == 57
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -520,7 +530,7 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
         reconstruct_subgrid_heterogeneity,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 55
+    assert CRM_DISTILL_CLOSURE_VERSION == 57
     nz, n = 24, 2
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)

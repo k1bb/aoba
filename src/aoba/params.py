@@ -346,6 +346,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "bc_age_tau_days": (_aero, "BC_AGE_TAU_DAYS"),
         "bvoc_soa_base_kgm2s": (_aero, "BVOC_SOA_BASE_KGM2S"),
         "mam4_aging_n_crit": (_aero, "MAM4_AGING_N_CRIT"),
+        "rainout_l_cloud_mode": (_aero, "RAINOUT_L_CLOUD_MODE"),
         "rainout_l_min_kgm3": (_aero, "RAINOUT_L_MIN"),
         "rainout_l_max_kgm3": (_aero, "RAINOUT_L_MAX"),
         "rainout_k_min_s": (_aero, "RAINOUT_K_MIN_S"),
@@ -722,6 +723,10 @@ def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
                 val = sec_dict[k]
                 if sec == "ossp" and k == "crm_distill_closure_version":
                     val = max(int(val), _NATIVE_CRM_DISTILL_CLOSURE_VERSION)
+                if sec == "aerosols" and k == "rainout_l_cloud_mode":
+                    val = str(val).strip().lower()
+                    if val not in ("prognostic", "temperature"):
+                        raise ValueError(f"Invalid aerosols.rainout_l_cloud_mode={val!r}; expected 'prognostic' or 'temperature'")
                 cur = getattr(mod, attr)
                 if isinstance(cur, float):
                     setattr(mod, attr, float(val))

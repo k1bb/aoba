@@ -3905,6 +3905,7 @@ const PARAM_DOCS = {
   co2_scenario: { ja: "CO₂ シナリオ名 (NOAA観測 / CMIP5 RCP / CMIP6 SSP / 80万年氷床コア)", en: "CO2 scenario key (NOAA Obs / CMIP5 RCP / CMIP6 SSP / 800ka Ice Core)" },
   co2_csv_path: { ja: "独自 CO₂ 時系列 CSV パス (year, co2_ppmv 列; co2_mode='csv' 時)", en: "Custom (year, co2_ppmv) CSV path when co2_mode='csv'" },
   volcanic_mode: { ja: "火山噴火モード (pulse: 単発 / cmip7_historical: 歴史噴火 1750-2023 / cmip7_background: 定常背景 SAOD=0.0135 / csv: 独自CSV)", en: "Volcanic forcing mode (pulse / cmip7_historical 1750-2023 / cmip7_background steady SAOD=0.0135 / csv)" },
+  rainout_l_cloud_mode: { ja: "層状雲 rainout 雲水量モード (prognostic: 予報 ρd q_cond/f_cld + f_cld 上限 / temperature: Gultepe 2002 L(T)・上限なし)", en: "Layer-cloud rainout L mode (prognostic: rho_d*q_cond/f_cld + f_cld cap / temperature: Gultepe 2002 L(T))" },
   volcanic_csv_path: { ja: "独自火山噴火カタログ CSV パス (volcanic_mode='csv' 時)", en: "Custom volcanic eruption CSV path when volcanic_mode='csv'" },
   ch4_ppmv: { ja: "大気 CH₄ 濃度 [ppmv] (1850 piControl: 0.80825, 現代: 1.803)", en: "Atmospheric CH4 concentration [ppmv] (1850 piControl: 0.80825)" },
   n2o_ppmv: { ja: "大気 N₂O 濃度 [ppmv] (1850 piControl: 0.27302, 現代: 0.332)", en: "Atmospheric N2O concentration [ppmv] (1850 piControl: 0.27302)" },
@@ -4388,6 +4389,11 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="cmip7_historical" ${cur==="cmip7_historical"?"selected":""}>${ja?"cmip7_historical (CMIP7 v2.2.1 歴史噴火 1750-2023)":"cmip7_historical (CMIP7 v2.2.1 1750-2023 catalog)"}</option>
       <option value="cmip7_background" ${cur==="cmip7_background"?"selected":""}>${ja?"cmip7_background (CMIP7 定常背景 SAOD=0.0135)":"cmip7_background (CMIP7 steady background SAOD=0.0135)"}</option>
       <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
+    </select>`;
+  } else if (key === "rainout_l_cloud_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="prognostic" ${cur==="prognostic"?"selected":""}>${ja?"prognostic (予報雲水量 ρd q_cond/f_cld + f_cld 上限)":"prognostic (rho_d*q_cond/f_cld + f_cld cap)"}</option>
+      <option value="temperature" ${cur==="temperature"?"selected":""}>${ja?"temperature (Gultepe et al., 2002 L(T)・上限なし)":"temperature (Gultepe et al., 2002 L(T), uncapped)"}</option>
     </select>`;
   } else if (key === "co2_scenario") {
     const scns = CO2_CATALOG.scenarios || [];

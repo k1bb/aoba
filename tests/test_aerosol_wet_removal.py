@@ -188,6 +188,38 @@ def test_rainout_prognostic_l_and_fcld_cap_and_plume_wbf() -> None:
         assert PLUME_R_ICE == 0.10
 
 
+def test_rainout_l_cloud_mode_temperature_vs_prognostic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`RAINOUT_L_CLOUD_MODE='temperature'` uses L(T) without `f_cld` cap on 12-plane fluxes across CPU and GPU."""
+    import aoba.aerosols as aer
+
+    nz, nc, dt = 40, 4, 720.0
+    for dev in _DEVS:
+        dz, _, rho = _column(nz, nc, dev)
+        dm = rho * dz
+        wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+        wf[6, 5] = 2.0e-4
+        wf[7, 5] = 5.0e-5
+        wf[8, 5] = wf[7, 5] * dm[5]
+        wf[10] = 263.15  # -10 C so L(T) differs cleanly from prognostic L
+        wf[11, 5] = torch.tensor([0.10, 0.25, 0.50, 1.0], device=dev)
+        r_ph = torch.stack([torch.full((1, nc), x, device=dev) for x in (0.85, 0.75, 0.10)], dim=0)
+        q_in = torch.ones((1, nz, nc), device=dev)
+        c_zero = torch.zeros((2, 1), device=dev)
+
+        monkeypatch.setattr(aer, "RAINOUT_L_CLOUD_MODE", "prognostic")
+        q_prog, _ = aerosol_rainout(q_in, rho, dz, wf, r_ph, c_zero, dt)
+
+        monkeypatch.setattr(aer, "RAINOUT_L_CLOUD_MODE", "temperature")
+        q_temp, wet_temp = aerosol_rainout(q_in, rho, dz, wf, r_ph, c_zero, dt)
+        q_ref, wet_ref = _aerosol_rainout_core(q_in, rho, dz, wf, r_ph, c_zero, dt)
+        assert torch.allclose(q_temp, q_ref, rtol=1.0e-5, atol=1.0e-6)
+        assert torch.allclose(wet_temp, wet_ref, rtol=1.0e-4, atol=1.0e-6)
+        # Without f_cld cap, all 4 columns have identical scavenging regardless of f_cld
+        assert float((q_temp[0, 5] - q_temp[0, 5, 0]).abs().max()) < 1.0e-6
+        # And column 0 (f_cld=0.10) scavenges substantially more under 'temperature' than 'prognostic'
+        assert float(q_temp[0, 5, 0]) < float(q_prog[0, 5, 0]) - 0.02
+
+
 def test_plume_runs_before_rainout_ordering(monkeypatch: pytest.MonkeyPatch) -> None:
     """`step_natural_aerosols_column` executes convective plume transport before layer rainout."""
     import aoba.aerosols as aer

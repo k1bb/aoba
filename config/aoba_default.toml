@@ -534,6 +534,7 @@ oc_wet_scav = 0.29
 bc_age_tau_days = 1.5
 bvoc_soa_base_kgm2s = 3e-10
 mam4_aging_n_crit = 8.0
+rainout_l_cloud_mode = "prognostic"
 rainout_l_min_kgm3 = 0.0005
 rainout_l_max_kgm3 = 0.002
 rainout_k_min_s = 0.0001
@@ -638,6 +639,6 @@ iso_rain_reevap_kgm2s = 0.00015
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 53
+crm_distill_closure_version = 57
 enable_async_teacher_crm = true
 async_teacher_stride = 2

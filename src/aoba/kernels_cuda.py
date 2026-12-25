@@ -69,7 +69,6 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
 
 _DYN_COL_SMEM_KERNELS: dict[str, tuple[int, str, int]] = {
     "crm_mynn_col": (4, "u_dim[0]", 64),
-    "crm_distill_closure_col": (9, "u_dim[0]", 44),
     "explicit_lightning_charge_col": (7, "u_p0[0]", 64),
 }
 
@@ -83,7 +82,6 @@ _KERNEL_MAX_THREADS: dict[str, int] = {
     "ossp_subgrid_struct_col": 64,
     "ngwd_full_col": 32,
     "crm_mynn_col": 32,
-    "crm_distill_closure_col": 32,
     "explicit_lightning_charge_col": 32,
     "crm_fast_uv_hevi_tile8x4x12": 384,
     "crm_fast_uv_hevi_tile8x4x16": 512,
