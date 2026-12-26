@@ -1009,7 +1009,8 @@ def _step_scvt_agrid_rk3_hevi_impl(
                     sgn_om = torch.where(om_mid > 0.0, 1.0, torch.where(om_mid < 0.0, -1.0, 0.0))
                     th_c4 = (7.0 * (th_k[1:-2] + th_k[2:-1]) - (th_k[:-3] + th_k[3:])) * (1.0 / 12.0)
                     th_d3 = (3.0 * (th_k[2:-1] - th_k[1:-2]) - (th_k[3:] - th_k[:-3])) * (1.0 / 12.0)
-                    thw_adv = torch.cat([thw_adv[:1], th_c4 - 0.25 * sgn_om * th_d3, thw_adv[-1:]], dim=0)
+                    th_lw = (dt_ac * om_mid / torch.clamp(m_k[1:-2] + m_k[2:-1], min=2.0e-5)) * (th_k[2:-1] - th_k[1:-2])
+                    thw_adv = torch.cat([thw_adv[:1], th_c4 - 0.25 * sgn_om * th_d3 - th_lw, thw_adv[-1:]], dim=0)
                 fTh_z_exp = torch.zeros_like(w_k)
                 fTh_z_exp[1:-1] = om_old[1:-1] * thw_adv
                 Thm_dag = Thm_k + dt_ac * (tend_Thm_slow - div_h_Thm - (fTh_z_exp[1:] - fTh_z_exp[:-1]))
@@ -1556,7 +1557,8 @@ def _step_scvt_ac_rk3_hevi_impl(
                     sgn_om = torch.where(om_mid > 0.0, 1.0, torch.where(om_mid < 0.0, -1.0, 0.0))
                     th_c4 = (7.0 * (th_k[1:-2] + th_k[2:-1]) - (th_k[:-3] + th_k[3:])) * (1.0 / 12.0)
                     th_d3 = (3.0 * (th_k[2:-1] - th_k[1:-2]) - (th_k[3:] - th_k[:-3])) * (1.0 / 12.0)
-                    thw_adv = torch.cat([thw_adv[:1], th_c4 - 0.25 * sgn_om * th_d3, thw_adv[-1:]], dim=0)
+                    th_lw = (dt_ac * om_mid / torch.clamp(m_k[1:-2] + m_k[2:-1], min=2.0e-5)) * (th_k[2:-1] - th_k[1:-2])
+                    thw_adv = torch.cat([thw_adv[:1], th_c4 - 0.25 * sgn_om * th_d3 - th_lw, thw_adv[-1:]], dim=0)
                 fTh_z_exp = torch.zeros_like(w_k)
                 fTh_z_exp[1:-1] = om_old[1:-1] * thw_adv
                 Thm_dag = Thm_k + dt_ac * (tend_Thm_slow - div_h_Thm - (fTh_z_exp[1:] - fTh_z_exp[:-1]))

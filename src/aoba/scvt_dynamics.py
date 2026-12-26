@@ -1095,6 +1095,8 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
         m_dag = m_k - dt_ac * (div_h_m + (om_old[1:] - om_old[:-1]))
         # Flux-form MPAS-A 3rd-order upwind-biased vertical theta_m advection (Skamarock & Gassmann, 2011,
         # Eq. 5; Skamarock et al., 2012, Eq. 20; beta_v = 0.25) damps Lorenz 2*dz modes without static diffusion.
+        # th_lw is the Lax-Wendroff second-order time correction for the forward step over dt_ac: without it,
+        # waves of about 4 layers grow in strong updrafts.
         th_k = Thm_k / torch.clamp(m_k, min=1.0e-5)
         thw_adv = 0.5 * (th_k[:-1] + th_k[1:])
         if int(th_k.shape[0]) >= 4:
@@ -1103,7 +1105,8 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
             th_c4 = (7.0 * (th_k[1:-2] + th_k[2:-1]) - (th_k[:-3] + th_k[3:])) * (1.0 / 12.0)
             th_d3 = (3.0 * (th_k[2:-1] - th_k[1:-2]) - (th_k[3:] - th_k[:-3])) * (1.0 / 12.0)
             thw_adv = thw_adv.clone()
-            thw_adv[1:-1] = th_c4 - 0.25 * sgn_om * th_d3
+            th_lw = (dt_ac * om_mid / torch.clamp(m_k[1:-2] + m_k[2:-1], min=2.0e-5)) * (th_k[2:-1] - th_k[1:-2])
+            thw_adv[1:-1] = th_c4 - 0.25 * sgn_om * th_d3 - th_lw
         fTh_z_old = torch.zeros_like(w_k)
         fTh_z_old[1:-1] = thw_adv * om_old[1:-1]
         Thm_dag = Thm_k + dt_ac * (-div_h_Thm - (fTh_z_old[1:] - fTh_z_old[:-1]) + tend_Thm_slow)
@@ -1688,7 +1691,8 @@ def _step_scvt_rk3_hevi_impl(
                     th_c4 = (7.0 * (th_k[1:-2] + th_k[2:-1]) - (th_k[:-3] + th_k[3:])) * (1.0 / 12.0)
                     th_d3 = (3.0 * (th_k[2:-1] - th_k[1:-2]) - (th_k[3:] - th_k[:-3])) * (1.0 / 12.0)
                     thw_adv = thw_adv.clone()
-                    thw_adv[1:-1] = th_c4 - 0.25 * sgn_om * th_d3
+                    th_lw = (dt_ac * om_mid / torch.clamp(m_k[1:-2] + m_k[2:-1], min=2.0e-5)) * (th_k[2:-1] - th_k[1:-2])
+                    thw_adv[1:-1] = th_c4 - 0.25 * sgn_om * th_d3 - th_lw
                 fTh_z_old = torch.zeros_like(w_k)
                 fTh_z_old[1:-1] = thw_adv * om_old[1:-1]
                 Thm_dag = Thm_k + dt_ac * (-div_h_Thm - (fTh_z_old[1:] - fTh_z_old[:-1]) + tend_Thm_slow)
