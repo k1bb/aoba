@@ -169,6 +169,15 @@ LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
 BVOC_SOA_BASE_KGM2S: float = 3.0e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
+_MEGAN_CO2_ISMAX: float = 1.344
+_MEGAN_CO2_H: float = 1.4614
+_MEGAN_CO2_CSTAR: float = 585.0
+_MEGAN_CO2_REF_PPMV: float = 284.3
+_MEGAN_CO2_REF_CI: float = 0.7 * _MEGAN_CO2_REF_PPMV
+_MEGAN_CO2_GAMMA_REF: float = _MEGAN_CO2_ISMAX - (
+    _MEGAN_CO2_ISMAX * (_MEGAN_CO2_REF_CI ** _MEGAN_CO2_H)
+    / (_MEGAN_CO2_CSTAR ** _MEGAN_CO2_H + _MEGAN_CO2_REF_CI ** _MEGAN_CO2_H)
+)
 
 
 @dataclass
@@ -433,8 +442,9 @@ def compute_bvoc_soa_emission(
     lai_cell: torch.Tensor,
     t_canopy_k: torch.Tensor,
     sw_par_wm2: torch.Tensor,
+    co2_ppmv: float | torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Map-free biogenic terpene/isoprene -> SOA mass source (Guenther et al., 2012 MEGAN; Tunved et al., 2006)."""
+    """Map-free biogenic terpene/isoprene -> SOA mass source (Guenther et al., 2012 MEGAN2.1; Hallquist et al., 2009)."""
     from aoba.surface import SURF_LAND
 
     is_land = (surf_type == SURF_LAND).to(lai_cell.dtype)
@@ -445,9 +455,27 @@ def compute_bvoc_soa_emission(
         torch.exp(torch.clamp(0.09 * (t_c - 30.0), min=-5.0, max=2.0)),
         0.18 * torch.sigmoid((t_c - 2.0) / 4.0),
     )
-    # Light-dependent (isoprene) + dark-pool (monoterpene) blend
+    # MEGAN2.1 CO2 isoprene inhibition (Guenther et al., 2012, GMD 5, 1471-1492, Eqs. 12-13; AOBA Eq. 10.4),
+    # normalized to 1.0 at pre-industrial 284.3 ppmv and applied strictly to the light-dependent isoprene share.
+    if co2_ppmv is None:
+        gamma_co2_norm: float | torch.Tensor = 1.0
+    elif isinstance(co2_ppmv, torch.Tensor):
+        c_i = 0.7 * torch.clamp(co2_ppmv.to(device=lai_cell.device, dtype=lai_cell.dtype), min=10.0)
+        ci_h = torch.pow(c_i, _MEGAN_CO2_H)
+        cstar_h = _MEGAN_CO2_CSTAR ** _MEGAN_CO2_H
+        gamma_co2_norm = (
+            _MEGAN_CO2_ISMAX - (_MEGAN_CO2_ISMAX * ci_h) / (cstar_h + ci_h)
+        ) / _MEGAN_CO2_GAMMA_REF
+    else:
+        c_i_f = 0.7 * max(float(co2_ppmv), 10.0)
+        ci_h_f = c_i_f ** _MEGAN_CO2_H
+        cstar_h_f = _MEGAN_CO2_CSTAR ** _MEGAN_CO2_H
+        gamma_co2_norm = (
+            _MEGAN_CO2_ISMAX - (_MEGAN_CO2_ISMAX * ci_h_f) / (cstar_h_f + ci_h_f)
+        ) / _MEGAN_CO2_GAMMA_REF
+    # Light-dependent (isoprene, CO2-inhibited) + dark-pool (monoterpene, CO2-insensitive) blend
     par_pos = torch.clamp(sw_par_wm2, min=0.0)
-    f_light = 0.35 + 0.65 * (par_pos / (par_pos + 120.0))
+    f_light = 0.35 + 0.65 * (par_pos / (par_pos + 120.0)) * gamma_co2_norm
     return is_land * BVOC_SOA_BASE_KGM2S * f_canopy * f_temp * f_light
 
 

@@ -1377,7 +1377,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "lgt_e_crit_sl": {"ja": "海面基準の放電絶縁破壊臨界電場 E_crit [V m⁻¹]（2.6×10⁵）。", "en": "Sea-level breakeven dielectric breakdown threshold electric field [V m⁻¹] (2.6e5)."},
     "lgt_extent_frac": {"ja": "放電路が伸展する絶縁破壊臨界電場比 [-]（0.30; Fierro et al., 2013）。", "en": "Channel propagation electric-field threshold fraction of E_crit [-] (0.30; Fierro et al., 2013)."},
     "lgt_neut_frac": {"ja": "1 回の放電パスで中和される過剰電荷割合 [-]（0.30）。", "en": "Fraction of excess space charge neutralized per lightning discharge pass [-] (0.30)."},
-    "lgt_dq_max_c": {"ja": "霰–氷晶/雪の反発衝突 1 回あたりの最大分離電荷量 δq_max [C]（1.5×10⁻¹⁴ = 15 fC; Takahashi, 1978; Mansell et al., 2005）。", "en": "Peak charge separated per rebounding graupel–ice/snow collision [C] (1.5e-14 = 15 fC; Takahashi, 1978; Mansell et al., 2005)."},
+    "lgt_dq_max_c": {"ja": "霰–氷晶/雪の反発衝突 1 回あたりの最大分離電荷量 δq_max [C]（2.8×10⁻¹³ = 280 fC; Takahashi, 1978; Mansell et al., 2005）。", "en": "Peak charge separated per rebounding graupel–ice/snow collision [C] (2.8e-13 = 280 fC; Takahashi, 1978; Mansell et al., 2005)."},
     "lgt_rebound_frac": {"ja": "霰–氷晶/雪衝突における非付着反発確率 [-]（0.90）。", "en": "Non-sticking rebound fraction for graupel–ice/snow collisions [-] (0.90)."},
     "lgt_tau_ion_s": {"ja": "晴天大気イオン導電緩和時定数 τ_ion [s]（600; Chiu, 1978）。", "en": "Fair-weather atmospheric ionic conductivity relaxation timescale [s] (600; Chiu, 1978)."},
     "lgt_z_cg_max_m": {"ja": "対地雷 (CG) 接続を判定する下部絶縁破壊コアの最大高度 AGL [m]（6500）。", "en": "Maximum AGL altitude of the lower breakdown core to connect to ground (CG) [m] (6500)."},

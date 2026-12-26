@@ -12759,6 +12759,16 @@ def step_aoba_model(
         _forcing_4_cg[1] = float(model.current_ch4_ppmv())
         _forcing_4_cg[2] = float(model.current_o3_ecl_ppbv())
         _forcing_4_cg[3] = float(uv_j_o2_scale)
+        _co2_ppmv_cg_buf = model.rad_cache.get("_co2_ppmv_cg_buf")
+        if (
+            not isinstance(_co2_ppmv_cg_buf, torch.Tensor)
+            or _co2_ppmv_cg_buf.device != atmos.rho_d.device
+            or _co2_ppmv_cg_buf.dtype != atmos.rho_d.dtype
+            or _co2_ppmv_cg_buf.shape != (1,)
+        ):
+            _co2_ppmv_cg_buf = torch.empty((1,), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype)
+            model.rad_cache["_co2_ppmv_cg_buf"] = _co2_ppmv_cg_buf
+        _co2_ppmv_cg_buf.fill_(float(model.current_co2_ppmv()))
         _has_volc_sad_cg = bool(cfg.enable_volcanic_aerosols) and (model.volcanic_solar is not None)
         _volc_sad_cg = (
             model.rad_cache.get("_volc_sad_3d_prev", torch.zeros_like(atmos.rho_d))
@@ -12793,7 +12803,7 @@ def step_aoba_model(
             tcan_c_i, toc_c_i = inp[p : p + 2]; p += 2
             d_pr_i, d_pet_i, d_ppfd_i, d_t_i, d_vpd_i, d_tmin_i = inp[p : p + 6]; p += 6
             nb_i = inp[p].clone(); ns_i = inp[p + 1].clone(); p += 2
-            f4_i = inp[p]; p += 1
+            f4_i = inp[p]; co2_cg_i = inp[p + 1]; p += 2
             if _do_dust:
                 qdf_i, qdc_i = inp[p], inp[p + 1]; p += 2
             else:
@@ -13009,7 +13019,9 @@ def step_aoba_model(
                 soa_c = None
                 if _nat_aero_cg and bool(cfg.enable_bvoc_soa):
                     sw_par_c = C.PAR_FRAC_OF_SW1 * (sw1d_c_i + sw1f_c_i)
-                    soa_c = compute_bvoc_soa_emission(sfc.surf_type, lai_h, tcan_c_i, sw_par_c)
+                    soa_c = compute_bvoc_soa_emission(
+                        sfc.surf_type, lai_h, tcan_c_i, sw_par_c, co2_ppmv=co2_cg_i.squeeze()
+                    )
                 step_natural_aerosols_column(
                     aero=aero_cp, rho_d=arho_i, dz_c=atmos.dz_c, surf_type=sfc.surf_type,
                     sst_k=toc_c_i, u10_ms=u10_c, f_seaice=fice_c, precip_rate=ptot_c, dt=dt,
@@ -13139,7 +13151,7 @@ def step_aoba_model(
             sfc_sub.t_soil, sfc_sub.w_liq_soil, sfc_sub.w_ice_soil, sfc_sub.swe_land, sfc_sub.swe_seaice, sfc_sub.m_seaice,
             sfc.t_canopy, sfc.t_ocean_ml,
             clim_sub.day_precip_mm, clim_sub.day_pet_mm, clim_sub.day_ppfd_mol, clim_sub.day_temp_sum, clim_sub.day_vpd_sum, clim_sub.day_t_min,
-            _noon_buf_pre, _noon_seen_pre, _forcing_4_cg,
+            _noon_buf_pre, _noon_seen_pre, _forcing_4_cg, _co2_ppmv_cg_buf,
         ]
         if _do_dust:
             post_in.extend([atmos.q_dust_fine, atmos.q_dust_coarse])
@@ -13809,7 +13821,9 @@ def step_aoba_model(
                     model.rad_cache.get("sw1_dir", torch.zeros_like(t_air))
                     + model.rad_cache.get("sw1_dif", torch.zeros_like(t_air))
                 )
-                soa_oc_cell = compute_bvoc_soa_emission(sfc.surf_type, sfc.bio.lai, sfc.t_canopy, sw_par_cell)
+                soa_oc_cell = compute_bvoc_soa_emission(
+                    sfc.surf_type, sfc.bio.lai, sfc.t_canopy, sw_par_cell, co2_ppmv=model.current_co2_ppmv()
+                )
             anthro_so4_cell = anthro_bc_cell = anthro_oc_cell = None
             if bool(cfg.enable_anthro_aerosols):
                 from aoba.anthro_aerosols import eval_anthro_aerosol_fluxes, init_anthro_aerosol_inventory

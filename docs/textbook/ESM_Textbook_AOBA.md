@@ -11338,10 +11338,10 @@ $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$ $[\mathrm{m\ s^{-1}}]$ は微風時
 陸上の葉面積指数 $\mathrm{LAI}$・高温ほど指数関数的に増える揮発温度因子 $e^{0.09(T_c - 30)}$・光合成有効放射 $\mathrm{PAR}$ $[\mathrm{W\ m^{-2}}]$ の飽和関数を組み合わせ、森林 BVOC 起源の**二次有機エアロゾル生成フラックス** $F_{\mathrm{SOA}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を評価する。
 
 $$
-F_{\mathrm{SOA}} = \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right) \tag{10.92}
+F_{\mathrm{SOA}} = \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right) \tag{10.92}
 $$
 
-アマゾンやコンゴなどの高温多照な熱帯雨林や夏の北方林の上空に豊富な自然有機エアロゾル層（ブルーヘイズ）を形成する。
+ここで $\gamma_{\mathrm{CO}_2}(C_a) = I_{S,\max} - I_{S,\max} C_i^{h} / (C^{*h} + C_i^{h})$（$C_i = 0.7\,\max(C_a, 10)$、$I_{S,\max} = 1.344$、$h = 1.4614$、$C^* = 585.0\ \mathrm{ppmv}$）は MEGAN2.1（Guenther et al., 2012, Eqs. 12–13）による高 $\mathrm{CO}_2$ 時のイソプレン合成抑制を表し、産業革命前 $284.3\ \mathrm{ppmv}$ で $1$ に正規化される（モノテルペン成分 $0.35$ は $\mathrm{CO}_2$ 非依存）。アマゾンやコンゴなどの高温多照な熱帯雨林や夏の北方林の上空に豊富な自然有機エアロゾル層（ブルーヘイズ）を形成する。
 
 下表に 4 種エアロゾルの沈着および光学パラメータをまとめる。海塩や硫酸塩は単一散乱アルベド $\omega_{\mathrm{SW,dry}} = 0.99$ と太陽光をほぼ純粋に散乱反射して地球を冷やすのに対し、黒色炭素（BC）は $\omega_{\mathrm{SW,dry}} = 0.25$ と太陽光を強く吸収して大気を加熱する対照的な物性を持つ。
 

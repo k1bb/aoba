@@ -3736,11 +3736,12 @@ f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \qquad
 [\mathrm{DMS}]_w &= \begin{cases} \operatorname{clamp}\!\big(1.2 + 2.8\ln(1 + \mathrm{Chl}_0) + 3.2\,e^{-((T_c - 2)/8)^2},\ 0.5,\ 12.0\big), & \text{FlexPFT active}, \\ 2.0 + 1.5\,e^{-((T_c - 10)/12)^2} + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{otherwise}, \end{cases} \\
 \mathrm{Sc}_{\mathrm{DMS}} &= 2855.7 - 177.63\,T_c + 6.0438\,T_c^2 - 0.11645\,T_c^3 + 0.00094743\,T_c^4, \\
 F_{\mathrm{SO_4}} &= f_{\mathrm{open}}\big(10^{-6}[\mathrm{DMS}]_w\big)\cdot 6.97\times 10^{-7}\,U_{\mathrm{eff}}^2\sqrt{\frac{660}{\max(\mathrm{Sc}_{\mathrm{DMS}}, 50)}}\,Y_{\mathrm{SO_4}} M_{\mathrm{SO_4}}, \\
-F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
+F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
+\gamma_{\mathrm{CO}_2}(C_a) &= I_{S,\max} - \frac{I_{S,\max}\,C_i^{h}}{C^{*h} + C_i^{h}}, \qquad C_i = 0.7\,\max(C_a, 10)
 \end{aligned} \tag{10.4}
 $$
 
-while wildfire BC and OC fluxes are coupled from SPITFIRE. Removal and optical coefficients for all four species are listed in Table 10.3.
+where $I_{S,\max} = 1.344$, $h = 1.4614$, and $C^* = 585.0\ \mathrm{ppmv}$ parameterize $\mathrm{CO}_2$ inhibition of light-dependent isoprene emission (MEGAN2.1; Guenther et al., 2012, Eqs. 12–13) normalized to unity at pre-industrial $C_a = 284.3\ \mathrm{ppmv}$, while the light-independent monoterpene fraction ($0.35$) remains insensitive to $\mathrm{CO}_2$. Wildfire BC and OC fluxes are coupled from SPITFIRE. Removal and optical coefficients for all four species are listed in Table 10.3.
 
 | Species | $v_{\mathrm{settle}}\ [\mathrm{m\ s^{-1}}]$ | $v_{\mathrm{dry}}\ [\mathrm{m\ s^{-1}}]$ | $\alpha_{\mathrm{wet}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\mathrm{MEE}_{550,\mathrm{dry}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\gamma_{\mathrm{RH}}$ | $f_{\max}$ | $\omega_{\mathrm{SW,dry}}$ | $g_{\mathrm{SW,dry}}$ | $k_{\mathrm{abs,LW}}\ [\mathrm{m^2\ kg^{-1}}]$ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
