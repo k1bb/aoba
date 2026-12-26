@@ -3,7 +3,7 @@
 Dust mobilization follows the CLM5 dust scheme (Lawrence et al., 2020, CLM5 Tech. Note, Ch. 31;
 Mahowald et al., 2006), itself based on the DEAD model of Zender et al. (2003). It is driven only by
 the autonomous land-surface state (exposed LAI, fractional snow cover, top-layer liquid/ice soil water,
-and friction velocity) with one global tuning factor `dust_emis_factor` (default `1.5e-5`, scaled from
+and friction velocity) with one global tuning factor `dust_emis_factor` (TOML default `4.5e-6`, scaled from
 CLM5's `T = 5e-4` for map-free global `S = 1`), and no regional source-erodibility maps (CLM5 also
 sets the erodibility `S = 1`).
 
@@ -71,7 +71,7 @@ def _dry_threshold_coefficient() -> float:
     else:
         re_f = (0.120 * (1.0 - 0.0858 * math.exp(-0.0617 * (re_t - 10.0)))) ** 2
     icf = 1.0 + 6.0e-7 / (DUST_RHO_OSP * C.GRAVITY * DUST_D_OSP ** 2.5)
-    return math.sqrt(re_f * DUST_RHO_OSP * C.GRAVITY * DUST_D_OSP * icf)  # u*_t,dry = coef / sqrt(rho_atm) (~0.21 m/s)
+    return math.sqrt(re_f * DUST_RHO_OSP * C.GRAVITY * DUST_D_OSP * icf)  # u*_t,dry = 0.22662 / sqrt(rho_atm) (~0.21 m/s)
 
 
 V_SETTLE_DUST: float = 4.0e-3        # Legacy single-mode settling velocity (~1.5 um radius) [m s^-1]

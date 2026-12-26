@@ -128,11 +128,10 @@ def canopy_roughness_raupach(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute zero-plane displacement `d`, momentum roughness `z_0m`, and scalar `z_0h`.
 
-    Reference: Raupach (1994, Boundary-Layer Meteorol., 71, 211-216, Eqs. 8, 10, 11):
-        1 - d / h = (1 - exp(-sqrt(c_d1 * LAI))) / sqrt(c_d1 * LAI)
-        u_* / U_h = min(sqrt(c_S + c_R * LAI / 2), (u_* / U_h)_max)
-        z_0m / h = (1 - d / h) * exp(-kappa * U_h / u_* + psi_cw)
-    with `c_d1 = 7.5`, `c_S = 0.003`, `c_R = 0.3`, `(u_*/U_h)_max = 0.30`, `psi_cw = 0.193`.
+    Modified Raupach (1994, Boundary-Layer Meteorol., 71, 211-216, Eqs. 8, 10, 11):
+        1 - d / h = (1 - exp(-sqrt(3.75 * LAI))) / sqrt(3.75 * LAI)
+        u_* / U_h = min(sqrt(0.003 + 0.075 * LAI), 0.24)
+        z_0m / h = (1 - d / h) * exp(-kappa * U_h / u_*)
     Smoothly blends to bare-ground `z0_soil` as `h_canopy -> 0` or `LAI -> 0`.
     """
     hc = torch.clamp(h_canopy, min=0.0)
