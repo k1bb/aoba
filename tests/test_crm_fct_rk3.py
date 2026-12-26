@@ -11,7 +11,11 @@ from aoba.crm import fct_advect_3d
 from aoba.kernels import dispatch_crm_fct_multi_metal
 from aoba.kernels_extra import crm_rk3_tracer_transport_on, set_crm_rk3_tracer_transport
 
-DEVS = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU"))]
+DEVS = [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")),
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple Silicon MPS GPU")),
+]
 
 
 @pytest.fixture(autouse=True)
