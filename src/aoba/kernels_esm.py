@@ -4280,16 +4280,13 @@ kernel void crm_plume_scan_bwd(
                            + g_th_u_mix * (th_u_old - th_l[idx])
                            + g_u_u_mix * (u_u_old - u_pre[idx])
                            + g_v_u_mix * (v_u_old - v_pre[idx]);
-            float g_r = (r_raw > 0.0f && r_raw < 1.0f) ? g_w_keep : 0.0f;
-            float g_m_ret = g_r / m_up;
-            g_m_up += -g_r * (m_ret / (m_up * m_up));
             if (m_prev < m_up) {
-                g_mp += g_m_ret;
-            } else if (m_up < m_prev) {
-                g_m_up += g_m_ret;
-            } else {
-                g_mp += 0.5f * g_m_ret;
-                g_m_up += 0.5f * g_m_ret;
+                g_mp += g_w_keep / m_up;
+                g_m_up -= g_w_keep * (m_prev / (m_up * m_up));
+            } else if (m_prev == m_up) {
+                float half_g = 0.5f * g_w_keep / m_up;
+                g_mp += half_g;
+                g_m_up -= half_g;
             }
         }
         adj_q_u = w_keep * g_q_u_mix;

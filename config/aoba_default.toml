@@ -645,4 +645,4 @@ iso_rain_reevap_kgm2s = 0.00015
 [ossp]
 crm_distill_closure_version = 64
 enable_async_teacher_crm = true
-async_teacher_stride = 2
+async_teacher_stride = 1

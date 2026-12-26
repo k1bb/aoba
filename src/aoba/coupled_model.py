@@ -323,7 +323,7 @@ class AOBAConfig:
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_async_teacher_crm: bool = True    # Overlap OSSP 3D Teacher CRM execution on a dedicated CUDA stream with host integration
-    async_teacher_stride: int = 2            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1)
+    async_teacher_stride: int = 1            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1)
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
     dust_emis_factor: float = 4.5e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
@@ -1689,13 +1689,18 @@ def _train_and_shadow_rad_distill_from_teachers(
     o3_s = o3_t[:, tr_s] if o3_t is not None else None
     ao_s = tuple(a[:, tr_s] for a in ao_t) if ao_t is not None else None
 
-    qc_eff_s, qi_eff_s = _scale_cloud_for_rad_distill(qc_s, qi_lw_s, re_l_s, re_i_s)
     x_rt, cp_rt_raw, s_inc_rt = extract_fn(
-        pres_s, temp_s, dz_s, rho_s, qv_s, qc_eff_s, qi_eff_s,
+        pres_s, temp_s, dz_s, rho_s, qv_s, qc_s, qi_lw_s,
         t_rad_s, alb_vd_s, alb_vf_s, alb_nd_s, alb_nf_s,
         emiss_s, mu0_s, s_toa_s,
         co2_ppmv=co2_rad_now, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now,
-        o3_vmr_c=o3_s, q_dust_c=qd_s, tau_aero_sw_c=(ao_s[0] if ao_s is not None else None),
+        o3_vmr_c=o3_s, q_dust_c=qd_s,
+        tau_aero_sw_c=(ao_s[0] if ao_s is not None else None),
+        tau_aero_abs_sw_c=(torch.clamp(ao_s[0] - ao_s[1], min=0.0) if ao_s is not None else None),
+        asym_aero_sw_c=(ao_s[2] if ao_s is not None else None),
+        tau_aero_lw_c=(ao_s[3] if ao_s is not None else None),
+        re_liq_c=re_l_s,
+        re_ice_c=re_i_s,
     )
 
     # Under 3D TICA, teacher SW targets include neighbor-column clouds invisible to a single-column MLP.
@@ -4623,7 +4628,7 @@ def step_aoba_model(
                                     _rs_in.append(q_dust_cell)
                                 if _has_tau_r:
                                     assert aero_opt_cell is not None
-                                    _rs_in.append(aero_opt_cell[0])
+                                    _rs_in.extend([aero_opt_cell[0], aero_opt_cell[1], aero_opt_cell[2], aero_opt_cell[3]])
                                 if _has_o3_r:
                                     assert o3_prog_cell is not None
                                     _rs_in.append(o3_prog_cell)
@@ -4646,7 +4651,7 @@ def step_aoba_model(
                                     bool(_has_ccn3_r), bool(_has_ccn2_r),
                                     round(float(cfg.re_liq_um), 4), round(float(cfg.re_ice_um), 4),
                                 )
-                                _prof_base_r = 9 * nz
+                                _prof_base_r = 14 * nz
 
                                 def _rad_stu_full_cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                                     if n_crm < n_sub:
@@ -4668,7 +4673,10 @@ def step_aoba_model(
                                     qd_i = inp[idx_r] if _has_qd_r else None
                                     if _has_qd_r: idx_r += 1
                                     tau_i = inp[idx_r] if _has_tau_r else None
-                                    if _has_tau_r: idx_r += 1
+                                    scat_i = inp[idx_r + 1] if _has_tau_r else None
+                                    asym_i = inp[idx_r + 2] if _has_tau_r else None
+                                    taulw_i = inp[idx_r + 3] if _has_tau_r else None
+                                    if _has_tau_r: idx_r += 4
                                     o3_i = inp[idx_r] if _has_o3_r else None
                                     if _has_o3_r: idx_r += 1
                                     c3_i = inp[idx_r] if _has_ccn3_r else None
@@ -4693,14 +4701,17 @@ def step_aoba_model(
                                         if use_2m_re
                                         else cfg.re_liq_um
                                     )
-                                    qc_eff_i, qi_eff_i = _scale_cloud_for_rad_distill(
-                                        qc_i, qi_lw_i, re_lc_i, re_ic_i,
-                                    )
                                     x_rc, cp_rc, s_inc_rc = extract_rad_distill_features(
-                                        pres_i, temp_i, dz_i, r_i, qv_i, qc_eff_i, qi_eff_i,
+                                        pres_i, temp_i, dz_i, r_i, qv_i, qc_i, qi_lw_i,
                                         tr_i, avd_i, avf_i, and_i, anf_i, em_i, mu_i, stoa_i,
                                         co2_ppmv=284.317, ch4_ppmv=0.80825, n2o_ppmv=0.27302, cfc12eq_ppbv=0.0,
-                                        o3_vmr_c=o3_i, q_dust_c=qd_i, tau_aero_sw_c=tau_i,
+                                        o3_vmr_c=o3_i, q_dust_c=qd_i,
+                                        tau_aero_sw_c=tau_i,
+                                        tau_aero_abs_sw_c=(torch.clamp(tau_i - scat_i, min=0.0) if (tau_i is not None and scat_i is not None) else None),
+                                        asym_aero_sw_c=asym_i,
+                                        tau_aero_lw_c=taulw_i,
+                                        re_liq_c=re_lc_i,
+                                        re_ice_c=re_ic_i,
                                         cell_sub=n_sub,
                                     )
                                     x_rc[:, _prof_base_r + 9 : _prof_base_r + 12] = ghg_i[:3].unsqueeze(0)
@@ -4753,6 +4764,9 @@ def step_aoba_model(
                                 dz_c_sl = atmos.dz_c[:, c0:c1]
                                 qd_c_sl = q_dust_cell[:, c0:c1] if q_dust_cell is not None else None
                                 tau_c_sl = aero_opt_cell[0][:, c0:c1] if aero_opt_cell is not None else None
+                                tau_abs_c_sl = torch.clamp(aero_opt_cell[0][:, c0:c1] - aero_opt_cell[1][:, c0:c1], min=0.0) if aero_opt_cell is not None else None
+                                asym_c_sl = aero_opt_cell[2][:, c0:c1] if aero_opt_cell is not None else None
+                                tau_lw_c_sl = aero_opt_cell[3][:, c0:c1] if aero_opt_cell is not None else None
                                 if o3_prog_cell is not None:
                                     o3_c_sl = o3_prog_cell[:, c0:c1]
                                 elif o3_use_provider:
@@ -4770,15 +4784,15 @@ def step_aoba_model(
                                     if use_2m_re
                                     else cfg.re_liq_um
                                 )
-                                qc_eff_c, qi_eff_c = _scale_cloud_for_rad_distill(
-                                    qc_c, qi_lw_c, re_lc_stu, re_ic_eff
-                                )
                                 x_rc, cp_rc, s_inc_rc = extract_rad_distill_features(
-                                    pres_c, temp_c, dz_c_sl, rho_c, qv_c, qc_eff_c, qi_eff_c,
+                                    pres_c, temp_c, dz_c_sl, rho_c, qv_c, qc_c, qi_lw_c,
                                     t_rad_in[s0:s1], alb_vd[s0:s1], alb_vf[s0:s1], alb_nd[s0:s1], alb_nf[s0:s1],
                                     emiss_in[s0:s1], mu0_sub[s0:s1], s_toa_sub[s0:s1],
                                     co2_ppmv=co2_rad_now, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now,
-                                    o3_vmr_c=o3_c_sl, q_dust_c=qd_c_sl, tau_aero_sw_c=tau_c_sl,
+                                    o3_vmr_c=o3_c_sl, q_dust_c=qd_c_sl,
+                                    tau_aero_sw_c=tau_c_sl, tau_aero_abs_sw_c=tau_abs_c_sl,
+                                    asym_aero_sw_c=asym_c_sl, tau_aero_lw_c=tau_lw_c_sl,
+                                    re_liq_c=re_lc_stu, re_ice_c=re_ic_eff,
                                     cell_sub=n_sub,
                                 )
                                 rad_stu_out, rad_stu_unc = predict_rad_student_columns(
@@ -5147,13 +5161,18 @@ def step_aoba_model(
                             crm, temp_c, slice(s0, s1), nz, has_crm_stu=has_crm_stu, n_sub=n_sub,
                         )
                         qi_lw_c, re_ic = _combine_ice_snow_for_radiation(qi_c, qs_c_sl, re_ic)
-                        qc_eff_c, qi_eff_c = _scale_cloud_for_rad_distill(qc_c, qi_lw_c, re_lc, re_ic)
+                        tau_abs_c_sl = torch.clamp(aero_opt_cell[0][:, c0:c1] - aero_opt_cell[1][:, c0:c1], min=0.0) if aero_opt_cell is not None else None
+                        asym_c_sl = aero_opt_cell[2][:, c0:c1] if aero_opt_cell is not None else None
+                        tau_lw_c_sl = aero_opt_cell[3][:, c0:c1] if aero_opt_cell is not None else None
                         x_rc, cp_rc, s_inc_rc = extract_rad_distill_features(
-                            pres_c, temp_c, dz_c_sl, rho_c, qv_c, qc_eff_c, qi_eff_c,
+                            pres_c, temp_c, dz_c_sl, rho_c, qv_c, qc_c, qi_lw_c,
                             t_rad_in[s0:s1], alb_vd[s0:s1], alb_vf[s0:s1], alb_nd[s0:s1], alb_nf[s0:s1],
                             emiss_in[s0:s1], mu0_sub[s0:s1], s_toa_sub[s0:s1],
                             co2_ppmv=co2_rad_now, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now,
-                            o3_vmr_c=o3_c_sl, q_dust_c=qd_c_sl, tau_aero_sw_c=tau_c_sl,
+                            o3_vmr_c=o3_c_sl, q_dust_c=qd_c_sl,
+                            tau_aero_sw_c=tau_c_sl, tau_aero_abs_sw_c=tau_abs_c_sl,
+                            asym_aero_sw_c=asym_c_sl, tau_aero_lw_c=tau_lw_c_sl,
+                            re_liq_c=re_lc, re_ice_c=re_ic,
                             cell_sub=n_sub,
                         )
                         rad_stu_out, rad_stu_unc = predict_rad_student_columns(
@@ -5193,6 +5212,9 @@ def step_aoba_model(
                     dz_s = _cell_to_sub(atmos.dz_c[:, s_ridx], n_sr, n_sub)
                     qd_s = _cell_to_sub(q_dust_cell[:, s_ridx], n_sr, n_sub) if q_dust_cell is not None else None
                     tau_aero_s = _cell_to_sub(aero_opt_cell[0][:, s_ridx], n_sr, n_sub) if aero_opt_cell is not None else None
+                    tau_abs_s = _cell_to_sub(torch.clamp(aero_opt_cell[0][:, s_ridx] - aero_opt_cell[1][:, s_ridx], min=0.0), n_sr, n_sub) if aero_opt_cell is not None else None
+                    asym_s = _cell_to_sub(aero_opt_cell[2][:, s_ridx], n_sr, n_sub) if aero_opt_cell is not None else None
+                    tau_lw_s = _cell_to_sub(aero_opt_cell[3][:, s_ridx], n_sr, n_sub) if aero_opt_cell is not None else None
                     if o3_prog_cell is not None:
                         o3_s = _cell_to_sub(o3_prog_cell[:, s_ridx], n_sr, n_sub)
                     elif o3_use_provider:
@@ -5216,15 +5238,15 @@ def step_aoba_model(
                         crm, temp_s, s_sfc, nz, has_crm_stu=has_crm_stu_s, n_sub=n_sub,
                     )
                     qi_lw_s, re_is_stu = _combine_ice_snow_for_radiation(qi_s, qs_s, cfg.re_ice_um)
-                    qc_eff_s, qi_eff_s = _scale_cloud_for_rad_distill(
-                        qc_s, qi_lw_s, re_ls_stu, re_is_stu
-                    )
                     x_rs, cp_rs, s_inc_rs = extract_rad_distill_features(
-                        pres_s, temp_s, dz_s, rho_s, qv_s, qc_eff_s, qi_eff_s,
+                        pres_s, temp_s, dz_s, rho_s, qv_s, qc_s, qi_lw_s,
                         t_rad_in[s_sfc], alb_vd[s_sfc], alb_vf[s_sfc], alb_nd[s_sfc], alb_nf[s_sfc],
                         emiss_in[s_sfc], mu0_sub[s_sfc], s_toa_sub[s_sfc],
                         co2_ppmv=co2_rad_now, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now,
-                        o3_vmr_c=o3_s, q_dust_c=qd_s, tau_aero_sw_c=tau_aero_s,
+                        o3_vmr_c=o3_s, q_dust_c=qd_s,
+                        tau_aero_sw_c=tau_aero_s, tau_aero_abs_sw_c=tau_abs_s,
+                        asym_aero_sw_c=asym_s, tau_aero_lw_c=tau_lw_s,
+                        re_liq_c=re_ls_stu, re_ice_c=re_is_stu,
                     )
                     rad_stu_out, rad_stu_unc = predict_rad_student_columns(
                         model.rad_distill, x_rs, cp_rs, s_inc_rs,
@@ -9117,7 +9139,18 @@ def step_aoba_model(
                             arho_i, athm_i, aqn_i, aqp_i, aqv_i, aqc_i, aqi_i,
                             cqn_i, cw_i, cthm0_i, cqv0_i, cqke_mean_i,
                             uhn_i, vhn_i, dthm_i, dqn_i, t_idx_i, conv_m_i, pool_org_i,
-                        ) = inp
+                        ) = inp[:29]
+                        _ns_i = 29
+                        q_dust_s_i = inp[_ns_i] if _has_dust_t else None
+                        if _has_dust_t:
+                            _ns_i += 1
+                        ccn_a_s_i = inp[_ns_i] if _has_ccn_t else None
+                        if _has_ccn_t:
+                            _ns_i += 1
+                        ccn_3d_s_i = inp[_ns_i] if _has_ccn3d_t else None
+                        if _has_ccn3d_t:
+                            _ns_i += 1
+                        inp_bc_s_i = inp[_ns_i] if _has_inp_bc_t else None
                         qr_cp = q_rad_s_i if int(q_rad_s_i.shape[-1]) == nc else _sub_to_cell(q_rad_s_i, nc, _n_qrad_sub)
                         shf_cp = _sub_to_cell(shf_s_i, nc, n_sub)
                         lhf_cp = _sub_to_cell(lhf_s_i, nc, n_sub)
@@ -9149,6 +9182,9 @@ def step_aoba_model(
                             shf_cp, lhf_cp, ust_cp, tx_cp, ty_cp,
                             is_ocn_cp, mesh.f_cell, dt,
                             subgrid_struct=sstruct, conv_memory=conv_m_i,
+                            ccn_aero_m3=(ccn_3d_s_i if ccn_3d_s_i is not None else ccn_a_s_i),
+                            q_dust=q_dust_s_i,
+                            inp_bc=inp_bc_s_i,
                         )
                         thm_pls = athm_i + dt * qr_cp * (1.0 + C.RV_OVER_RD * aqv_i) / torch.clamp(ex_all, min=1.0e-3)
                         u_m, v_m, thm_m, qn_m, qke_m, _, kh_m, qv_m, qc_m, qi_m = step_mynn_level25(
@@ -9172,8 +9208,12 @@ def step_aoba_model(
                         atmos.rho_d, atmos.theta_m, atmos.q_n, atmos.q_p, atmos.q_v, atmos.q_c, atmos.q_i,
                         _in_qn_4, _in_w_4, crm.theta_m[0], crm.q_v[0], _in_qke_2,
                         u_host_new, v_host_new, dthm_ls, dqn_ls, t_idx, _conv_mem_in, _pool_org_inv,
-                    ]
-                    stu_pre_key = ("super_ossp_pre_student", id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_pool_act, ny_t, nx_t, round(float(dt), 6), _want_kh_iso)
+                    ] + ([atmos.q_dust] if _has_dust_t else []) + ([ccn_aero_cell] if _has_ccn_t else []) + ([ccn_aero_3d] if _has_ccn3d_t else []) + ([inp_bc_3d] if _has_inp_bc_t else [])
+                    stu_pre_key = (
+                        "super_ossp_pre_student", id(mesh), id(vgrid), int(atmos.z_c.data_ptr()),
+                        nz, nc, n_sub, n_pool_act, ny_t, nx_t, round(float(dt), 6), _want_kh_iso,
+                        _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t,
+                    )
                     if can_use_cuda_graph(atmos.rho_d.device):
                         stu_pre_out = run_cuda_graph_cached(
                             stu_pre_key, stu_pre_in, _super_ossp_pre_student_body,
@@ -9257,9 +9297,12 @@ def step_aoba_model(
                             qrad_tc = mean_2d(qrad_pool_i)
                             x_t, ex_tp, _ = extract_crm_distill_features(
                                 rho_tp, thm_tp, qv_tp, qc_tp, qi_tp, qp_tp,
-                                uhn_t, vhn_t, dz_c_t_i, dthm_t_i, dqn_t_i, qrad_tc,
+                                uhn_t, vhn_t, dz_c_t_i, dthm_t_ls, dqn_t_ls, qrad_tc,
                                 shf_cp_t, lhf_cp_t, ust_cp_t, tx_cp_t, ty_cp_t, is_ocn_cp_t,
                                 f_t_i, dt, subgrid_struct=sstruct_t_i, conv_memory=conv_m_t_i,
+                                ccn_aero_m3=(ccn_3d_t_i if ccn_3d_t_i is not None else ccn_a_t_i),
+                                q_dust=q_dust_t_i,
+                                inp_bc=inp_bc_t_i,
                             )
                             thm_plst = thm_tp + dt * qrad_tc * (1.0 + C.RV_OVER_RD * qv_tp) / torch.clamp(ex_tp, min=1.0e-3)
                             u_mt, v_mt, thm_mt, qn_mt, _, _, _, qv_mt, qc_mt, qi_mt = step_mynn_level25(
@@ -9719,6 +9762,9 @@ def step_aoba_model(
                         shf_cp, lhf_cp, ust_cp, tx_cp, ty_cp,
                         is_ocn_cp, mesh.f_cell, dt,
                         subgrid_struct=sstruct, conv_memory=conv_m_i,
+                        ccn_aero_m3=(ccn_3d_i if ccn_3d_i is not None else ccn_a_i),
+                        q_dust=q_dust_i,
+                        inp_bc=inp_bc_i,
                     )
                     thm_pls = athm_i + dt * qr_cp * (1.0 + C.RV_OVER_RD * aqv_i) / torch.clamp(ex_all, min=1.0e-3)
                     qke_hi = cqke_mean_i
@@ -9775,11 +9821,18 @@ def step_aoba_model(
                     x_t, ex_tp, _ = extract_crm_distill_features(
                         rho_tp, thm_tp, qv_tp, qc_tp, qi_tp, qp_tp,
                         uhn_i[:, t_idx_i], vhn_i[:, t_idx_i], atmos.dz_c[:, t_idx_i],
-                        dthm_i[:, t_idx_i], dqn_i[:, t_idx_i], qrad_tc,
+                        dthm_t_ls, dqn_t_ls, qrad_tc,
                         shf_cp[t_idx_i], lhf_cp[t_idx_i], ust_cp[t_idx_i],
                         tx_cp[t_idx_i], ty_cp[t_idx_i], is_ocn_cp[t_idx_i],
                         mesh.f_cell[t_idx_i], dt,
                         subgrid_struct=sstruct[t_idx_i], conv_memory=conv_m_i[t_idx_i],
+                        ccn_aero_m3=(
+                            ccn_3d_i[:, t_idx_i]
+                            if ccn_3d_i is not None
+                            else (ccn_a_i[t_idx_i] if ccn_a_i is not None else None)
+                        ),
+                        q_dust=(q_dust_i[:, t_idx_i] if q_dust_i is not None else None),
+                        inp_bc=(inp_bc_i[:, t_idx_i] if inp_bc_i is not None else None),
                     )
                     thm_plst = thm_tp + dt * qrad_tc * (1.0 + C.RV_OVER_RD * qv_tp) / torch.clamp(ex_tp, min=1.0e-3)
                     u_mt, v_mt, thm_mt, qn_mt, _, _, _, qv_mt, qc_mt, qi_mt = step_mynn_level25(
@@ -10066,6 +10119,9 @@ def step_aoba_model(
                     is_ocn_cell_pre, mesh.f_cell, dt,
                     subgrid_struct=subgrid_struct_sd,
                     conv_memory=conv_mem_sd,
+                    ccn_aero_m3=(ccn_aero_3d if ccn_aero_3d is not None else ccn_aero_cell),
+                    q_dust=(atmos.q_dust if (cfg.enable_dust and atmos.q_dust is not None) else None),
+                    inp_bc=inp_bc_3d,
                 )
                 thm_post_ls_sd = thm_pre_sd + dt * q_rad_cell_pre * (1.0 + C.RV_OVER_RD * qv_pre_sd) / torch.clamp(exner_all_sd, min=1.0e-3)
                 sparse_warmup_crm = (ny > 1 and nx > 1 and m_crm > 100_000)
@@ -10201,12 +10257,19 @@ def step_aoba_model(
                         x_t_sd, exner_t_pre, _ = extract_crm_distill_features(
                             rho_t_pre, thm_t_pre, qv_t_pre, qc_t_pre, qi_t_pre, qp_t_pre,
                             u_host_new[:, t_idx], v_host_new[:, t_idx], atmos.dz_c[:, t_idx],
-                            dthm_ls[:, t_idx], dqn_ls[:, t_idx], q_rad_t_cell,
+                            dthm_t_ls, dqn_t_ls, q_rad_t_cell,
                             shf_cell_pre[t_idx], lhf_cell_pre[t_idx], ustar_cell_pre[t_idx],
                             tx_cell_pre[t_idx], ty_cell_pre[t_idx], is_ocn_cell_pre[t_idx],
                             mesh.f_cell[t_idx], dt,
                             subgrid_struct=subgrid_struct_sd[t_idx],
                             conv_memory=conv_mem_sd[t_idx],
+                            ccn_aero_m3=(
+                                ccn_aero_3d[:, t_idx]
+                                if ccn_aero_3d is not None
+                                else (ccn_aero_cell[t_idx] if ccn_aero_cell is not None else None)
+                            ),
+                            q_dust=(atmos.q_dust[:, t_idx] if (cfg.enable_dust and atmos.q_dust is not None) else None),
+                            inp_bc=(inp_bc_3d[:, t_idx] if inp_bc_3d is not None else None),
                         )
                         thm_post_ls_t = thm_t_pre + dt * q_rad_t_cell * (1.0 + C.RV_OVER_RD * qv_t_pre) / torch.clamp(exner_t_pre, min=1.0e-3)
                         (
@@ -10896,7 +10959,6 @@ def step_aoba_model(
                                 dt=dt,
                                 only_means=False,
                             )
-                            _did_fused_stu_nc_ni = True
                         else:
                             dispatch_crm_student_tile_update_metal(
                                 atmos_rho=atmos.rho_d,
@@ -10982,7 +11044,6 @@ def step_aoba_model(
                                 dt=dt,
                                 only_means=True,
                             )
-                            _did_fused_stu_nc_ni = True
                     else:
                         dispatch_crm_student_tile_update_metal(
                             atmos_rho=atmos.rho_d,
@@ -11301,11 +11362,12 @@ def step_aoba_model(
                     crm.n_c = crm.n_c.contiguous().clone()
                 if (not crm.n_i.is_contiguous()) or crm.n_i._base is not None:
                     crm.n_i = crm.n_i.contiguous().clone()
-                n_act_4d = (alpha_n_sd * n_act_n).unsqueeze(-1).unsqueeze(-1)
+                inv_rho_sd_n = 1.0 / torch.clamp(atmos.rho_d, min=0.05)
+                n_act_4d = (alpha_n_sd * n_act_n * inv_rho_sd_n).unsqueeze(-1).unsqueeze(-1)
                 crm.n_c.mul_(keep_n_sd).add_(torch.where(crm.q_c > 1.0e-7, n_act_4d, 0.0))
                 torch.maximum(crm.n_c, crm.q_c * (1.0 / 4.2e-12), out=crm.n_c)
                 crm.n_c.clamp_(min=0.0, max=1.0e10)
-                n_inp_4d = (alpha_n_sd * n_inp_n).unsqueeze(-1).unsqueeze(-1)
+                n_inp_4d = (alpha_n_sd * n_inp_n * inv_rho_sd_n).unsqueeze(-1).unsqueeze(-1)
                 crm.n_i.mul_(keep_n_sd).add_(torch.where(crm.q_i > 1.0e-8, n_inp_4d, 0.0))
                 torch.maximum(crm.n_i, crm.q_i * (1.0 / 1.6e-10), out=crm.n_i)
                 crm.n_i.clamp_(min=0.0, max=1.0e9)

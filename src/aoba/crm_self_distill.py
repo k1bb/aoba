@@ -152,7 +152,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
 CRM_DISTILL_CLOSURE_VERSION: int = 64  # Bump whenever closure parameterization/semantics change
-_N_PROF_IN = 14      # 14 vertical profile channels per level
+_N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
 _N_PROF_OUT = 10     # (d_temp_raw, d_qn_raw, d_qp_raw, logit_fc, logit_fi, d_u_raw, d_v_raw, logit_fcld, logit_ret, logit_fout_plume)
@@ -348,8 +348,11 @@ def extract_crm_distill_features(
     sub_org_qn_std: torch.Tensor | None = None,  # legacy fallback when subgrid_struct is omitted
     sub_org_w_rms: torch.Tensor | None = None,   # legacy fallback when subgrid_struct is omitted
     conv_memory: torch.Tensor | None = None,     # [N, 4] train-test-invariant prognostic lifecycle memory
+    ccn_aero_m3: torch.Tensor | None = None,     # [nz, N] or [N] activated aerosol CCN [m^-3]
+    q_dust: torch.Tensor | None = None,          # [nz, N] mineral dust mixing ratio [kg kg^-1]
+    inp_bc: torch.Tensor | None = None,          # [nz, N] black-carbon INP enhancement factor [-]
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build flat dimensionless map-free input `[N, 14*nz + 23]` plus `(exner, temp)` `[nz, N]`."""
+    """Build flat dimensionless map-free input `[N, 17*nz + 23]` plus `(exner, temp)` `[nz, N]`."""
     nz, n_col = rho_d.shape
     if subgrid_struct is None:
         struct_mat = torch.zeros((n_col, _N_STRUCT_IN), device=rho_d.device, dtype=rho_d.dtype)
@@ -375,6 +378,7 @@ def extract_crm_distill_features(
             u=u, v=v, dz_c=dz_c, dthm_ls=dthm_ls, dqn_ls=dqn_ls, q_rad=q_rad,
             shf=shf, lhf=lhf, u_star=u_star, tau_x=tau_x, tau_y=tau_y,
             is_ocean=is_ocean, f_cor=f_cor, struct_mat=struct_clean.contiguous(), dt=dt,
+            ccn_aero_m3=ccn_aero_m3, q_dust=q_dust, inp_bc=inp_bc,
         )
 
     pres, exner, temp = diagnose_pressure_temperature(rho_d, theta_m, q_v)
@@ -386,6 +390,24 @@ def extract_crm_distill_features(
     th_l = t_li / torch.clamp(exner, min=0.005)
     qs = torch.clamp(qsat_mixed_val(t_li, pres), min=1.0e-7, max=0.2)
     rh_tot = torch.clamp(qn_tot / qs, min=0.0, max=2.0)
+
+    if ccn_aero_m3 is not None:
+        ccn_t = ccn_aero_m3.to(device=rho_d.device, dtype=rho_d.dtype)
+        if ccn_t.ndim == 1:
+            ccn_t = ccn_t.unsqueeze(0).expand(nz, n_col)
+        ccn_ch = torch.log1p(torch.clamp(ccn_t * 1.0e-6, min=0.0, max=5000.0) * 0.01)
+    else:
+        ccn_ch = torch.zeros_like(rho_d)
+    dust_ch = (
+        torch.log1p(torch.clamp(q_dust.to(device=rho_d.device, dtype=rho_d.dtype), min=0.0) * 1.0e6)
+        if q_dust is not None
+        else torch.zeros_like(rho_d)
+    )
+    inp_bc_ch = (
+        torch.clamp(inp_bc.to(device=rho_d.device, dtype=rho_d.dtype), min=0.0, max=2.0)
+        if inp_bc is not None
+        else torch.zeros_like(rho_d)
+    )
 
     prof = torch.stack([
         (t_li - 250.0) * 0.02,
@@ -402,7 +424,10 @@ def extract_crm_distill_features(
         torch.clamp(dqn_ls * dt * 1.0e3, -10.0, 10.0),
         torch.clamp(q_rad * 86400.0, -30.0, 30.0) * 0.1,
         torch.log(torch.clamp(dz_c, min=10.0) * 2.0e-3),
-    ], dim=0)  # [14, nz, N]
+        ccn_ch,
+        dust_ch,
+        inp_bc_ch,
+    ], dim=0)  # [17, nz, N]
 
     sfc_base = torch.stack([
         torch.clamp(shf * 5.0e-3, -5.0, 5.0),
@@ -414,7 +439,7 @@ def extract_crm_distill_features(
         torch.clamp(f_cor.abs() * 1.0e4, 0.0, 5.0),
     ], dim=1)  # [N, 7]
 
-    # Flatten to [N, 14*nz + 23] for 100% dense BLAS GEMM / Tensor-Core execution
+    # Flatten to [N, 17*nz + 23] for 100% dense BLAS GEMM / Tensor-Core execution
     prof_flat = prof.permute(2, 0, 1).reshape(n_col, _N_PROF_IN * nz)
     x = torch.cat([prof_flat, sfc_base, struct_clean], dim=1).contiguous()
     return x, exner, temp
@@ -2302,7 +2327,7 @@ def init_crm_self_distill_state(
     for p in ema_net.parameters():
         p.requires_grad_(False)
     ema_net.eval()
-    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2, betas=(0.5, 0.99))
+    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-4, betas=(0.5, 0.99))
     replay = GPUReplayBuffer(capacity=replay_size, nz=nz, device=device, ny=ny, nx=nx)
     # Quasi-uniform spatial cohort hash across all latitudes/longitudes (coprime Knuth multiplier)
     if global_cell_ids is not None:
@@ -4024,10 +4049,10 @@ def read_distill_shadow_metrics(
 # ---------------------------------------------------------------------------
 # 5. Paired Online Per-Subcolumn ICA Radiation Self-Distillation
 # ---------------------------------------------------------------------------
-_N_RAD_PROF_IN = 9    # (temp, ln_p, qv, qc_eff, qi_eff, dm_dry, o3, q_dust, tau_aero_sw)
+_N_RAD_PROF_IN = 14   # (temp, ln_p, qv, qc, qi, dm_dry, o3, q_dust, tau_aero_sw, tau_abs_sw, asym_sw, tau_lw, log_re_l, log_re_i)
 _N_RAD_SCAL_IN = 16   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot, cfc12, inv_mu, log_cwp_slant)
 _N_RAD_SCAL_OUT = 7   # (tau_1d, sw1_dif_f, tau_2d, sw2_dif_f, sw_atm_f, lw_dn_raw, olr_raw)
-RAD_FEATURE_VERSION: int = 2
+RAD_FEATURE_VERSION: int = 3
 RAD_CLOSURE_VERSION: int = 6
 RAD_READY_RMSE_OLR: float = 10.0
 RAD_READY_RMSE_ASR: float = 15.0
@@ -4057,9 +4082,14 @@ def extract_rad_distill_features(
     o3_vmr_c: torch.Tensor | None = None,
     q_dust_c: torch.Tensor | None = None,
     tau_aero_sw_c: torch.Tensor | None = None,
+    tau_aero_abs_sw_c: torch.Tensor | None = None,
+    asym_aero_sw_c: torch.Tensor | None = None,
+    tau_aero_lw_c: torch.Tensor | None = None,
+    re_liq_c: float | torch.Tensor | None = None,
+    re_ice_c: float | torch.Tensor | None = None,
     cell_sub: int = 1,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build flat dimensionless per-subcolumn ICA radiation features `[M, 9*nz + 16]` plus `(cp_layer, s_inc)`."""
+    """Build flat dimensionless per-subcolumn ICA radiation features `[M, 14*nz + 16]` plus `(cp_layer, s_inc)`."""
     co2_f = math.log(max(float(co2_ppmv), 1.0) / 284.317)
     ch4_f = math.log(max(float(ch4_ppmv), 0.01) / 0.80825)
     n2o_f = math.log(max(float(n2o_ppmv), 0.01) / 0.27302)
@@ -4072,6 +4102,8 @@ def extract_rad_distill_features(
             emiss_sfc=emiss_sfc, mu0=mu0, s_toa=s_toa,
             co2_f=co2_f, ch4_f=ch4_f, n2o_f=n2o_f, cfc12_f=cfc12_f,
             o3_vmr_c=o3_vmr_c, q_dust_c=q_dust_c, tau_aero_sw_c=tau_aero_sw_c,
+            tau_aero_abs_sw_c=tau_aero_abs_sw_c, asym_aero_sw_c=asym_aero_sw_c,
+            tau_aero_lw_c=tau_aero_lw_c, re_liq_c=re_liq_c, re_ice_c=re_ice_c,
             cell_sub=cell_sub,
         )
 
@@ -4081,13 +4113,20 @@ def extract_rad_distill_features(
     cs = max(int(cell_sub), 1)
     if cs > 1:
         def _maybe_exp(arr: torch.Tensor | None) -> torch.Tensor | None:
-            if arr is not None and int(arr.shape[1]) * cs == m_col:
+            if arr is not None and arr.ndim == 2 and int(arr.shape[1]) * cs == m_col:
                 return arr.unsqueeze(-1).expand(nz, -1, cs).reshape(nz, m_col)
             return arr
         dz_c = _maybe_exp(dz_c)  # type: ignore[assignment]
         o3_vmr_c = _maybe_exp(o3_vmr_c)
         q_dust_c = _maybe_exp(q_dust_c)
         tau_aero_sw_c = _maybe_exp(tau_aero_sw_c)
+        tau_aero_abs_sw_c = _maybe_exp(tau_aero_abs_sw_c)
+        asym_aero_sw_c = _maybe_exp(asym_aero_sw_c)
+        tau_aero_lw_c = _maybe_exp(tau_aero_lw_c)
+        if isinstance(re_liq_c, torch.Tensor):
+            re_liq_c = _maybe_exp(re_liq_c)
+        if isinstance(re_ice_c, torch.Tensor):
+            re_ice_c = _maybe_exp(re_ice_c)
 
     dm_dry = torch.clamp(rho_d_c * dz_c, min=1.0e-6)
     cp_layer = C.CP_D * dm_dry  # [nz, M] J m^-2 K^-1
@@ -4097,6 +4136,28 @@ def extract_rad_distill_features(
     o3_ch = torch.log1p(torch.clamp(o3_vmr_c, min=0.0) * 1.0e6) if o3_vmr_c is not None else torch.zeros_like(pres_c)
     dust_ch = torch.log1p(torch.clamp(q_dust_c, min=0.0) * 1.0e6) if q_dust_c is not None else torch.zeros_like(pres_c)
     aero_ch = torch.log1p(torch.clamp(tau_aero_sw_c, min=0.0) * 10.0) if tau_aero_sw_c is not None else torch.zeros_like(pres_c)
+    abs_sw_ch = torch.log1p(torch.clamp(tau_aero_abs_sw_c, min=0.0) * 100.0) if tau_aero_abs_sw_c is not None else torch.zeros_like(pres_c)
+    if asym_aero_sw_c is not None and tau_aero_sw_c is not None:
+        asym_sw_ch = torch.where(
+            tau_aero_sw_c > 1.0e-9,
+            torch.clamp(asym_aero_sw_c, 0.0, 1.0),
+            torch.zeros_like(pres_c),
+        )
+    else:
+        asym_sw_ch = torch.zeros_like(pres_c)
+    aero_lw_ch = torch.log1p(torch.clamp(tau_aero_lw_c, min=0.0) * 100.0) if tau_aero_lw_c is not None else torch.zeros_like(pres_c)
+    if re_liq_c is None:
+        rel_ch = torch.zeros_like(pres_c)
+    elif isinstance(re_liq_c, torch.Tensor):
+        rel_ch = torch.log(torch.clamp(re_liq_c.to(device=dev, dtype=dtype), min=2.0, max=60.0) / 10.0)
+    else:
+        rel_ch = torch.full_like(pres_c, math.log(min(max(float(re_liq_c), 2.0), 60.0) / 10.0))
+    if re_ice_c is None:
+        rei_ch = torch.zeros_like(pres_c)
+    elif isinstance(re_ice_c, torch.Tensor):
+        rei_ch = torch.log(torch.clamp(re_ice_c.to(device=dev, dtype=dtype), min=5.0, max=200.0) / 30.0)
+    else:
+        rei_ch = torch.full_like(pres_c, math.log(min(max(float(re_ice_c), 5.0), 200.0) / 30.0))
 
     prof = torch.stack([
         torch.clamp((temp_c - 250.0) * 0.02, -5.0, 5.0),
@@ -4108,7 +4169,12 @@ def extract_rad_distill_features(
         o3_ch,
         dust_ch,
         aero_ch,
-    ], dim=0)  # [9, nz, M]
+        abs_sw_ch,
+        asym_sw_ch,
+        aero_lw_ch,
+        rel_ch,
+        rei_ch,
+    ], dim=0)  # [14, nz, M]
 
     day_mask = (mu0 > 1.0e-4).to(dtype)
     inv_mu = torch.where(
@@ -4506,7 +4572,7 @@ def init_rad_self_distill_state(
     for p in ema_net.parameters():
         p.requires_grad_(False)
     ema_net.eval()
-    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2, betas=(0.5, 0.99))
+    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-4, betas=(0.5, 0.99))
     replay = GPURadReplayBuffer(capacity=replay_size, nz=nz, device=device)
     if global_cell_ids is not None:
         cell_ids = global_cell_ids.to(device=device, dtype=torch.int64).reshape(-1)
@@ -4704,8 +4770,8 @@ def train_rad_student_online(
     is_rad_steady = (
         state.steps_seen >= max(state.warmup_steps + 40, 40)
         and state.grad_updates >= 2400
-        and state.ema_val_rmse_olr < 3.5
-        and state.ema_val_rmse_asr < 10.0
+        and state.ema_val_rmse_olr < 2.5
+        and state.ema_val_rmse_asr < 4.5
     )
     high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
 
@@ -4725,6 +4791,10 @@ def train_rad_student_online(
         n_steps = 2
         target_lr = (0.50 if high_err else 0.35) * state.base_lr
         rad_ema_d = 0.90
+    elif high_err:
+        n_steps = 8
+        target_lr = 0.75 * state.base_lr
+        rad_ema_d = 0.85
     elif is_rad_steady:
         n_steps = min(max(n_steps, 2), 2)
         eff_batch = int(batch_size)
@@ -4732,9 +4802,9 @@ def train_rad_student_online(
         target_lr = 0.07 * state.base_lr
         rad_ema_d = float(state.ema_decay)
     else:
-        n_steps = 2
-        target_lr = 0.25 * state.base_lr
-        rad_ema_d = 0.90
+        n_steps = 4
+        target_lr = 0.35 * state.base_lr
+        rad_ema_d = 0.88
 
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 

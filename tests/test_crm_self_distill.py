@@ -851,7 +851,7 @@ def test_continual_learning_adaptive_lr_and_weight_decay() -> None:
             pgs = st.optimizer.param_groups
             exp_n = 2
             assert len(pgs) == exp_n
-            assert abs(pgs[0]["weight_decay"] - 1.0e-2) < 1.0e-9
+            assert abs(pgs[0]["weight_decay"] - 1.0e-4) < 1.0e-9
             assert pgs[1]["weight_decay"] == 0.0
             assert all(p.ndim >= 2 for p in pgs[0]["params"])
             assert all(p.ndim < 2 for p in pgs[1]["params"])
@@ -874,7 +874,7 @@ def test_continual_learning_adaptive_lr_and_weight_decay() -> None:
                 p.grad = torch.zeros_like(p)
             crm_sd.optimizer.step()
         w1 = sum(float(p.float().pow(2).sum().item()) for p in crm_sd.optimizer.param_groups[0]["params"]) ** 0.5
-        assert w1 < w0 * 0.9995, f"2D weight decay failed to shrink bloated weights on {dev}: {w0:.3f} -> {w1:.3f}"
+        assert w1 < w0 * 0.999995, f"2D weight decay failed to shrink bloated weights on {dev}: {w0:.6f} -> {w1:.6f}"
     print("  [PASS] Continual-learning selective 2D weight decay & adaptive LR (CPU & MPS)")
 
 
@@ -959,7 +959,8 @@ def test_scvt_convective_memory_advection_and_plume_anvil_parity() -> None:
             )
             loss.backward()
             assert m_up_c.grad is not None and torch.isfinite(m_up_c.grad).all()
-            eps = 1.0e-2
+            # eps=5e-2 (0.1% of m_up=50) avoids float32 ULP quantization on loss ~ 1e4
+            eps = 5.0e-2
             with torch.no_grad():
                 m_p = m_up_c.detach().clone(); m_p[3, 1] += eps
                 m_n = m_up_c.detach().clone(); m_n[3, 1] -= eps
@@ -2328,6 +2329,158 @@ def test_apply_exact_conservation_closure_multihead_no_grad() -> None:
         assert both["q_c"].shape == (nz, 2 * b)
         assert torch.allclose(both["q_c"], torch.cat([h0["q_c"], h1["q_c"]], dim=1), atol=1.0e-6)
         assert torch.allclose(both["precip_rain"], torch.cat([h0["precip_rain"], h1["precip_rain"]], dim=0), atol=1.0e-6)
+
+
+def test_crm_17ch_and_rad_14ch_feature_parity() -> None:
+    """Verify 17-ch CRM and 14-ch Rad feature extraction CPU/GPU parity with aerosol and radius inputs."""
+    from aoba.crm_self_distill import (
+        RAD_FEATURE_VERSION,
+        extract_crm_distill_features,
+        extract_rad_distill_features,
+    )
+
+    assert RAD_FEATURE_VERSION == 3
+    torch.manual_seed(7)
+    nz, n_col, cs = 10, 35, 2
+    m_col = n_col * cs
+
+    rho_d = torch.full((nz, n_col), 0.9)
+    theta_m = torch.linspace(298.0, 340.0, nz).unsqueeze(1).expand(nz, n_col).clone()
+    q_v = torch.full((nz, n_col), 0.006)
+    q_c = torch.full((nz, n_col), 2.0e-5)
+    q_i = torch.full((nz, n_col), 1.0e-5)
+    q_p = torch.full((nz, n_col), 1.0e-6)
+    u = torch.randn((nz, n_col)) * 5.0
+    v = torch.randn((nz, n_col)) * 5.0
+    dz = torch.full((nz, n_col), 1000.0)
+    dthm_ls = torch.randn((nz, n_col)) * 1.0e-4
+    dqn_ls = torch.randn((nz, n_col)) * 1.0e-7
+    q_rad = torch.randn((nz, n_col)) * 1.0e-5
+    z1 = torch.zeros(n_col)
+    f_cor = torch.full((n_col,), 1.0e-4)
+    ccn_3d = torch.rand((nz, n_col)) * 5.0e8
+    ccn_1d = torch.rand((n_col,)) * 4.0e8
+    q_dust = torch.rand((nz, n_col)) * 2.0e-6
+    inp_bc = torch.rand((nz, n_col)) * 1.5
+
+    x_c3, ex_c3, t_c3 = extract_crm_distill_features(
+        rho_d, theta_m, q_v, q_c, q_i, q_p, u, v, dz, dthm_ls, dqn_ls, q_rad,
+        z1, z1, z1, z1, z1, z1, f_cor, 720.0,
+        ccn_aero_m3=ccn_3d, q_dust=q_dust, inp_bc=inp_bc,
+    )
+    assert x_c3.shape == (n_col, 17 * nz + 23)
+    x_c1, _, _ = extract_crm_distill_features(
+        rho_d, theta_m, q_v, q_c, q_i, q_p, u, v, dz, dthm_ls, dqn_ls, q_rad,
+        z1, z1, z1, z1, z1, z1, f_cor, 720.0,
+        ccn_aero_m3=ccn_1d, q_dust=None, inp_bc=None,
+    )
+    assert x_c1.shape == (n_col, 17 * nz + 23)
+    assert torch.allclose(x_c1[:, 15 * nz : 17 * nz], torch.zeros((n_col, 2 * nz)))
+
+    # Radiation 14-ch inputs (cell-level aerosols + subcol radii)
+    pres_r = torch.linspace(98000.0, 12000.0, nz).unsqueeze(1).expand(nz, m_col).clone()
+    temp_r = torch.linspace(292.0, 215.0, nz).unsqueeze(1).expand(nz, m_col).clone()
+    dz_r = torch.full((nz, n_col), 1000.0)
+    rho_r = pres_r / (C.R_D * temp_r)
+    qv_r = torch.full((nz, m_col), 0.004)
+    qc_r = torch.full((nz, m_col), 3.0e-5)
+    qi_r = torch.full((nz, m_col), 1.0e-5)
+    t_sfc = torch.full((m_col,), 294.0)
+    alb = torch.full((m_col,), 0.18)
+    emiss = torch.full((m_col,), 0.98)
+    mu0 = torch.linspace(0.0, 0.9, m_col)
+    s_toa = torch.full((m_col,), 1361.0)
+    tau_sw = torch.rand((nz, n_col)) * 0.05
+    tau_sw[0, 0] = 0.0  # verify asym zero-gating when tau_sw <= 1e-9
+    tau_abs = torch.rand((nz, n_col)) * 0.01
+    asym = torch.rand((nz, n_col)) * 0.9
+    tau_lw = torch.rand((nz, n_col)) * 0.008
+    re_l = torch.linspace(6.0, 24.0, nz).unsqueeze(1).expand(nz, m_col).clone()
+    re_i = torch.linspace(20.0, 80.0, nz).unsqueeze(1).expand(nz, m_col).clone()
+
+    xr_cpu, cpr_cpu, sir_cpu = extract_rad_distill_features(
+        pres_r, temp_r, dz_r, rho_r, qv_r, qc_r, qi_r, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa,
+        co2_ppmv=284.317, tau_aero_sw_c=tau_sw, tau_aero_abs_sw_c=tau_abs,
+        asym_aero_sw_c=asym, tau_aero_lw_c=tau_lw, re_liq_c=re_l, re_ice_c=re_i, cell_sub=cs,
+    )
+    assert xr_cpu.shape == (m_col, 14 * nz + 16)
+    assert float(xr_cpu[0, 10 * nz].item()) == 0.0
+    assert float(xr_cpu[0, 12 * nz : 13 * nz].abs().max().item()) > 0.0
+
+    if torch.backends.mps.is_available() or torch.cuda.is_available():
+        gdev = torch.device("cuda" if torch.cuda.is_available() else "mps")
+        x_g3, ex_g3, t_g3 = extract_crm_distill_features(
+            rho_d.to(gdev), theta_m.to(gdev), q_v.to(gdev), q_c.to(gdev), q_i.to(gdev), q_p.to(gdev),
+            u.to(gdev), v.to(gdev), dz.to(gdev), dthm_ls.to(gdev), dqn_ls.to(gdev), q_rad.to(gdev),
+            z1.to(gdev), z1.to(gdev), z1.to(gdev), z1.to(gdev), z1.to(gdev), z1.to(gdev),
+            f_cor.to(gdev), 720.0,
+            ccn_aero_m3=ccn_3d.to(gdev), q_dust=q_dust.to(gdev), inp_bc=inp_bc.to(gdev),
+        )
+        assert torch.allclose(x_g3.cpu(), x_c3, atol=1.0e-4)
+        assert torch.allclose(ex_g3.cpu(), ex_c3, atol=1.0e-5)
+        assert torch.allclose(t_g3.cpu(), t_c3, atol=1.0e-4)
+
+        x_g1, _, _ = extract_crm_distill_features(
+            rho_d.to(gdev), theta_m.to(gdev), q_v.to(gdev), q_c.to(gdev), q_i.to(gdev), q_p.to(gdev),
+            u.to(gdev), v.to(gdev), dz.to(gdev), dthm_ls.to(gdev), dqn_ls.to(gdev), q_rad.to(gdev),
+            z1.to(gdev), z1.to(gdev), z1.to(gdev), z1.to(gdev), z1.to(gdev), z1.to(gdev),
+            f_cor.to(gdev), 720.0,
+            ccn_aero_m3=ccn_1d.to(gdev), q_dust=None, inp_bc=None,
+        )
+        assert torch.allclose(x_g1.cpu(), x_c1, atol=1.0e-4)
+
+        xr_g, cpr_g, sir_g = extract_rad_distill_features(
+            pres_r.to(gdev), temp_r.to(gdev), dz_r.to(gdev), rho_r.to(gdev),
+            qv_r.to(gdev), qc_r.to(gdev), qi_r.to(gdev), t_sfc.to(gdev),
+            alb.to(gdev), alb.to(gdev), alb.to(gdev), alb.to(gdev),
+            emiss.to(gdev), mu0.to(gdev), s_toa.to(gdev),
+            co2_ppmv=284.317,
+            tau_aero_sw_c=tau_sw.to(gdev), tau_aero_abs_sw_c=tau_abs.to(gdev),
+            asym_aero_sw_c=asym.to(gdev), tau_aero_lw_c=tau_lw.to(gdev),
+            re_liq_c=re_l.to(gdev), re_ice_c=re_i.to(gdev), cell_sub=cs,
+        )
+        assert torch.allclose(xr_g.cpu(), xr_cpu, atol=1.0e-4)
+        assert torch.allclose(cpr_g.cpu(), cpr_cpu, atol=1.0e-3)
+        assert torch.allclose(sir_g.cpu(), sir_cpu, atol=1.0e-3)
+
+        # Scalar re_liq / re_ice parity
+        xr_sc_cpu, _, _ = extract_rad_distill_features(
+            pres_r, temp_r, dz_r, rho_r, qv_r, qc_r, qi_r, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa,
+            co2_ppmv=284.317, re_liq_c=14.0, re_ice_c=45.0, cell_sub=cs,
+        )
+        xr_sc_g, _, _ = extract_rad_distill_features(
+            pres_r.to(gdev), temp_r.to(gdev), dz_r.to(gdev), rho_r.to(gdev),
+            qv_r.to(gdev), qc_r.to(gdev), qi_r.to(gdev), t_sfc.to(gdev),
+            alb.to(gdev), alb.to(gdev), alb.to(gdev), alb.to(gdev),
+            emiss.to(gdev), mu0.to(gdev), s_toa.to(gdev),
+            co2_ppmv=284.317, re_liq_c=14.0, re_ice_c=45.0, cell_sub=cs,
+        )
+        assert torch.allclose(xr_sc_g.cpu(), xr_sc_cpu, atol=1.0e-4)
+
+
+def test_rad_online_post2400_high_err_lr_boost() -> None:
+    """Verify post-2400 high OLR/ASR error triggers high-LR rapid adaptation instead of steady mode."""
+    from aoba.crm_self_distill import init_rad_self_distill_state, train_rad_student_online
+
+    nz, b = 8, 96
+    dev = torch.device("cpu")
+    st = init_rad_self_distill_state(n_cells=b, nz=nz, device=dev, replay_size=512, lr=2.0e-3)
+    st.steps_seen = 100
+    st.grad_updates = 2600
+    st.ema_val_rmse_olr = 15.0
+    st.ema_val_rmse_asr = 22.0
+    d_in = st.net.d_in
+    x = torch.zeros((b, d_in))
+    cp = torch.full((b, nz), 1.0e6)
+    cs = torch.zeros((b, 8))
+    cs[:, 5] = 0.98
+    cs[:, 6] = 290.0
+    tq = torch.zeros((b, nz))
+    ts = torch.zeros((b, 7))
+    ts[:, 5] = 240.0
+    train_rad_student_online(st, x, cp, cs, tq, ts, n_grad_steps=2, batch_size=32)
+    assert abs(float(st._last_lr) - 0.75 * float(st.base_lr)) < 1.0e-7
+    assert int(st.grad_updates) == 2608
 
 
 if __name__ == "__main__":

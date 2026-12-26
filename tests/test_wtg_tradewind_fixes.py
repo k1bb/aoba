@@ -253,7 +253,7 @@ def test_a3_rad_slant_airmass_closure_and_convergence_gating() -> None:
         pres, temp, dz, rho, qv, qc, qi, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa, co2_ppmv=284.3,
     )
     assert _N_RAD_SCAL_IN == 16
-    assert x_cpu.shape == (m, 9 * nz + 16)
+    assert x_cpu.shape == (m, 14 * nz + 16)
     # Night column (mu0 == 0) has zero inv_mu and zero slant CWP path
     assert float(x_cpu[3, -2]) == 0.0 and float(x_cpu[3, -1]) == 0.0
     assert float(x_cpu[2, -2]) > float(x_cpu[0, -2])

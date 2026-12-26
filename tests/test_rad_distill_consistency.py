@@ -88,8 +88,22 @@ def test_train_rad_student_online_mature_lr_and_steps_cap() -> None:
     state.ema_val_rmse_asr = 30.0
     g1 = state.grad_updates
     train_rad_student_online(state, x_f, cp_b, cs_b, tqr_b, ts_b, n_grad_steps=4, batch_size=64)
-    assert state.grad_updates - g1 == 2
-    assert abs(state._last_lr - 0.25 * state.base_lr) < 1.0e-9
+    assert state.grad_updates - g1 == 8
+    assert abs(state._last_lr - 0.75 * state.base_lr) < 1.0e-9
+
+    state.ema_val_rmse_olr = 7.0
+    state.ema_val_rmse_asr = 10.0
+    g2 = state.grad_updates
+    train_rad_student_online(state, x_f, cp_b, cs_b, tqr_b, ts_b, n_grad_steps=4, batch_size=64)
+    assert state.grad_updates - g2 == 4
+    assert abs(state._last_lr - 0.35 * state.base_lr) < 1.0e-9
+
+    state.ema_val_rmse_olr = 2.0
+    state.ema_val_rmse_asr = 3.5
+    g3 = state.grad_updates
+    train_rad_student_online(state, x_f, cp_b, cs_b, tqr_b, ts_b, n_grad_steps=4, batch_size=64)
+    assert state.grad_updates - g3 == 2
+    assert abs(state._last_lr - 0.07 * state.base_lr) < 1.0e-9
 
 
 def test_coupled_rad_distill_tica_six_class_2m_and_pool_warmup_frac() -> None:

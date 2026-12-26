@@ -584,6 +584,12 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ema_loss": float(model.crm_distill.ema_loss),
                 "ema_val_rmse_thm": float(model.crm_distill.ema_val_rmse_thm),
                 "ema_val_rmse_qn": float(model.crm_distill.ema_val_rmse_qn),
+                "forcing_sig": {
+                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
+                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
+                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
+                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                },
             }
             if getattr(model, "crm_distill", None) is not None
             else None
@@ -608,7 +614,13 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ema_loss": float(model.rad_distill.ema_loss),
                 "ema_val_rmse_olr": float(model.rad_distill.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(model.rad_distill.ema_val_rmse_asr),
-                "feature_version": int(getattr(model.rad_distill, "feature_version", 2)),
+                "feature_version": int(getattr(model.rad_distill, "feature_version", 3)),
+                "forcing_sig": {
+                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
+                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
+                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
+                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                },
             }
             if getattr(model, "rad_distill", None) is not None
             else None
@@ -756,6 +768,12 @@ def _save_ossp_weights_snapshot(
                 "ema_loss": float(cd.ema_loss),
                 "ema_val_rmse_thm": float(cd.ema_val_rmse_thm),
                 "ema_val_rmse_qn": float(cd.ema_val_rmse_qn),
+                "forcing_sig": {
+                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
+                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
+                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
+                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                },
             }
             if cd is not None
             else None
@@ -774,7 +792,13 @@ def _save_ossp_weights_snapshot(
                 "ema_loss": float(rd.ema_loss),
                 "ema_val_rmse_olr": float(rd.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(rd.ema_val_rmse_asr),
-                "feature_version": int(getattr(rd, "feature_version", 2)),
+                "feature_version": int(getattr(rd, "feature_version", 3)),
+                "forcing_sig": {
+                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
+                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
+                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
+                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                },
             }
             if rd is not None
             else None
@@ -2572,6 +2596,21 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ok = (not unexpected) and set(missing).issubset(_ALLOWED_NEW_CLOS_KEYS)
             return ok, bool(missing)
 
+        def _is_forcing_shifted(old_sig: Any) -> bool:
+            if not isinstance(old_sig, dict):
+                return False
+            co2_old = max(float(old_sig.get("co2_ppmv", 284.317)), 1.0)
+            co2_new = max(float(getattr(model.cfg, "co2_ppmv", 284.317)), 1.0)
+            ch4_old = max(float(old_sig.get("ch4_ppmv", 0.80825)), 1.0e-3)
+            ch4_new = max(float(getattr(model.cfg, "ch4_ppmv", 0.80825)), 1.0e-3)
+            aer_old = str(old_sig.get("anthro_aerosol_scenario", "constant_1850"))
+            aer_new = str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850"))
+            return (
+                abs(math.log(co2_new / co2_old)) > 0.05
+                or aer_new != aer_old
+                or abs(math.log(ch4_new / ch4_old)) > 0.10
+            )
+
         if ckpt.get("crm_distill") is not None and getattr(model, "crm_distill", None) is not None:
             ck_cd = ckpt["crm_distill"]
             from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER
@@ -2636,6 +2675,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.crm_distill.ema_val_rmse_qn = float(ck_cd.get("ema_val_rmse_qn", 1.0e-3))
                         if ck_cd.get("replay_state") is not None:
                             model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
+                        if _is_forcing_shifted(ck_cd.get("forcing_sig")):
+                            model.crm_distill.replay.ring_size = 0
+                            model.crm_distill.replay.write_ptr = 0
+                            model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.8)
+                            print(
+                                "  [OSSP Forcing Shift] Detected GHG/aerosol forcing change on CRM resume: "
+                                "cleared recency ring (reservoir & weights retained) and raised ema_val_rmse_thm.",
+                                flush=True,
+                            )
                         if not _miss_c:
                             _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
                         if getattr(model.crm_distill, "optimizer", None) is not None and model.crm_distill.optimizer.param_groups:
@@ -2659,7 +2707,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         if ckpt.get("rad_distill") is not None and getattr(model, "rad_distill", None) is not None:
             ck_rd = ckpt["rad_distill"]
             ckpt_fv = int(ck_rd.get("feature_version", 1))
-            cur_fv = int(getattr(model.rad_distill, "feature_version", 2))
+            cur_fv = int(getattr(model.rad_distill, "feature_version", 3))
             ckpt_rv = int(ck_rd.get("closure_version", 3))
             cur_rv = int(getattr(__import__("aoba.crm_self_distill", fromlist=["RAD_CLOSURE_VERSION"]), "RAD_CLOSURE_VERSION", 5))
             if ckpt_fv != cur_fv or ckpt_rv != cur_rv:
@@ -2691,6 +2739,16 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
                         if ck_rd.get("replay_state") is not None:
                             model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
+                        if _is_forcing_shifted(ck_rd.get("forcing_sig")):
+                            model.rad_distill.replay.ring_size = 0
+                            model.rad_distill.replay.write_ptr = 0
+                            model.rad_distill.ema_val_rmse_olr = max(float(model.rad_distill.ema_val_rmse_olr), 15.0)
+                            model.rad_distill.ema_val_rmse_asr = max(float(model.rad_distill.ema_val_rmse_asr), 20.0)
+                            print(
+                                "  [RAD-OSSP Forcing Shift] Detected GHG/aerosol forcing change on Rad resume: "
+                                "cleared recency ring (reservoir & weights retained) and raised OLR/ASR RMSE triggers.",
+                                flush=True,
+                            )
                         if not _miss_r:
                             _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
                         if getattr(model.rad_distill, "optimizer", None) is not None and model.rad_distill.optimizer.param_groups:

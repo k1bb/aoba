@@ -7834,13 +7834,13 @@ kernel void crm_student_w_qke_nc_ni_col(
                 if (has_ccn != 0u) {
                     float ccn_v = (ccn_is_3d != 0u) ? ccn_aero[kc] : ccn_aero[c_s];
                     float ccn_a = clamp(ccn_v * 1.0e-6f, 0.0f, 5000.0f);
-                    n_act = clamp(ccn_a, 15.0f, 600.0f) * 1.0e6f;
+                    n_act = clamp(ccn_a, 32.0f, 600.0f) * 1.0e6f;
                 } else {
                     float n_ccn = n_ccn_base_c;
                     if (has_dust != 0u) {
                         n_ccn += ccn_dust_sc * sqrt(dust_ug / 10.0f + 1.0e-6f);
                     }
-                    n_act = clamp(n_ccn * 0.85f, 15.0f, 450.0f) * 1.0e6f;
+                    n_act = clamp(n_ccn * 0.85f, 32.0f, 450.0f) * 1.0e6f;
                 }
 
                 float temp_k = ex_k * thm_k / (1.0f + rv_over_rd * qv_k);
@@ -7857,10 +7857,11 @@ kernel void crm_student_w_qke_nc_ni_col(
                 float hom_frac = clamp((238.0f - temp_k) / 6.0f, 0.0f, 1.0f);
                 float n_inp = clamp((1.0f - hom_frac) * n_het + hom_frac * 2.0e5f, inp_min_het, 5.0e5f);
 
-                float nc_new = keep_n * crm_nc[idx] + ((qc_raw > 1.0e-7f) ? (alpha_n * n_act) : 0.0f);
+                float inv_rho_k = 1.0f / max(rho_k, 0.05f);
+                float nc_new = keep_n * crm_nc[idx] + ((qc_raw > 1.0e-7f) ? (alpha_n * n_act * inv_rho_k) : 0.0f);
                 crm_nc[idx] = clamp(max(nc_new, qc_raw * (1.0f / 4.2e-12f)), 0.0f, 1.0e10f);
 
-                float ni_new = keep_n * crm_ni[idx] + ((qi_raw > 1.0e-8f) ? (alpha_n * n_inp) : 0.0f);
+                float ni_new = keep_n * crm_ni[idx] + ((qi_raw > 1.0e-8f) ? (alpha_n * n_inp * inv_rho_k) : 0.0f);
                 crm_ni[idx] = clamp(max(ni_new, qi_raw * (1.0f / 1.6e-10f)), 0.0f, 1.0e9f);
             }
         }
@@ -8592,20 +8593,28 @@ kernel void crm_distill_extract_col(
     device const float* q_rad     [[buffer(11)]],  // [nz, N]
     device const float* sfc_7     [[buffer(12)]],  // [7, N]: shf, lhf, u_star, tau_x, tau_y, is_ocean, f_cor
     device const float* struct_m  [[buffer(13)]],  // [N, 16]
-    device float* x_out           [[buffer(14)]],  // [N, 14*nz + 23]
+    device float* x_out           [[buffer(14)]],  // [N, 17*nz + 23]
     device float* exner_out       [[buffer(15)]],  // [nz, N]
     device float* temp_out        [[buffer(16)]],  // [nz, N]
-    constant ulong4& u_pack       [[buffer(17)]],  // [nz, N, d_in, 0]
+    constant ulong4& u_pack       [[buffer(17)]],  // [nz, N, d_in, (ccn_1d<<3)|(has_inp_bc<<2)|(has_dust<<1)|has_ccn]
     constant float4& f_c0         [[buffer(18)]],  // [dt, p_ref, r_d, gamma_d]
     constant float4& f_c1         [[buffer(19)]],  // [kappa_d, rv_over_rd, eps_water, e_triple]
     constant float4& f_c2         [[buffer(20)]],  // [t_freeze, t_ice_all, t_liq_all, 0]
     constant float4& f_c3         [[buffer(21)]],  // [l_v0/cp_d, l_s0/cp_d, 0, 0]
+    device const float* ccn_aero  [[buffer(22)]],  // [nz, N] or [N] or [1]
+    device const float* q_dust_in [[buffer(23)]],  // [nz, N] or [1]
+    device const float* inp_bc_in [[buffer(24)]],  // [nz, N] or [1]
     uint grp                      [[threadgroup_position_in_grid]],
     uint lane                     [[thread_position_in_threadgroup]])
 {
     uint nz = uint(u_pack.x);
     uint N = uint(u_pack.y);
     uint d_in = uint(u_pack.z);
+    uint flags = uint(u_pack.w);
+    bool has_ccn = (flags & 1u) != 0u;
+    bool has_dust = (flags & 2u) != 0u;
+    bool has_inp_bc = (flags & 4u) != 0u;
+    bool ccn_is_1d = (flags & 8u) != 0u;
     ulong nz_u = ulong(nz);
     ulong N_u = ulong(N);
     ulong d_in_u = ulong(d_in);
@@ -8746,6 +8755,48 @@ kernel void crm_distill_extract_col(
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Group D (3 aerosol/INP features: 14=ccn_aero, 15=q_dust, 16=inp_bc)
+        if (has_ccn || has_dust || has_inp_bc) {
+            if (active) {
+                float ccn_1d_val = (has_ccn && ccn_is_1d)
+                    ? aoba_log1p(clamp(ccn_aero[c_u] * 1.0e-6f, 0.0f, 5000.0f) * 0.01f)
+                    : 0.0f;
+                for (uint dk = 0u; dk < klen; ++dk) {
+                    ulong idx = ulong(k0 + dk) * N_u + c_u;
+                    uint s_off = lane * 33u + dk;
+                    sm_t[0u * s_str + s_off] = has_ccn
+                        ? (ccn_is_1d ? ccn_1d_val : aoba_log1p(clamp(ccn_aero[idx] * 1.0e-6f, 0.0f, 5000.0f) * 0.01f))
+                        : 0.0f;
+                    sm_t[1u * s_str + s_off] = has_dust
+                        ? aoba_log1p(max(q_dust_in[idx], 0.0f) * 1.0e6f)
+                        : 0.0f;
+                    sm_t[2u * s_str + s_off] = has_inp_bc
+                        ? clamp(inp_bc_in[idx], 0.0f, 2.0f)
+                        : 0.0f;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane < klen) {
+                ulong k_col = ulong(k0 + lane);
+                for (uint r = 0u; r < n_valid; ++r) {
+                    ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                    uint rs = r * 33u + lane;
+                    x_out[xb + 14ul * nz_u] = sm_t[0u * s_str + rs];
+                    x_out[xb + 15ul * nz_u] = sm_t[1u * s_str + rs];
+                    x_out[xb + 16ul * nz_u] = sm_t[2u * s_str + rs];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else if (lane < klen) {
+            ulong k_col = ulong(k0 + lane);
+            for (uint r = 0u; r < n_valid; ++r) {
+                ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                x_out[xb + 14ul * nz_u] = 0.0f;
+                x_out[xb + 15ul * nz_u] = 0.0f;
+                x_out[xb + 16ul * nz_u] = 0.0f;
+            }
+        }
     }
 
     // Surface scalars (7) -> transposed via sm_t for coalesced writes
@@ -8761,14 +8812,14 @@ kernel void crm_distill_extract_col(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (lane < 7u) {
-        ulong fcol = 14ul * nz_u + ulong(lane);
+        ulong fcol = 17ul * nz_u + ulong(lane);
         for (uint r = 0u; r < n_valid; ++r) {
             x_out[(c0_u + ulong(r)) * d_in_u + fcol] = sm_t[r * 33u + lane];
         }
     }
     // Structural memory [N, 16]: copy coalesced across lanes 0..15 for each row r
     if (lane < 16u) {
-        ulong fcol = 14ul * nz_u + 7ul + ulong(lane);
+        ulong fcol = 17ul * nz_u + 7ul + ulong(lane);
         for (uint r = 0u; r < n_valid; ++r) {
             x_out[(c0_u + ulong(r)) * d_in_u + fcol] = struct_m[(c0_u + ulong(r)) * 16ul + ulong(lane)];
         }
@@ -9202,12 +9253,17 @@ kernel void rad_distill_extract_col(
     device const float* q_dust_c   [[buffer(8)]],   // [nz, M] or [nz, M/cell_sub] or [1]
     device const float* tau_aero_c [[buffer(9)]],   // [nz, M] or [nz, M/cell_sub] or [1]
     device const float* sfc_8      [[buffer(10)]],  // [8, M]: t_sfc, alb_vd, alb_vf, alb_nd, alb_nf, emiss, mu0, s_toa
-    device float* x_out            [[buffer(11)]],  // [M, 9*nz + 16]
+    device float* x_out            [[buffer(11)]],  // [M, 14*nz + 16]
     device float* cp_layer_out     [[buffer(12)]],  // [nz, M]
     device float* s_inc_out        [[buffer(13)]],  // [M]
-    constant ulong4& u_pack        [[buffer(14)]],  // [nz, M, d_in, (cell_sub<<8)|(aero_c<<6)|(dust_c<<5)|(o3_c<<4)|(dz_c<<3)|(has_aero<<2)|(has_dust<<1)|has_o3]
+    constant ulong4& u_pack        [[buffer(14)]],  // [nz, M, d_in, flags (cell_sub<<20)]
     constant float4& f_p0          [[buffer(15)]],  // [cp_d, cp_v, co2_f, ch4_f]
-    constant float4& f_p1          [[buffer(16)]],  // [n2o_f, cfc12_f, 0, 0]
+    constant float4& f_p1          [[buffer(16)]],  // [n2o_f, cfc12_f, log_re_l_scal, log_re_i_scal]
+    device const float* tau_abs_c  [[buffer(17)]],  // [nz, M] or [nz, M/cell_sub] or [1]
+    device const float* asym_sw_c  [[buffer(18)]],  // [nz, M] or [nz, M/cell_sub] or [1]
+    device const float* tau_lw_c   [[buffer(19)]],  // [nz, M] or [nz, M/cell_sub] or [1]
+    device const float* re_liq_c   [[buffer(20)]],  // [nz, M] or [nz, M/cell_sub] or [1]
+    device const float* re_ice_c   [[buffer(21)]],  // [nz, M] or [nz, M/cell_sub] or [1]
     uint grp                       [[threadgroup_position_in_grid]],
     uint lane                      [[thread_position_in_threadgroup]])
 {
@@ -9215,14 +9271,26 @@ kernel void rad_distill_extract_col(
     uint M = uint(u_pack.y);
     uint d_in = uint(u_pack.z);
     uint flags = uint(u_pack.w);
-    bool has_o3     = (flags & 1u) != 0u;
-    bool has_dust   = (flags & 2u) != 0u;
-    bool has_aero   = (flags & 4u) != 0u;
-    bool dz_cell    = (flags & 8u) != 0u;
-    bool o3_cell    = (flags & 16u) != 0u;
-    bool dust_cell  = (flags & 32u) != 0u;
-    bool aero_cell  = (flags & 64u) != 0u;
-    uint cell_sub   = max(flags >> 8u, 1u);
+    bool has_o3      = (flags & 1u) != 0u;
+    bool has_dust    = (flags & 2u) != 0u;
+    bool has_aero    = (flags & 4u) != 0u;
+    bool dz_cell     = (flags & 8u) != 0u;
+    bool o3_cell     = (flags & 16u) != 0u;
+    bool dust_cell   = (flags & 32u) != 0u;
+    bool aero_cell   = (flags & 64u) != 0u;
+    bool has_abs_sw  = (flags & 128u) != 0u;
+    bool has_asym_sw = (flags & 256u) != 0u;
+    bool has_aero_lw = (flags & 512u) != 0u;
+    bool has_rel_arr = (flags & 1024u) != 0u;
+    bool has_rei_arr = (flags & 2048u) != 0u;
+    bool abs_cell    = (flags & 4096u) != 0u;
+    bool asym_cell   = (flags & 8192u) != 0u;
+    bool alw_cell    = (flags & 16384u) != 0u;
+    bool rel_cell    = (flags & 32768u) != 0u;
+    bool rei_cell    = (flags & 65536u) != 0u;
+    uint cell_sub    = max(flags >> 20u, 1u);
+    float log_re_l_s = f_p1.z;
+    float log_re_i_s = f_p1.w;
     uint M_cell     = M / cell_sub;
     uint c0 = grp * 32u;
     if (c0 >= M) return;
@@ -9368,6 +9436,108 @@ kernel void rad_distill_extract_col(
                 x_out[(c0_u + ulong(r)) * d_in_u + k_col + 8ul * nz_u] = 0.0f;
             }
         }
+
+        // Pair 4: 9=tau_aero_abs_sw, 10=asym_aero_sw (gated on tau_aero_sw > 1e-9)
+        if (has_abs_sw || (has_asym_sw && has_aero)) {
+            if (active) {
+                for (uint dk = 0u; dk < klen; ++dk) {
+                    uint k = k0 + dk;
+                    ulong idx = ulong(k) * M_u + ulong(c);
+                    ulong cidx = ulong(k) * ulong(M_cell) + ulong(c_cell);
+                    uint s_off = lane * 33u + dk;
+                    sm_t[0u * s_str + s_off] = has_abs_sw
+                        ? aoba_log1p(max(tau_abs_c[abs_cell ? cidx : idx], 0.0f) * 100.0f)
+                        : 0.0f;
+                    float asym_v = 0.0f;
+                    if (has_asym_sw && has_aero) {
+                        float tsw = tau_aero_c[aero_cell ? cidx : idx];
+                        if (tsw > 1.0e-9f) {
+                            asym_v = clamp(asym_sw_c[asym_cell ? cidx : idx], 0.0f, 1.0f);
+                        }
+                    }
+                    sm_t[1u * s_str + s_off] = asym_v;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane < klen) {
+                ulong k_col = ulong(k0 + lane);
+                for (uint r = 0u; r < n_valid; ++r) {
+                    ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                    uint rs = r * 33u + lane;
+                    x_out[xb + 9ul * nz_u]  = sm_t[0u * s_str + rs];
+                    x_out[xb + 10ul * nz_u] = sm_t[1u * s_str + rs];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else if (lane < klen) {
+            ulong k_col = ulong(k0 + lane);
+            for (uint r = 0u; r < n_valid; ++r) {
+                ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                x_out[xb + 9ul * nz_u]  = 0.0f;
+                x_out[xb + 10ul * nz_u] = 0.0f;
+            }
+        }
+
+        // Pair 5: 11=tau_aero_lw, 12=log(re_liq / 10)
+        if (has_aero_lw || has_rel_arr) {
+            if (active) {
+                for (uint dk = 0u; dk < klen; ++dk) {
+                    uint k = k0 + dk;
+                    ulong idx = ulong(k) * M_u + ulong(c);
+                    ulong cidx = ulong(k) * ulong(M_cell) + ulong(c_cell);
+                    uint s_off = lane * 33u + dk;
+                    sm_t[0u * s_str + s_off] = has_aero_lw
+                        ? aoba_log1p(max(tau_lw_c[alw_cell ? cidx : idx], 0.0f) * 100.0f)
+                        : 0.0f;
+                    sm_t[1u * s_str + s_off] = has_rel_arr
+                        ? log(clamp(re_liq_c[rel_cell ? cidx : idx], 2.0f, 60.0f) / 10.0f)
+                        : log_re_l_s;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane < klen) {
+                ulong k_col = ulong(k0 + lane);
+                for (uint r = 0u; r < n_valid; ++r) {
+                    ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                    uint rs = r * 33u + lane;
+                    x_out[xb + 11ul * nz_u] = sm_t[0u * s_str + rs];
+                    x_out[xb + 12ul * nz_u] = sm_t[1u * s_str + rs];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else if (lane < klen) {
+            ulong k_col = ulong(k0 + lane);
+            for (uint r = 0u; r < n_valid; ++r) {
+                ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                x_out[xb + 11ul * nz_u] = 0.0f;
+                x_out[xb + 12ul * nz_u] = log_re_l_s;
+            }
+        }
+
+        // Feature 13: log(re_ice / 30)
+        if (has_rei_arr) {
+            if (active) {
+                for (uint dk = 0u; dk < klen; ++dk) {
+                    uint k = k0 + dk;
+                    ulong idx = ulong(k) * M_u + ulong(c);
+                    ulong cidx = ulong(k) * ulong(M_cell) + ulong(c_cell);
+                    sm_t[lane * 33u + dk] = log(clamp(re_ice_c[rei_cell ? cidx : idx], 5.0f, 200.0f) / 30.0f);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane < klen) {
+                ulong k_col = ulong(k0 + lane);
+                for (uint r = 0u; r < n_valid; ++r) {
+                    x_out[(c0_u + ulong(r)) * d_in_u + k_col + 13ul * nz_u] = sm_t[r * 33u + lane];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else if (lane < klen) {
+            ulong k_col = ulong(k0 + lane);
+            for (uint r = 0u; r < n_valid; ++r) {
+                x_out[(c0_u + ulong(r)) * d_in_u + k_col + 13ul * nz_u] = log_re_i_s;
+            }
+        }
     }
 
     // 14 trailing surface & greenhouse-gas scalars (transposed via sm_t)
@@ -9399,7 +9569,7 @@ kernel void rad_distill_extract_col(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (lane < 16u) {
-        ulong fcol = 9ul * nz_u + ulong(lane);
+        ulong fcol = 14ul * nz_u + ulong(lane);
         for (uint r = 0u; r < n_valid; ++r) x_out[(c0_u + ulong(r)) * d_in_u + fcol] = sm_t[r * 33u + lane];
     }
 }
@@ -16545,11 +16715,20 @@ def run_crm_distill_extract_metal(
     f_cor: torch.Tensor,
     struct_mat: torch.Tensor,
     dt: float,
+    ccn_aero_m3: torch.Tensor | None = None,
+    q_dust: torch.Tensor | None = None,
+    inp_bc: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     nz, n_col = rho_d.shape
     dev = rho_d.device
     dtype = rho_d.dtype
-    d_in = 14 * nz + 23
+    d_in = 17 * nz + 23
+    dummy1 = torch.zeros(1, device=dev, dtype=dtype)
+    has_ccn = 1 if ccn_aero_m3 is not None else 0
+    has_dust = 1 if q_dust is not None else 0
+    has_inp_bc = 1 if inp_bc is not None else 0
+    ccn_is_1d = 1 if (ccn_aero_m3 is not None and ccn_aero_m3.ndim == 1) else 0
+    flags = has_ccn | (has_dust << 1) | (has_inp_bc << 2) | (ccn_is_1d << 3)
     sfc_7 = torch.stack([shf, lhf, u_star, tau_x, tau_y, is_ocean.to(dtype), f_cor], dim=0).contiguous()
     x_out = torch.empty((n_col, d_in), device=dev, dtype=dtype)
     exner_out = torch.empty((nz, n_col), device=dev, dtype=dtype)
@@ -16562,11 +16741,14 @@ def run_crm_distill_extract_metal(
         dthm_ls.contiguous(), dqn_ls.contiguous(), q_rad.contiguous(),
         sfc_7, struct_mat.contiguous(),
         x_out, exner_out, temp_out,
-        [nz, n_col, d_in, 0],
+        [nz, n_col, d_in, flags],
         [float(dt), float(C.P_REF), float(C.R_D), float(C.GAMMA_D)],
         [float(C.KAPPA_D), float(C.RV_OVER_RD), float(C.EPS_WATER), float(C.E_TRIPLE)],
         [float(C.T_FREEZE), float(C.T_ICE_ALL), float(C.T_LIQ_ALL), 0.0],
         [float(C.L_V0 / C.CP_D), float(C.L_S0 / C.CP_D), 0.0, 0.0],
+        ccn_aero_m3.to(device=dev, dtype=dtype).contiguous() if ccn_aero_m3 is not None else dummy1,
+        q_dust.to(device=dev, dtype=dtype).contiguous() if q_dust is not None else dummy1,
+        inp_bc.to(device=dev, dtype=dtype).contiguous() if inp_bc is not None else dummy1,
         threads=(n_grp * 32,),
         group_size=(32,),
     )
@@ -16670,23 +16852,58 @@ def run_rad_distill_extract_metal(
     o3_vmr_c: torch.Tensor | None = None,
     q_dust_c: torch.Tensor | None = None,
     tau_aero_sw_c: torch.Tensor | None = None,
+    tau_aero_abs_sw_c: torch.Tensor | None = None,
+    asym_aero_sw_c: torch.Tensor | None = None,
+    tau_aero_lw_c: torch.Tensor | None = None,
+    re_liq_c: float | torch.Tensor | None = None,
+    re_ice_c: float | torch.Tensor | None = None,
     cell_sub: int = 1,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     nz, m_col = pres_c.shape
     dev = pres_c.device
     dtype = pres_c.dtype
-    d_in = 9 * nz + 16
+    d_in = 14 * nz + 16
     dummy1 = torch.zeros(1, device=dev, dtype=dtype)
     cs = max(int(cell_sub), 1)
     has_o3 = 1 if o3_vmr_c is not None else 0
     has_dust = 1 if q_dust_c is not None else 0
     has_aero = 1 if tau_aero_sw_c is not None else 0
+    has_abs_sw = 1 if tau_aero_abs_sw_c is not None else 0
+    has_asym_sw = 1 if asym_aero_sw_c is not None else 0
+    has_aero_lw = 1 if tau_aero_lw_c is not None else 0
+    has_rel_arr = 1 if isinstance(re_liq_c, torch.Tensor) else 0
+    has_rei_arr = 1 if isinstance(re_ice_c, torch.Tensor) else 0
+    log_re_l_s = (
+        0.0
+        if (re_liq_c is None or isinstance(re_liq_c, torch.Tensor))
+        else math.log(min(max(float(re_liq_c), 2.0), 60.0) / 10.0)
+    )
+    log_re_i_s = (
+        0.0
+        if (re_ice_c is None or isinstance(re_ice_c, torch.Tensor))
+        else math.log(min(max(float(re_ice_c), 5.0), 200.0) / 30.0)
+    )
     dz_cell = 1 if (cs > 1 and int(dz_c.shape[1]) * cs == m_col) else 0
     o3_cell = 1 if (o3_vmr_c is not None and cs > 1 and int(o3_vmr_c.shape[1]) * cs == m_col) else 0
     dust_cell = 1 if (q_dust_c is not None and cs > 1 and int(q_dust_c.shape[1]) * cs == m_col) else 0
     aero_cell = 1 if (tau_aero_sw_c is not None and cs > 1 and int(tau_aero_sw_c.shape[1]) * cs == m_col) else 0
+    abs_cell = 1 if (tau_aero_abs_sw_c is not None and cs > 1 and int(tau_aero_abs_sw_c.shape[1]) * cs == m_col) else 0
+    asym_cell = 1 if (asym_aero_sw_c is not None and cs > 1 and int(asym_aero_sw_c.shape[1]) * cs == m_col) else 0
+    alw_cell = 1 if (tau_aero_lw_c is not None and cs > 1 and int(tau_aero_lw_c.shape[1]) * cs == m_col) else 0
+    rel_cell = 1 if (isinstance(re_liq_c, torch.Tensor) and cs > 1 and int(re_liq_c.shape[1]) * cs == m_col) else 0
+    rei_cell = 1 if (isinstance(re_ice_c, torch.Tensor) and cs > 1 and int(re_ice_c.shape[1]) * cs == m_col) else 0
     flags = (
-        (cs << 8)
+        (cs << 20)
+        | (rei_cell << 16)
+        | (rel_cell << 15)
+        | (alw_cell << 14)
+        | (asym_cell << 13)
+        | (abs_cell << 12)
+        | (has_rei_arr << 11)
+        | (has_rel_arr << 10)
+        | (has_aero_lw << 9)
+        | (has_asym_sw << 8)
+        | (has_abs_sw << 7)
         | (aero_cell << 6)
         | (dust_cell << 5)
         | (o3_cell << 4)
@@ -16709,7 +16926,12 @@ def run_rad_distill_extract_metal(
         sfc_8, x_out, cp_layer, s_inc,
         [nz, m_col, d_in, flags],
         [float(C.CP_D), float(C.CP_V), float(co2_f), float(ch4_f)],
-        [float(n2o_f), float(cfc12_f), 0.0, 0.0],
+        [float(n2o_f), float(cfc12_f), float(log_re_l_s), float(log_re_i_s)],
+        tau_aero_abs_sw_c.contiguous() if tau_aero_abs_sw_c is not None else dummy1,
+        asym_aero_sw_c.contiguous() if asym_aero_sw_c is not None else dummy1,
+        tau_aero_lw_c.contiguous() if tau_aero_lw_c is not None else dummy1,
+        re_liq_c.to(device=dev, dtype=dtype).contiguous() if isinstance(re_liq_c, torch.Tensor) else dummy1,
+        re_ice_c.to(device=dev, dtype=dtype).contiguous() if isinstance(re_ice_c, torch.Tensor) else dummy1,
         threads=(n_thr,),
         group_size=(32,),
     )

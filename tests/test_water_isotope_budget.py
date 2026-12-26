@@ -1392,7 +1392,10 @@ def test_negative_ctot_no_exponential_hdo_amplification() -> None:
                     q_n=q_n_b, temp_c=temp_b, rho_d=rho_b, dz_c=dz_b,
                     surf_type=st_b, t_sfc=ts_b, evap_cell=z0_b,
                     rain_cell=z0_b, snow_cell=z0_b, dt=dt,
-                    rh_sfc=rh_b, surf_ocean_id=int(SURF_OCEAN), qn_old=qn_old_b,
+                    rh_sfc=rh_b, u10_cell=None, lai_cell=None,
+                    kappa_drop_18o=float(wi.KAPPA_DROP_18O),
+                    kappa_drop_hdo=float(wi.KAPPA_DROP_HDO),
+                    surf_ocean_id=int(SURF_OCEAN), qn_old=qn_old_b,
                 )
             else:
                 out_b = wi._step_water_isotopes_core(
