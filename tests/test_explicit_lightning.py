@@ -980,6 +980,59 @@ def test_v36_async_teacher_presliced_rain_feature_parity() -> None:
     )
 
 
+def test_explicit_lightning_no_q_clamp_saturation_and_lo_contrast(dev: torch.device) -> None:
+    """Verify multi-flash M_cyc scaling eliminates Q_CLAMP saturation and preserves L/O droplet contrast."""
+    nz, nc, ny, nx = 32, 2, 8, 8
+    dx = 1250.0
+    dz_val = 500.0
+    dz_c = torch.full((nz, nc), dz_val, device=dev)
+    z_c = ((torch.arange(nz, device=dev, dtype=torch.float32) + 0.5) * dz_val).view(nz, 1).expand(nz, nc).contiguous()
+    area_cell = torch.full((nc,), 1.0e10, device=dev)
+
+    temp_1d = torch.clamp(300.0 - 6.5e-3 * z_c[:, 0], min=200.0)
+    pres_1d = 101325.0 * torch.pow(temp_1d / 300.0, 9.81 / (287.04 * 6.5e-3))
+    rho_1d = pres_1d / (287.04 * temp_1d)
+    exner_1d = torch.pow(pres_1d / 100000.0, 287.04 / 1004.64)
+    thm_1d = temp_1d / exner_1d
+
+    rho_d = rho_1d.view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous()
+    theta_m = thm_1d.view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous()
+    q_v = torch.zeros_like(rho_d)
+    z_km = z_c[:, 0] * 1.0e-3
+    core = torch.zeros((1, 1, ny, nx), device=dev)
+    core[0, 0, 3:5, 3:5] = 1.0
+    q_c = (1.5e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2).view(nz, 1, 1, 1) * core).expand(nz, nc, ny, nx).contiguous()
+    q_g = (3.5e-3 * torch.exp(-((z_km - 7.5) / 2.5) ** 2).view(nz, 1, 1, 1) * core).expand(nz, nc, ny, nx).contiguous()
+    q_s = (1.5e-3 * torch.exp(-((z_km - 8.5) / 2.2) ** 2).view(nz, 1, 1, 1) * core).expand(nz, nc, ny, nx).contiguous()
+    q_i = (0.8e-3 * torch.exp(-((z_km - 9.5) / 2.2) ** 2).view(nz, 1, 1, 1) * core).expand(nz, nc, ny, nx).contiguous()
+    q_r = (2.0e-3 * torch.exp(-((z_km - 2.5) / 1.5) ** 2).view(nz, 1, 1, 1) * core).expand(nz, nc, ny, nx).contiguous()
+    q_p = q_r + q_s + q_g
+    z_w_km = torch.arange(nz + 1, device=dev, dtype=torch.float32) * (dz_val * 1.0e-3)
+    w_stag = (10.0 * torch.exp(-((z_w_km - 7.0) / 3.0) ** 2).view(nz + 1, 1, 1, 1) * core).expand(nz + 1, nc, ny, nx).contiguous()
+
+    # Cell 0: clean tropical ocean (80 cm^-3); Cell 1: continental polluted (260 cm^-3)
+    n_c_prog = torch.empty((nz, nc, ny, nx), device=dev)
+    n_c_prog[:, 0] = 80.0e6 / 1.225
+    n_c_prog[:, 1] = 260.0e6 / 1.225
+
+    st = init_explicit_lightning_state(nz, nc, ny, nx, device=dev)
+    fl_ocn = 0.0
+    fl_lnd = 0.0
+    for _ in range(6):
+        diag = step_explicit_bulk_lightning_and_lnox(
+            st, rho_d, theta_m, q_v, q_c, q_i, q_p, w_stag, z_c, dz_c, area_cell,
+            dx=dx, dy=dx, dt=720.0, q_r_prog=q_r, q_s_prog=q_s, q_g_prog=q_g, n_c_prog=n_c_prog,
+        )
+        fl_ocn += float(diag.flash_tot_cell[0].item())
+        fl_lnd += float(diag.flash_tot_cell[1].item())
+
+    assert torch.isfinite(st.q_chg).all()
+    assert float(st.q_chg.abs().max().item()) < 1.0e-6  # Far below 1e-3 overflow safety valve
+    assert fl_ocn > 0.0 and fl_lnd > 0.0
+    ratio = fl_lnd / fl_ocn
+    assert ratio > 6.0, f"Expected unsaturated L/O flash ratio > 6x from f_drop, got {ratio:.2f}x"
+
+
 def main() -> None:
     print("Running SCALE-LT Explicit Bulk Lightning verification tests...")
     for dev in _devices():

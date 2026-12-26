@@ -66,7 +66,7 @@ E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) brea
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
 Q_CHARGE_PER_FLASH_C: float = 4.85      # Fleet-average IC+CG bipolar charge neutralized per lightning flash (4.85 C; Fierro et al., 2013; Rakov & Uman, 2003) [C flash^-1]
-DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
+DQ_MAX_TAKAHASHI_C: float = 1.5e-14     # Peak charge separated per rebounding graupel-ice collision (15 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 1.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
 NC_CHARGE_HALF_M3: float = 1.6e8        # STP-normalized cloud-droplet concentration charging half-saturation scale (160 cm^-3) [m^-3]
@@ -74,7 +74,9 @@ REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for grau
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
 RHO_CLOUD_ICE: float = 500.0            # Effective bulk crystal density for cloud ice diameter diagnostic [kg m^-3]
-Q_CHG_CLAMP_C_M3: float = 3.0e-9        # Physical upper bound on per-species bulk space charge density (3 nC m^-3; Stolzenburg et al., 1998) [C m^-3]
+Q_BREAK_C_M3: float = 3.0e-9            # Quasi-steady bulk space-charge envelope per discharge cycle (3 nC m^-3; Stolzenburg et al., 1998) [C m^-3]
+Q_CHG_SAFETY_VALVE_C_M3: float = 1.0e-3 # Last-resort numerical overflow safety valve on charge density (~0% hit rate) [C m^-3]
+Q_CHG_CLAMP_C_M3: float = Q_BREAK_C_M3  # Backward-compatible alias for Q_BREAK_C_M3
 
 
 @dataclass
@@ -400,8 +402,8 @@ def step_explicit_bulk_lightning_and_lnox(
     dx_eff = max(math.sqrt(dx_m * dy_m), 500.0)
     geom_3d_fac = 0.58 if is_3d else 1.0
     e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35) * geom_3d_fac
-    lwc_scale = math.sqrt(dx_eff / 500.0) * (1.45 if is_3d else 1.0)
-    c_clump = (dx_eff / 500.0) * (2.40 if is_3d else 1.0)
+    lwc_scale = math.sqrt(dx_eff / 500.0)
+    c_clump = dx_eff / 500.0
 
     # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
@@ -456,6 +458,11 @@ def step_explicit_bulk_lightning_and_lnox(
                     rar_half=RAR_HALF_G_M2S,
                     w_charge_half_ref=W_CHARGE_HALF_REF_MS,
                     nc_charge_half=NC_CHARGE_HALF_M3,
+                    dq_max_c=DQ_MAX_TAKAHASHI_C,
+                    rebound_frac=REBOUND_FRAC_GI,
+                    tau_ion_s=TAU_ION_RELAX_S,
+                    q_break_c_m3=Q_BREAK_C_M3,
+                    q_safety_clamp=Q_CHG_SAFETY_VALVE_C_M3,
                 )
             )
             state.q_chg = q_out
@@ -587,10 +594,11 @@ def step_explicit_bulk_lightning_and_lnox(
     dq_s_raw = -dt_chg * r_gs * dq_coll
     dq_g_raw = -(dq_i_raw + dq_s_raw)
     peak_q = torch.maximum(torch.abs(dq_i_raw), torch.maximum(torch.abs(dq_s_raw), torch.abs(dq_g_raw)))
-    n_cyc = 1.0 + 1.35 * torch.tanh(torch.clamp(peak_q.amax(dim=0) / Q_CHG_CLAMP_C_M3 - 1.0, min=0.0) * 0.30)
-    sc_q = torch.clamp(Q_CHG_CLAMP_C_M3 / torch.clamp(peak_q, min=1.0e-30), max=1.0)
-    dq_i_sep = dq_i_raw * sc_q
-    dq_s_sep = dq_s_raw * sc_q
+    # Multi-flash breakdown cycle factor preserves exact dipole separation rate without clamp saturation
+    n_cyc = torch.clamp(peak_q.amax(dim=0) / max(Q_BREAK_C_M3, 1.0e-12), min=1.0)
+    inv_n_cyc = 1.0 / n_cyc.unsqueeze(0)
+    dq_i_sep = dq_i_raw * inv_n_cyc
+    dq_s_sep = dq_s_raw * inv_n_cyc
     dq_g_sep = -(dq_i_sep + dq_s_sep)  # exact conservation of zero net charge creation!
 
     # 3b. Simultaneous conservative periodic horizontal donor-cell advection before charging + vertical sweep
@@ -612,7 +620,11 @@ def step_explicit_bulk_lightning_and_lnox(
 
     q_mass_5 = torch.stack([q_c_pos, q_r, q_i_pos, q_s, q_g], dim=0)
     has_hydro = (q_mass_5 > 1.0e-8).to(dtype)
-    q_chg = torch.clamp(q_chg * (has_hydro + (1.0 - has_hydro) * decay_dry), -Q_CHG_CLAMP_C_M3, Q_CHG_CLAMP_C_M3)
+    q_chg = torch.clamp(
+        q_chg * (has_hydro + (1.0 - has_hydro) * decay_dry),
+        -Q_CHG_SAFETY_VALVE_C_M3,
+        Q_CHG_SAFETY_VALVE_C_M3,
+    )
 
     # 6. Solve exact 2D/3D Poisson equation for electric potential & 3D electric field
     rho_q_tot = q_chg.sum(dim=0)
@@ -1047,17 +1059,22 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
         pred_a = distill_state.net(xa.float())
         hard_guard_a = distill_state.net.compute_mixed_phase_guard(xa.float(), phys_gate=ga.float())
         w_m_sum = torch.clamp(wa.float().sum(), min=1.0)
-        p_hit_a = torch.clamp(hard_guard_a * torch.sigmoid(pred_a[:, 0].float()), min=1.0e-6, max=1.0 - 1.0e-6)
-        loss_hit = (
-            F.binary_cross_entropy(p_hit_a, ha.float(), reduction="none") * wa.float()
-        ).sum() / w_m_sum
+        # Mask unaligned zero-gradient rows (hard_guard_a == 0) out of strike/rate losses so
+        # shadow-teacher vs. host phase mismatches cannot pin ema_loss > 1.2 or trigger OOD bursts.
+        w_g = wa.float() * hard_guard_a
+        w_g_sum = torch.clamp(w_g.sum(), min=1.0)
+        has_g = (w_g.sum() > 0.5).to(torch.float32)
+        p_raw_a = torch.sigmoid(pred_a[:, 0].float())
+        loss_hit = has_g * (
+            F.binary_cross_entropy_with_logits(pred_a[:, 0].float(), ha.float(), reduction="none") * w_g
+        ).sum() / w_g_sum
         raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=14.0)
-        mu_a = p_hit_a * torch.expm1(raw_rate_a)
+        mu_a = p_raw_a * torch.expm1(raw_rate_a)
         y_a = torch.clamp(fa.float(), min=0.0, max=1.2e6)
         eps_a = 1.0e-2
         d_pois = (mu_a - y_a) - (y_a + eps_a) * torch.log((mu_a + eps_a) / (y_a + eps_a))
-        y_a_mean = torch.clamp((y_a * wa.float()).sum() / w_m_sum, min=0.5).detach()
-        loss_pois = ((torch.clamp(d_pois, min=0.0) * wa.float()).sum() / w_m_sum) / y_a_mean
+        y_a_mean = torch.clamp((y_a * w_g).sum() / w_g_sum, min=0.5).detach()
+        loss_pois = has_g * (((torch.clamp(d_pois, min=0.0) * w_g).sum() / w_g_sum) / y_a_mean)
         loss_ccd = (
             ((torch.sigmoid(pred_a[:, 3].float()) - ca.float()) ** 2) * wa.float()
         ).sum() / w_m_sum
@@ -1297,7 +1314,11 @@ def _ring_push_masked_active(
         )
         m_r_1d = m_1d & (torch.rand((k_top,), device=dev) < p_acc)
         m_r_2d = m_r_1d.unsqueeze(-1)
-        dst_r = ring_cap + ((distill_state.act_res_ptr_gpu + ar_k) % res_cap)
+        # Sequential fill while reservoir is growing; uniform random slot replacement once full
+        # (eliminates repeated-slot overwrite bias across scattered True entries in m_r_1d).
+        dst_seq = ring_cap + ((distill_state.act_res_ptr_gpu + ar_k) % res_cap)
+        dst_rand = ring_cap + torch.randint(0, res_cap, (k_top,), device=dev, dtype=torch.int64)
+        dst_r = torch.where(distill_state.act_res_size_gpu < res_cap, dst_seq, dst_rand)
         distill_state.act_x.index_copy_(0, dst_r, torch.where(m_r_2d, tx_s, distill_state.act_x.index_select(0, dst_r)))
         distill_state.act_y.index_copy_(0, dst_r, torch.where(m_r_1d, ty_s, distill_state.act_y.index_select(0, dst_r)))
         distill_state.act_fcg.index_copy_(0, dst_r, torch.where(m_r_1d, tf_s, distill_state.act_fcg.index_select(0, dst_r)))
@@ -1309,7 +1330,7 @@ def _ring_push_masked_active(
         n_res_add = torch.where(
             distill_state.act_res_size_gpu < res_cap,
             n_add,
-            m_r_1d.sum().to(torch.int64),
+            torch.zeros((), device=dev, dtype=torch.int64),
         )
         distill_state.act_res_ptr_gpu.copy_((distill_state.act_res_ptr_gpu + n_res_add) % res_cap)
         distill_state.act_res_size_gpu.copy_(torch.clamp(distill_state.act_res_size_gpu + n_add, max=res_cap))

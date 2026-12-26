@@ -3170,7 +3170,8 @@ kernel void explicit_lightning_charge_col(
     constant float4& f_p3           [[buffer(24)]], // [t00_precip, t0_graupel, t00_graupel, inv_eps0]
     device const float* n_c_opt     [[buffer(25)]], // [nz, nc, ny, nx] or dummy
     device float* n_cyc_out         [[buffer(26)]], // [nc, ny, nx] multi-flash recycling multiplier
-    constant float4& f_p4           [[buffer(27)]], // [rar_half, w_charge_half_ref, nc_charge_half, 0.0]
+    constant float4& f_p4           [[buffer(27)]], // [rar_half, w_charge_half_ref, nc_charge_half, dq_max_c]
+    constant float4& f_p5           [[buffer(28)]], // [rebound_frac, tau_ion_s, q_break_c_m3, q_safety_clamp]
     uint col                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_p0.x);
@@ -3214,15 +3215,16 @@ kernel void explicit_lightning_charge_col(
     const float PI_F = 3.141592653589793f;
     const float RHO_AIR_REF = 1.225f;
     const float RHO_CLOUD_ICE = 500.0f;
-    const float DQ_MAX = 2.8e-13f;
-    const float REBOUND_GI = 0.90f;
-    const float Q_CLAMP = 3.0e-9f;
-    const float TAU_ION = 600.0f;
+    const float DQ_MAX = f_p4.w;
+    const float REBOUND_GI = f_p5.x;
+    const float TAU_ION = max(f_p5.y, 1.0f);
+    const float Q_BREAK = max(f_p5.z, 1.0e-12f);
+    const float Q_SAFETY = max(f_p5.w, 1.0e-6f);
     bool is_3d = (ny > 1u) && (nx > 1u);
     const float DX_CORE_REF = 500.0f;
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
-    float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.45f : 1.0f);
-    float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 2.40f : 1.0f);
+    float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
+    float c_clump = dx_eff / DX_CORE_REF;
     float w_half_3d = is_3d ? 0.62f : 1.0f;
     float rar_half = f_p4.x;
     float rar_half2 = rar_half * rar_half;
@@ -3360,16 +3362,24 @@ kernel void explicit_lightning_charge_col(
             float dq_g_raw = -(dq_i_raw + dq_s_raw);
             float peak_q = max(fabs(dq_i_raw), max(fabs(dq_s_raw), fabs(dq_g_raw)));
             if (peak_q > max_peak_q_raw) max_peak_q_raw = peak_q;
-            float sc_q = min(1.0f, Q_CLAMP / max(peak_q, 1.0e-30f));
-            dq_i = dq_i_raw * sc_q;
-            dq_s = dq_s_raw * sc_q;
+            dq_i = dq_i_raw;
+            dq_s = dq_s_raw;
             if (dq_i != 0.0f || dq_s != 0.0f) has_new_chg = true;
         }
         dq_i_arr[k] = dq_i;
         dq_s_arr[k] = dq_s;
     }
+    // Exact multi-flash breakdown cycle scaling preserves dipole profile & unclamped charging rate
+    float m_cyc = max(1.0f, max_peak_q_raw / Q_BREAK);
+    if (has_new_chg && m_cyc > 1.0f) {
+        float inv_m_cyc = 1.0f / m_cyc;
+        for (uint k = 0u; k < nz; ++k) {
+            dq_i_arr[k] *= inv_m_cyc;
+            dq_s_arr[k] *= inv_m_cyc;
+        }
+    }
     ccd_km_out[col] = max((z_ice_top - z_freeze) * 1.0e-3f, 0.0f);
-    n_cyc_out[col] = 1.0f + 1.35f * tanh(max(max_peak_q_raw / Q_CLAMP - 1.0f, 0.0f) * 0.30f);
+    n_cyc_out[col] = m_cyc;
 
     bool has_melt = false;
     // Process 5 species in order s = 4 (g), 3 (s), 2 (i), 1 (r), 0 (c) so melting flows g,s -> r in 1 pass
@@ -3532,7 +3542,7 @@ kernel void explicit_lightning_charge_col(
                 }
             }
             float decay = (qm > 1.0e-8f) ? 1.0f : decay_dry;
-            q_new = clamp(q_new * decay, -Q_CLAMP, Q_CLAMP);
+            q_new = clamp(q_new * decay, -Q_SAFETY, Q_SAFETY);
             q_chg_out[s_off + ulong(k) * M_u + ulong(col)] = q_new;
             rho_sum[k] += q_new;
         }
@@ -3903,7 +3913,7 @@ kernel void explicit_lightning_discharge_grp(
             }
         }
 
-        float flash_tot = ((0.5f * dq_abs_col_dz) / (q_per_flash * dt)) * clamp(n_cyc_in[col], 1.0f, 12.0f);
+        float flash_tot = ((0.5f * dq_abs_col_dz) / (q_per_flash * dt)) * max(n_cyc_in[col], 1.0f);
         float f_cg = (flash_tot > 0.0f && is_cg_sub)
             ? clamp(w_cg_e / max(w_tot_e, 1.0e-12f), 0.05f, 0.80f)
             : 0.0f;
@@ -5717,6 +5727,11 @@ def run_explicit_bulk_lightning_metal(
     rar_half: float = 1.6,
     w_charge_half_ref: float = 1.2,
     nc_charge_half: float = 1.6e8,
+    dq_max_c: float = 1.5e-14,
+    rebound_frac: float = 0.90,
+    tau_ion_s: float = 600.0,
+    q_break_c_m3: float = 3.0e-9,
+    q_safety_clamp: float = 1.0e-3,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -5895,7 +5910,8 @@ def run_explicit_bulk_lightning_metal(
         [float(t00_precip), float(t0_graupel), float(t00_graupel), float(1.0 / eps0)],
         nc_b,
         n_cyc_sub,
-        [float(rar_half), float(w_charge_half_ref), float(nc_charge_half), 0.0],
+        [float(rar_half), float(w_charge_half_ref), float(nc_charge_half), float(dq_max_c)],
+        [float(rebound_frac), float(tau_ion_s), float(q_break_c_m3), float(q_safety_clamp)],
         threads=m_sub,
     )
 
