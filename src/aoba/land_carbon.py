@@ -108,7 +108,8 @@ FIRE_DI_MAX: float = 5000.0        # Nesterov dryness index saturation cap [K^2]
 FIRE_DI_K: float = 3.0e-4          # Fire danger index FDI = 1 - exp(-k * DI) [K^-2]
 FIRE_FUEL_MIN_KGC: float = 0.12    # Minimum litter fuel load required to sustain fire [kg C m^-2]
 FIRE_IGNIT_EFF: float = 0.008      # Effective natural dry-fuel ignition efficiency per total CG flash (Pfeiffer et al., 2013; Thonicke et al., 2010) [-]
-FIRE_CG_EMA_DAYS: float = 7.0      # Multi-day smoldering holdover / dry-lightning ignition EMA timescale [days]
+FIRE_CG_EMA_DAYS: float = 2.0      # Multi-day smoldering holdover / dry-lightning ignition EMA timescale [days]
+FIRE_MAX_DURATION_MIN: float = 241.0  # Max unsuppressed SPITFIRE fire duration [min] (Thonicke et al., 2010, Eq. 14)
 FIRE_BG_CG_FLASH_M2S: float = 1.5e-14  # Fallback global mean CG flash density when lightning module disabled [fl m^-2 s^-1]
 FIRE_ROS_BASE_M_MIN: float = 3.5   # Baseline Rothermel dry-fuel spread velocity [m min^-1]
 FIRE_HEAT_CONTENT_KJ: float = 18000.0  # Low heat content of dry biomass fuel [kJ kg^-1] (Thonicke et al., 2010)
@@ -1441,6 +1442,25 @@ def _sync_lai_and_shed_excess_leaf(
     _kahan_add_ip(lc.c_lit_fast, d_c_shed, lc.c_lit_fast_comp)
     if lc.c_lit_m is not None and lc.c_lit_m_comp is not None:
         _kahan_add_ip(lc.c_lit_m, d_c_shed, lc.c_lit_m_comp)
+    if lc.p_leaf is not None and lc.p_leaf_comp is not None and lc.p_lit_fast is not None and lc.p_lit_fast_comp is not None:
+        p_leaf_cur = torch.clamp(lc.p_leaf, min=0.0)
+        d_p_shed = torch.where(
+            c_leaf_cur > 1.0e-8,
+            (d_c_shed / torch.clamp(c_leaf_cur, min=1.0e-8)) * p_leaf_cur,
+            torch.zeros_like(d_c_shed),
+        ) * is_land_f
+        d_p_ret = N_RETRANS_LEAF * d_p_shed
+        d_p_lit = d_p_shed - d_p_ret
+        _kahan_add_ip(lc.p_leaf, -d_p_shed, lc.p_leaf_comp)
+        if lc.p_root is not None and lc.p_root_comp is not None:
+            _kahan_add_ip(lc.p_root, d_p_ret, lc.p_root_comp)
+            _kahan_add_ip(lc.p_lit_fast, d_p_lit, lc.p_lit_fast_comp)
+            if lc.p_lit_m is not None and lc.p_lit_m_comp is not None:
+                _kahan_add_ip(lc.p_lit_m, d_p_lit, lc.p_lit_m_comp)
+        else:
+            _kahan_add_ip(lc.p_lit_fast, d_p_shed, lc.p_lit_fast_comp)
+            if lc.p_lit_m is not None and lc.p_lit_m_comp is not None:
+                _kahan_add_ip(lc.p_lit_m, d_p_shed, lc.p_lit_m_comp)
 
     # Structural woody allometry & dieback self-thinning (strict C & N conservation into slow woody litter)
     # Uses height-based crown fraction (rather than instantaneous seasonal LAI) so winter deciduous
@@ -1467,6 +1487,17 @@ def _sync_lai_and_shed_excess_leaf(
     _kahan_add_ip(lc.c_lit_slow, d_c_wdie, lc.c_lit_slow_comp)
     if lc.c_lit_s is not None and lc.c_lit_s_comp is not None:
         _kahan_add_ip(lc.c_lit_s, d_c_wdie, lc.c_lit_s_comp)
+    if lc.p_wood is not None and lc.p_wood_comp is not None and lc.p_lit_slow is not None and lc.p_lit_slow_comp is not None:
+        p_wood_cur = torch.clamp(lc.p_wood, min=0.0)
+        d_p_wdie = torch.where(
+            c_wood_cur > 1.0e-8,
+            (d_c_wdie / torch.clamp(c_wood_cur, min=1.0e-8)) * p_wood_cur,
+            torch.zeros_like(d_c_wdie),
+        ) * is_land_f
+        _kahan_add_ip(lc.p_wood, -d_p_wdie, lc.p_wood_comp)
+        _kahan_add_ip(lc.p_lit_slow, d_p_wdie, lc.p_lit_slow_comp)
+        if lc.p_lit_s is not None and lc.p_lit_s_comp is not None:
+            _kahan_add_ip(lc.p_lit_s, d_p_wdie, lc.p_lit_s_comp)
 
     # Downward-only leaf-carbon cap on EEO LAI (up to seedling floor 0.08) & wood-biomass support on height
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
@@ -2359,7 +2390,7 @@ def step_land_carbon_and_fire(
 
     # Wind-dependent ellipse length-to-breadth ratio L_B & unsuppressed multi-day natural fire duration (Pfeiffer et al., 2013)
     l_b = 1.0 + 8.729 * torch.pow(1.0 - torch.exp(-0.03 * torch.clamp(u_fwd_ms, max=30.0)), 2.155)
-    t_fire_min = 720.0 / (1.0 + 240.0 * torch.exp(-11.06 * fdi))
+    t_fire_min = float(FIRE_MAX_DURATION_MIN) / (1.0 + 240.0 * torch.exp(-11.06 * fdi))
     d_major_m = (ros_f + ros_b) * t_fire_min
     a_fire_cap = max(crm_dx_m * crm_dx_m, 5.0e7)
     a_fire_m2 = torch.clamp((0.25 * math.pi / l_b) * (d_major_m * d_major_m), max=a_fire_cap)
@@ -2431,7 +2462,7 @@ def step_land_carbon_and_fire(
                 torch.full_like(acc_new, 0.25),
                 torch.zeros_like(acc_new),
             )
-            acc_new = torch.where(is_land > 0.5, torch.clamp(acc_new + ember_boost, 0.0, 1.0), acc_new)
+            acc_new = torch.where(is_land > 0.5, acc_new + ember_boost, acc_new)
             did_burn = did_burn | ((acc_new >= 1.0) & (can_sustain > 0.5))
         # Carry overshoot hazard above 1.0 cleanly into next ignition cycle while preserving accumulation
         lc.fire_accum = torch.where(did_burn, torch.clamp(acc_new - 1.0, 0.0, 0.99), torch.clamp(acc_new, 0.0, 1.0))
@@ -2834,12 +2865,13 @@ def apply_lulcc_carbon_fluxes(
     c_cleared = c_wood_pos * f_clear * is_land
 
     # Also gently clear residual woody biomass above a managed herbaceous cap (0.5 kg C m^-2 on pure crop/pasture;
-    # linearly interpolated with natural potential wood cap on partially managed frontier tiles).
-    c_wood_nat_cap = (
-        torch.clamp(2.5 * 0.45 * torch.pow(torch.clamp(h_canopy, min=0.1), 1.3), min=2.0)
-        if h_canopy is not None
-        else torch.full_like(c_wood_pos, 30.0)
-    )
+    # linearly interpolated with natural potential wood cap matching _sync_lai_and_shed_excess_leaf allometry).
+    if h_canopy is not None:
+        hc_lulcc = torch.clamp(h_canopy, min=0.05)
+        f_cr_lulcc = hc_lulcc / (hc_lulcc + 2.0)
+        c_wood_nat_cap = torch.clamp(0.056 * f_cr_lulcc * torch.pow(hc_lulcc, 1.70), min=2.0)
+    else:
+        c_wood_nat_cap = torch.full_like(c_wood_pos, 30.0)
     c_wood_cap = (1.0 - f_man_now) * c_wood_nat_cap + f_man_now * 0.5
     c_wood_excess = torch.clamp(c_wood_pos - c_cleared - c_wood_cap, min=0.0)
     k_clear_rem = -math.expm1(-dt_yr / 2.0)  # 2-yr clearing timescale for residual stumps/wood
@@ -2864,6 +2896,11 @@ def apply_lulcc_carbon_fluxes(
     z_cls = lc.c_lit_slow <= 0.0
     lc.c_lit_slow = torch.clamp(lc.c_lit_slow, min=0.0) * is_land
     lc.c_lit_slow_comp = torch.where(z_cls, torch.zeros_like(lc.c_lit_slow_comp), lc.c_lit_slow_comp) * is_land
+    if lc.c_lit_s is not None and lc.c_lit_s_comp is not None:
+        lc.c_lit_s, lc.c_lit_s_comp = _kahan_add(lc.c_lit_s, c_clear_lit, lc.c_lit_s_comp)
+        z_clsm = lc.c_lit_s <= 0.0
+        lc.c_lit_s = torch.clamp(lc.c_lit_s, min=0.0) * is_land
+        lc.c_lit_s_comp = torch.where(z_clsm, torch.zeros_like(lc.c_lit_s_comp), lc.c_lit_s_comp) * is_land
 
     # Conserve woody nitrogen proportionally on clearing (50% coarse litter + 50% mineral N ash return)
     if lc.n_wood is not None and lc.n_wood_comp is not None and lc.n_lit_slow is not None and lc.n_lit_slow_comp is not None:
@@ -2889,12 +2926,18 @@ def apply_lulcc_carbon_fluxes(
             lc.n_bldg_wood = torch.clamp(lc.n_bldg_wood, min=0.0) * is_land
             lc.n_bldg_wood_comp = torch.where(z_nbw, torch.zeros_like(lc.n_bldg_wood_comp), lc.n_bldg_wood_comp) * is_land
             lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, 0.50 * n_rem_pool, lc.n_lit_slow_comp)
+            if lc.n_lit_s is not None and lc.n_lit_s_comp is not None:
+                lc.n_lit_s, lc.n_lit_s_comp = _kahan_add(lc.n_lit_s, 0.50 * n_rem_pool, lc.n_lit_s_comp)
             if lc.n_min is not None and lc.n_min_comp is not None:
                 lc.n_min, lc.n_min_comp = _kahan_add(lc.n_min, 0.50 * n_rem_pool + n_bw_decay, lc.n_min_comp)
             else:
                 lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, n_bw_decay, lc.n_lit_slow_comp)
+                if lc.n_lit_s is not None and lc.n_lit_s_comp is not None:
+                    lc.n_lit_s, lc.n_lit_s_comp = _kahan_add(lc.n_lit_s, n_bw_decay, lc.n_lit_s_comp)
         else:
             lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, 0.50 * n_w_rem, lc.n_lit_slow_comp)
+            if lc.n_lit_s is not None and lc.n_lit_s_comp is not None:
+                lc.n_lit_s, lc.n_lit_s_comp = _kahan_add(lc.n_lit_s, 0.50 * n_w_rem, lc.n_lit_s_comp)
             if lc.n_min is not None and lc.n_min_comp is not None:
                 lc.n_min, lc.n_min_comp = _kahan_add(lc.n_min, 0.50 * n_w_rem, lc.n_min_comp)
 

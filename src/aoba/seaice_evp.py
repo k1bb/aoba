@@ -503,6 +503,8 @@ def step_seaice_evp_itd_voronoi(
     evp.a_cat, evp.v_cat = _sync_itd_from_total_mass(
         evp.a_cat, evp.v_cat, sfc.m_seaice, evp.m_seaice_sync, is_ocean
     )
+    if evp.v_cat_comp is not None:
+        evp.v_cat_comp.zero_()
 
     # 2. Compute Hibler (1979) ice compressive strength P = P* h exp(-C* (1 - A))
     a_tot = torch.clamp(evp.a_cat.sum(dim=0), 0.0, 1.0)
@@ -704,6 +706,7 @@ def step_seaice_evp_itd_voronoi(
     # 5. Mechanical ridging & exact ITD rebinning -> write conserved total mass back to sfc.m_seaice
     m_adv = evp.v_cat.sum(dim=0) * C.RHO_SEAICE
     evp.a_cat, evp.v_cat = _sync_itd_from_total_mass(evp.a_cat, evp.v_cat, m_adv, m_adv, is_ocean)
+    evp.v_cat_comp.zero_()
     m_final = evp.v_cat.sum(dim=0) * C.RHO_SEAICE
     sfc.m_seaice = torch.where(is_ocean, m_final, sfc.m_seaice)
     evp.m_seaice_sync = sfc.m_seaice.clone()

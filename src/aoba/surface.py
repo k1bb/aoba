@@ -91,7 +91,7 @@ from aoba.turbulence import (
 # ---------------------------------------------------------------------------
 # 1. Universal Soil, Snow, & Sea-Ice Constants (MATSIRO6, SCALE-RM Sec. 8.6-8.7, CLM4.5)
 # ---------------------------------------------------------------------------
-SOIL_LAYER_DEPTHS: tuple[float, ...] = (0.05, 0.15, 0.40, 0.80, 1.60)  # 5 layers = 3.00 m total [m]
+SOIL_LAYER_DEPTHS: tuple[float, ...] = (0.05, 0.15, 0.40, 0.80, 3.10)  # 5 layers = 4.50 m total [m]
 N_SOIL_LAYERS: int = len(SOIL_LAYER_DEPTHS)
 
 # Universal mineral soil baseline (Clapp & Hornberger, 1978 medium loam; SCALE-RM Sec. 8.7.1)
@@ -141,7 +141,7 @@ ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
 ALB_SOLAR_PV_VIS: float = 0.13     # Silicon PV effective thermal visible albedo (reflectance + exported power; Li et al., 2018) [-]
 ALB_SOLAR_PV_NIR: float = 0.17     # Silicon PV effective thermal near-IR albedo (Barron-Gafford et al., 2016; Li et al., 2018) [-]
-C_H_ICE_OCN: float = 0.00052       # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
+C_H_ICE_OCN: float = 0.0055        # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
 U_STAR_ICE_MIN: float = 0.003      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
 TAU_BASEFLOW_S: float = 90.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
@@ -1093,7 +1093,7 @@ def compute_root_zone_weights_and_water(
 
     Maps the Gao et al. (2014) optimal root-zone storage capacity `S_R` [kg m^-2] onto an effective
     dynamic rooting depth `z_root` [m] over AOBA's 5-layer soil grid using Clapp & Hornberger (1978)
-    field capacity (`psi_fc = -3.3 m`) and wilting point (`psi_wp = -150 m`), including optional organic
+    field capacity (`psi_fc = -3.3 m`) and wilting point (`psi_wp = -250 m`), including optional organic
     peat blending (`f_org_soil`; Lawrence & Slater, 2008), and integrates liquid plant-available water
     vertically for the Holtzman et al. (2024, Sec. 2.2.1 Eq. 1) stomatal water-stress optimality (`beta_opt`):
         z_root = clip(S_R / [rho_w * (theta_fc - theta_wp)], 0.15, Z_tot),
@@ -2442,6 +2442,15 @@ def _ocean_seaice_post_core(
     si_melt_excess = torch.clamp(t_si_raw - C.T_FREEZE, min=0.0)
     has_ice_mask = f_ice > 1.0e-4
     t_si_new = torch.where(has_ice_mask, t_si_raw - si_melt_excess, t_frz_s)
+    # Route clamped internal 3-layer sea-ice heat above T_FREEZE into melt energy (HIGH-S7).
+    tl0_exc = torch.clamp(tl0_raw - C.T_FREEZE, min=0.0)
+    tl1_exc = torch.clamp(tl1_raw - C.T_FREEZE, min=0.0)
+    tl2_exc = torch.clamp(tl2_raw - C.T_FREEZE, min=0.0)
+    q_int_melt = torch.where(
+        has_ice_mask,
+        f_ice * (C.CP_ICE_SOLID if hasattr(C, "CP_ICE_SOLID") else CP_ICE_SOLID) * (m_seaice / 3.0) * (tl0_exc + tl1_exc + tl2_exc),
+        torch.zeros_like(tl0_exc),
+    )
     tl0_new = torch.where(has_ice_mask, torch.clamp(tl0_raw, min=170.0, max=C.T_FREEZE), t_frz_s)
     tl1_new = torch.where(has_ice_mask, torch.clamp(tl1_raw, min=170.0, max=C.T_FREEZE), t_frz_s)
     tl2_new = torch.where(has_ice_mask, torch.clamp(tl2_raw, min=170.0, max=C.T_FREEZE), t_frz_s)
@@ -2460,9 +2469,10 @@ def _ocean_seaice_post_core(
     swe_si_mid = torch.clamp(swe_si_raw, min=0.0)
     m_si_avail = torch.clamp(m_seaice - dm_si_subl_ex, min=0.0)
     q_top_melt = f_ice * si_melt_excess * denom_si
-    sn_si_melt = torch.minimum(q_top_melt * dt / C.L_F0, swe_si_mid)
+    q_melt_tot = q_top_melt * dt + q_int_melt
+    sn_si_melt = torch.minimum(q_melt_tot / C.L_F0, swe_si_mid)
     swe_si_next = swe_si_mid - sn_si_melt
-    q_rem_melt = torch.clamp(q_top_melt * dt - C.L_F0 * sn_si_melt, min=0.0)
+    q_rem_melt = torch.clamp(q_melt_tot - C.L_F0 * sn_si_melt, min=0.0)
 
     cw_ml = C.RHO_SEAWATER * C.CP_SEAWATER * h_ocean_ml
     # AOBA Formulation Eq. (9.1b): semi-implicit open-water mixed-layer flux coupling
@@ -2471,50 +2481,19 @@ def _ocean_seaice_post_core(
     )
     t_ml_prov, comp1 = _kahan_add(t_ocean_ml, dt_ml_flux, t_ocean_ml_comp)
 
+    # Strict thermodynamic supercooling freezing only (no above-freezing frazil nucleation).
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
-    s_ml_eff = torch.clamp(s_ocean_ml, 0.0, 60.0) if s_ocean_ml is not None else torch.full_like(t_ocean_ml, 34.0)
-    # Polar freshwater/meltwater halocline & wave-pancake frazil nucleation (Wadhams et al., 1987; McPhee, 1992):
-    # f_halo ~ 1 across Arctic & Antarctic seasonal pack (<= 34.54 psu); 0 in salty Atlantic (>= 34.82 psu).
-    f_halo = torch.clamp((34.82 - s_ml_eff) / 0.28, 0.0, 1.0)
-    f_strat_frazil = 0.10 + 0.90 * f_halo
-    q_loss_ow = torch.clamp(-g_down_ow0, min=0.0)
-    f_cool = torch.clamp((q_loss_ow - 35.0) / 95.0, 0.0, 1.0)
-    dt_frz_thr = (0.14 + 0.42 * f_cool + 0.22 * torch.clamp(f_ice * 3.0, 0.0, 1.0)) * f_strat_frazil
-    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
-    e_frazil = torch.where(
-        has_lead_frazil,
-        torch.clamp(
-            torch.minimum(
-                cw_ml * (dt_frz_thr - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.52 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
-            ),
-            min=0.0,
-        ),
-        torch.zeros_like(dt_ml_pos),
-    )
-    e_freeze = e_freeze + e_frazil
-    # McPhee (1992) / Steele (1992) basal shielding: protect cold polar pack (dt_ml_pos < 0.65 K) while
-    # ventilating unconsolidated MIZ floes drifting into warm subpolar water (dt_ml_pos > 0.65 K) or salty MIZ.
-    w_miz_open = torch.clamp((0.65 - f_ice) / 0.45, 0.0, 1.0)
-    w_warm_miz = torch.clamp((dt_ml_pos - 0.65) / 0.75, 0.0, 1.0) * w_miz_open
-    w_salty_miz = (1.0 - f_halo) * w_miz_open
-    w_vent = torch.maximum(w_warm_miz, torch.where(g_down_ow0 < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz)))
-    u_star_cap = 0.0055 + 0.0220 * w_vent
-    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
+    # McPhee (1992) turbulent ocean-ice basal heat exchange without ad-hoc shielding or salinity cliff.
     if u_star_ocean is not None:
-        u_star_ocn = torch.minimum(
-            torch.maximum(
-                (1.0 - 0.88 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
-                u_star_min,
-            ),
-            u_star_cap,
+        u_star_ocn = torch.clamp(
+            u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
+            min=0.003,
+            max=0.030,
         )
     else:
-        u_star_ocn = u_star_min
-    basal_shield_pack = torch.clamp((dt_ml_pos - 0.30) / 0.70, 0.06, 1.0)
-    basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
-    e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * basal_shield * dt_ml_pos
+        u_star_ocn = torch.full_like(dt_ml_pos, 0.004)
+    e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum((e_basal_melt + q_rem_melt) / C.L_F0, m_si_avail + m_freeze)
@@ -2538,7 +2517,8 @@ def _ocean_seaice_post_core(
     # Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - L_f0 * (m_si_next + swe_si_next - m_seaice - swe_seaice) == q_rem_melt
     dt_ml_lat = (q_rem_melt + C.L_F0 * (m_freeze + dm_sw_fl - m_melt - swe_melt_ow)) / cw_ml
     t_ml_next, comp2 = _kahan_add(t_ml_prov, dt_ml_lat, comp1)
-    comp_final = torch.where((t_ml_prov <= t_frz_s) | (m_melt > 0.0) | (swe_melt_ow > 0.0), torch.zeros_like(comp2), comp2)
+    # Preserve Kahan compensation during melting; only clear when pinned at freezing point.
+    comp_final = torch.where((t_ml_prov <= t_frz_s) | (t_ml_next <= t_frz_s), torch.zeros_like(comp2), comp2)
 
     # Update open-water fluxes consistently with dt_ml_flux for exact atmosphere-ocean energy conservation
     shf_ow = shf_ow0 + dshf_dT * dt_ml_flux

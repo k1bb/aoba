@@ -374,6 +374,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "n_leach_rate_yr": (_lc, "N_LEACH_RATE_YR"),
         "n_denit_rate_yr": (_lc, "N_DENIT_RATE_YR"),
         "fire_ros_base_m_min": (_lc, "FIRE_ROS_BASE_M_MIN"),
+        "fire_max_duration_min": (_lc, "FIRE_MAX_DURATION_MIN"),
+        "fire_cg_ema_days": (_lc, "FIRE_CG_EMA_DAYS"),
     },
     "ocean_bgc": {
         "flexpft_mu_max_d": (_obgc, "FLEXPFT_MU_MAX_D"),

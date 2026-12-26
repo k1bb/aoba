@@ -6170,7 +6170,25 @@ kernel void ogcm_tracer_vdiff_freeze_col(
             m_ice_out[c] = max(sfc_m_ice[c] + dm_freeze, 0.0f);
         } else {
             float t_frz_sub = clamp(t_frz_fresh - 0.054f * clamp(S_new, 0.0f, 60.0f), 268.0f, t_frz_fresh);
-            T_out[idx] = (wcf > 0.5f) ? max(T_new, t_frz_sub) : T_new;
+            float sub_exc = (wcf > 0.5f) ? max(t_frz_sub - T_new, 0.0f) : 0.0f;
+            if (sub_exc > 0.0f) {
+                // Route subsurface supercooling heat deficit to surface frazil & brine rejection (HIGH-S6).
+                float h0_s = h0_frz[c];
+                float dm_sub_frz = (cp_sw * rho_sw * h_k * sub_exc) / l_f0;
+                m_ice_out[c] = max(m_ice_out[c] + dm_sub_frz, 0.0f);
+                float ds_sub_br = ((s_ref_psu - s_seaice) * dm_sub_frz) / (rho_sw * h0_s);
+                float s0_cur = S_out[c];
+                float sc0_cur = s_comp_out[c];
+                float dsb_e = ds_sub_br + sc0_cur;
+                float s0_n = s0_cur + dsb_e;
+                sc0_cur = (fabs(s0_cur) >= fabs(dsb_e)) ? ((s0_cur - s0_n) + dsb_e) : ((dsb_e - s0_n) + s0_cur);
+                if (s0_n < 0.0f || s0_n > 60.0f) { s0_n = clamp(s0_n, 0.0f, 60.0f); sc0_cur = 0.0f; }
+                S_out[c] = s0_n;
+                s_comp_out[c] = sc0_cur;
+                T_new = t_frz_sub;
+                tc_new = 0.0f;
+            }
+            T_out[idx] = T_new;
             t_comp_out[idx] = tc_new;
             S_out[idx] = S_new;
             s_comp_out[idx] = sc_new;
@@ -8290,7 +8308,7 @@ kernel void surface_ocean_seaice_post_col(
     float alb_sn_v  = f_p4.x;
     float alb_sn_n  = f_p4.y;
     float cp_ice    = (f_p4.z > 100.0f) ? f_p4.z : 2106.0f;
-    float c_h_oi    = (f_p4.w > 0.0f) ? f_p4.w : 0.006f;
+    float c_h_oi    = (f_p4.w > 0.0f) ? f_p4.w : 0.0055f;
 
     float t_ml    = t_ocean_ml[i];
     float comp0   = t_ocean_ml_comp[i];
@@ -8437,6 +8455,10 @@ kernel void surface_ocean_seaice_post_col(
     float si_melt_ex = max(t_si_raw - t_frz, 0.0f);
     bool has_ice_mask = (f_ice > 1.0e-4f);
     float t_si_new = has_ice_mask ? (t_si_raw - si_melt_ex) : t_frz_ocn;
+    // Route clamped internal 3-layer sea-ice heat above t_frz into melt energy (HIGH-S7).
+    float q_int_melt = has_ice_mask
+        ? (f_ice * cp_ice * (m_si * (1.0f / 3.0f)) * (max(tl0_raw - t_frz, 0.0f) + max(tl1_raw - t_frz, 0.0f) + max(tl2_raw - t_frz, 0.0f)))
+        : 0.0f;
     float tl0_new = has_ice_mask ? clamp(tl0_raw, 170.0f, t_frz) : t_frz_ocn;
     float tl1_new = has_ice_mask ? clamp(tl1_raw, 170.0f, t_frz) : t_frz_ocn;
     float tl2_new = has_ice_mask ? clamp(tl2_raw, 170.0f, t_frz) : t_frz_ocn;
@@ -8454,9 +8476,10 @@ kernel void surface_ocean_seaice_post_col(
     float swe_si_mid = max(swe_si_raw, 0.0f);
     float m_si_avail = max(m_si - dm_si_subl_ex, 0.0f);
     float q_top_melt = f_ice * si_melt_ex * denom_si;
-    float sn_si_melt = min(q_top_melt * dt / l_f0, swe_si_mid);
+    float q_melt_tot = q_top_melt * dt + q_int_melt;
+    float sn_si_melt = min(q_melt_tot / l_f0, swe_si_mid);
     float swe_si_next = swe_si_mid - sn_si_melt;
-    float q_rem_melt = max(q_top_melt * dt - l_f0 * sn_si_melt, 0.0f);
+    float q_rem_melt = max(q_melt_tot - l_f0 * sn_si_melt, 0.0f);
 
     float cw_ml = rho_sw * cp_sw * h_ml;
     float dt_ml_flux = (dt * ((1.0f - f_ice) * g_down_ow0 - f_ice * g_oi_up))
@@ -8466,28 +8489,12 @@ kernel void surface_ocean_seaice_post_col(
     float t_ml_prov = t_ml + y1;
     float comp1 = (fabs(t_ml) >= fabs(y1)) ? ((t_ml - t_ml_prov) + y1) : ((y1 - t_ml_prov) + t_ml);
 
+    // Strict thermodynamic supercooling freezing only (no above-freezing frazil nucleation).
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
     float dt_ml_pos = max(t_ml_prov - t_frz_ocn, 0.0f);
-    float s_ml_eff = has_sal ? clamp(aux_2_in[i], 0.0f, 60.0f) : 34.0f;
-    float f_halo = clamp((34.82f - s_ml_eff) * (1.0f / 0.28f), 0.0f, 1.0f);
-    float f_strat_frz = 0.10f + 0.90f * f_halo;
-    float q_loss_ow = max(-g_down_ow0, 0.0f);
-    float f_cool = clamp((q_loss_ow - 35.0f) * (1.0f / 95.0f), 0.0f, 1.0f);
-    float dt_frz_thr = (0.14f + 0.42f * f_cool + 0.22f * clamp(f_ice * 3.0f, 0.0f, 1.0f)) * f_strat_frz;
-    if ((1.0f - f_ice) > 0.01f && g_down_ow0 < 0.0f && dt_ml_pos > 0.0f && dt_ml_pos < dt_frz_thr) {
-        float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.52f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
-        e_freeze += max(e_frazil, 0.0f);
-    }
-    float w_miz_open = clamp((0.65f - f_ice) * (1.0f / 0.45f), 0.0f, 1.0f);
-    float w_warm_miz = clamp((dt_ml_pos - 0.65f) * (1.0f / 0.75f), 0.0f, 1.0f) * w_miz_open;
-    float w_salty_miz = (1.0f - f_halo) * w_miz_open;
-    float w_vent = max(w_warm_miz, (g_down_ow0 < 0.0f) ? w_salty_miz : 0.0f);
-    float u_star_cap = 0.0055f + 0.0220f * w_vent;
-    float u_star_min = 0.0045f - 0.0029f * clamp((f_ice - 0.35f) / 0.45f, 0.0f, 1.0f);
-    float u_star_ocn = has_ustar ? min(max((1.0f - 0.88f * f_ice) * aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), u_star_min), u_star_cap) : u_star_min;
-    float basal_shield_pack = clamp((dt_ml_pos - 0.30f) * (1.0f / 0.70f), 0.06f, 1.0f);
-    float basal_shield = basal_shield_pack + w_vent * (1.0f - basal_shield_pack);
-    float e_basal_cap = dt * f_ice * rho_sw * cp_sw * c_h_oi * u_star_ocn * basal_shield * dt_ml_pos;
+    // McPhee (1992) turbulent ocean-ice basal heat exchange without ad-hoc shielding or salinity cliff.
+    float u_star_ocn = has_ustar ? clamp(aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), 0.003f, 0.030f) : 0.004f;
+    float e_basal_cap = dt * f_ice * rho_sw * cp_sw * c_h_oi * u_star_ocn * dt_ml_pos;
     float e_basal_melt = min(cw_ml * dt_ml_pos, e_basal_cap);
     float m_freeze = e_freeze / l_f0;
     float m_melt = min((e_basal_melt + q_rem_melt) / l_f0, m_si_avail + m_freeze);
@@ -8510,7 +8517,7 @@ kernel void surface_ocean_seaice_post_col(
     float y2 = dt_ml_lat + comp1;
     float t_ml_next = t_ml_prov + y2;
     float comp2 = (fabs(t_ml_prov) >= fabs(y2)) ? ((t_ml_prov - t_ml_next) + y2) : ((y2 - t_ml_next) + t_ml_prov);
-    float comp_final = (t_ml_prov <= t_frz_ocn || m_melt > 0.0f || swe_melt_ow > 0.0f) ? 0.0f : comp2;
+    float comp_final = (t_ml_prov <= t_frz_ocn || t_ml_next <= t_frz_ocn) ? 0.0f : comp2;
 
     float shf_ow = shf_ow0 + rho_cp_ga * dt_ml_flux;
     float evap_ow = evap_ow0 + devap_dT * dt_ml_flux;
@@ -11188,6 +11195,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     constant float4& f_p0           [[buffer(15)]], // [dt, sec_per_yr, crm_dx_m, soil_porosity]
     constant float4& f_p1           [[buffer(16)]], // [tau_leaf_yr, tau_root_yr, tau_wood_yr, tau_soil_base_yr]
     constant float4& f_p2           [[buffer(17)]], // [soil_q10, fire_ignit_eff, fire_max_rate_yr, soil_frozen_suppress]
+    constant float4& f_p3           [[buffer(18)]], // [fire_max_duration_min, 0, 0, 0]
     uint i                          [[thread_position_in_grid]])
 {
     uint M = uint(u_dim.x);
@@ -11216,6 +11224,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float fire_ignit_eff = f_p2.y;
     float fire_max_rate_yr = f_p2.z;
     float soil_frz_sup = f_p2.w;
+    float fire_max_dur_min = (f_p3.x > 0.0f) ? f_p3.x : 241.0f;
     float dt_yr = dt / sec_yr;
     float slow_acc = (u_dim.w > 0ul) ? (float(u_dim.w) * 0.001f) : 1.0f;
     float dt_yr_slow = dt_yr * slow_acc;
@@ -11275,8 +11284,8 @@ kernel void land_carbon_cn_fire_prep_tile(
     float ra = r_maint + 0.20f * surplus;
     float npp = gpp - ra;
 
-    // 5-layer soil environment (depths: 0.05, 0.15, 0.40, 0.80, 1.60 m = 3.00 m total)
-    const float dz[5] = {0.05f, 0.15f, 0.40f, 0.80f, 1.60f};
+    // 5-layer soil environment (depths: 0.05, 0.15, 0.40, 0.80, 3.10 m = 4.50 m total)
+    const float dz[5] = {0.05f, 0.15f, 0.40f, 0.80f, 3.10f};
     const float z_mid[5] = {0.025f, 0.125f, 0.40f, 1.00f, 2.20f};
     float f_t_s[5], f_frz[5], f_mst[5], env_s[5], sat_0 = 0.0f;
     float w_root_col = 0.0f;
@@ -11662,7 +11671,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float ros_b = ros_f * exp(-0.012f * min(u_fwd_mmin, 500.0f));
     float e_u = 1.0f - exp(-0.03f * min(u_fwd, 30.0f));
     float l_b = (e_u > 0.0f) ? (1.0f + 8.729f * pow(e_u, 2.155f)) : 1.0f;
-    float t_fire_min = 720.0f / (1.0f + 240.0f * exp(-11.06f * fdi));
+    float t_fire_min = fire_max_dur_min / (1.0f + 240.0f * exp(-11.06f * fdi));
     float d_major = (ros_f + ros_b) * t_fire_min;
     float a_fire = min((0.25f * 3.14159265359f / l_b) * (d_major * d_major), max(crm_dx * crm_dx, 5.0e7f));
 
@@ -15219,6 +15228,12 @@ def run_land_carbon_cn_fire_metal(
             float(_lc.FIRE_MAX_RATE_YR),
             float(_lc.SOIL_FROZEN_SUPPRESS),
         ],
+        [
+            float(_lc.FIRE_MAX_DURATION_MIN),
+            0.0,
+            0.0,
+            0.0,
+        ],
         threads=M,
     )
     can_s = fire_out[0]
@@ -15256,7 +15271,7 @@ def run_land_carbon_cn_fire_metal(
                 torch.full_like(acc_new, 0.25),
                 torch.zeros_like(acc_new),
             )
-            acc_new = acc_new + ember_boost
+            acc_new = torch.where(is_land_b, acc_new + ember_boost, acc_new)
             did_burn = did_burn | ((acc_new >= 1.0) & (can_s > 0.5))
         aux_io[2] = torch.where(did_burn, torch.clamp(acc_new - 1.0, 0.0, 0.99), torch.clamp(acc_new, 0.0, 1.0))
         if fire_accum_comp_io is not None and comp_raw is not None:

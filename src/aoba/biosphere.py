@@ -1744,8 +1744,8 @@ def update_daily_lai_root_height(
     warm_winter_gate = torch.sigmoid((ema_tmin_next - 265.15) / 3.5)
     warm_sav_gate = torch.sigmoid((bio.ema_temp_home - 284.15) / 2.5) * warm_winter_gate
     dmax_sav = warm_sav_gate * torch.maximum(
-        torch.sigmoid((bio.ema_dmax_days - 74.0) / 8.0) * torch.sigmoid((ai_eq - 0.96) / 0.08),
-        torch.sigmoid((bio.ema_dmax_days - 96.0) / 8.0) * torch.sigmoid((bio.ema_drought_frac - 0.16) / 0.07),
+        torch.sigmoid((bio.ema_dmax_days - 105.0) / 10.0) * torch.sigmoid((ai_eq - 1.12) / 0.10),
+        torch.sigmoid((bio.ema_dmax_days - 118.0) / 10.0) * torch.sigmoid((bio.ema_drought_frac - 0.22) / 0.08),
     )
     f0 = (
         0.76
@@ -1814,10 +1814,10 @@ def update_daily_lai_root_height(
     # Malhi et al. (2009, PNAS) MCWD & warm/subtropical seasonal plateau drought-embolism boundary
     mcwd_stress = warm_sav_gate * torch.maximum(
         torch.maximum(
-            torch.sigmoid((bio.ema_dmax_days - 74.0) / 8.0) * torch.sigmoid((ai_eq - 0.96) / 0.08),
-            torch.sigmoid((bio.ema_dmax_days - 96.0) / 8.0) * torch.sigmoid((bio.ema_drought_frac - 0.16) / 0.07),
+            torch.sigmoid((bio.ema_dmax_days - 105.0) / 10.0) * torch.sigmoid((ai_eq - 1.12) / 0.10),
+            torch.sigmoid((bio.ema_dmax_days - 118.0) / 10.0) * torch.sigmoid((bio.ema_drought_frac - 0.22) / 0.08),
         ),
-        torch.sigmoid((bio.cum_deficit - 415.0) / 35.0) * torch.sigmoid((ai_eq - 0.96) / 0.09),
+        torch.sigmoid((bio.cum_deficit - 450.0) / 40.0) * torch.sigmoid((ai_eq - 1.12) / 0.10),
     )
     warm_off_gate = torch.sigmoid((bio.ema_offseason_temp - 273.15) / 3.0) * warm_winter_gate
     drought_stress = torch.maximum(

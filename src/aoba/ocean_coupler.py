@@ -38,7 +38,8 @@ import torch
 
 from aoba import constants as C
 from aoba.scvt_mesh import SCVTMesh
-from aoba.surface import C_H_ICE_OCN, SURF_OCEAN, _kahan_add
+from aoba import surface as _sfc
+from aoba.surface import SURF_OCEAN, _kahan_add
 
 
 @dataclass
@@ -668,65 +669,24 @@ def apply_atm_surface_increments_to_ocn_sfc(
     )
     t_eff = (t_prov - t_freeze_loc) + comp_k
     e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
-    # Rate-limit ocean-to-ice basal melt via concentration-scaled McPhee (1992) turbulent exchange
-    # consistent with surface.py (C_H_ICE_OCN = 0.00068).
+    # Rate-limit ocean-to-ice basal melt via McPhee (1992) turbulent exchange matching surface.py.
     f_prog = getattr(ocn_sfc, "f_ice_prog", None)
     f_ice_fine = (
         torch.clamp(f_prog.to(device=c_dev, dtype=t_prov.dtype), 0.0, 1.0)
         if f_prog is not None
-        else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
+        else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / float(_sfc.MC_SEAICE_CRIT)), 0.0, 1.0)
     )
-    s_ml_eff = (
-        torch.clamp(s_ml_o.to(device=c_dev, dtype=t_prov.dtype), 0.0, 60.0)
-        if s_ml_o is not None
-        else torch.full_like(t_prov, 34.0)
-    )
-    # Polar freshwater/meltwater halocline & wave-pancake frazil nucleation (Wadhams et al., 1987; McPhee, 1992):
-    # f_halo ~ 1 across Arctic & Antarctic seasonal pack (<= 34.54 psu); 0 in salty Atlantic (>= 34.82 psu).
-    f_halo = torch.clamp((34.82 - s_ml_eff) / 0.28, 0.0, 1.0)
-    f_strat_ocn = 0.10 + 0.90 * f_halo
-    dt_safe_c = float(dt) if float(dt) > 0.0 else 720.0
-    q_loss_ocn = torch.clamp(-de_tot, min=0.0) / (dt_safe_c * torch.clamp(1.0 - f_ice_fine, min=0.05))
-    f_cool_ocn = torch.clamp((q_loss_ocn - 35.0) / 95.0, 0.0, 1.0)
-    dt_frz_thr_ocn = (0.14 + 0.42 * f_cool_ocn + 0.22 * torch.clamp(f_ice_fine * 3.0, 0.0, 1.0)) * f_strat_ocn
-    has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < dt_frz_thr_ocn)
-    e_frazil_ocn = torch.where(
-        has_lead_frz_ocn,
-        torch.clamp(
-            torch.minimum(
-                c_ml_ocn * (dt_frz_thr_ocn - t_eff),
-                -de_tot * (0.52 * f_strat_ocn) * (1.0 - f_ice_fine) * (1.0 - t_eff / dt_frz_thr_ocn),
-            ),
-            min=0.0,
-        ),
-        torch.zeros_like(t_prov),
-    )
-    e_freeze = e_freeze + e_frazil_ocn
-    # McPhee (1992) / Steele (1992) basal shielding: protect cold polar pack (t_eff_pos < 0.65 K) while
-    # ventilating unconsolidated MIZ floes drifting into warm subpolar water (t_eff_pos > 0.65 K) or salty MIZ.
     t_eff_pos = torch.clamp(t_eff, min=0.0)
-    w_miz_open = torch.clamp((0.65 - f_ice_fine) / 0.45, 0.0, 1.0)
-    w_warm_miz = torch.clamp((t_eff_pos - 0.65) / 0.75, 0.0, 1.0) * w_miz_open
-    w_salty_miz = (1.0 - f_halo) * w_miz_open
-    w_vent = torch.maximum(w_warm_miz, torch.where(de_tot < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz)))
-    u_star_cap = 0.0055 + 0.0220 * w_vent
-    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice_fine - 0.35) / 0.45, 0.0, 1.0)
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
-        u_star_ocn = torch.minimum(
-            torch.maximum((1.0 - 0.88 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER), u_star_min),
-            u_star_cap,
-        )
+        u_star_ocn = torch.clamp(torch.sqrt(tau_ocn / C.RHO_SEAWATER), min=0.003, max=0.030)
     else:
-        u_star_ocn = u_star_min
+        u_star_ocn = torch.full_like(t_eff_pos, 0.004)
     if float(dt) > 0.0:
-        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (C_H_ICE_OCN * u_star_ocn)
+        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (float(_sfc.C_H_ICE_OCN) * u_star_ocn)
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
-    basal_shield_pack = torch.clamp((t_eff_pos - 0.30) / 0.70, 0.06, 1.0)
-    basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
-    f_basal = f_basal * basal_shield
     e_excess = torch.where(is_wet, c_ml_ocn * t_eff_pos * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum(e_excess / C.L_F0, m_after_atm + m_freeze)
@@ -790,6 +750,13 @@ def apply_atm_surface_increments_to_ocn_sfc(
         torch.clamp(swe_old + dswe_pos_ocn + dswe_neg_ocn, min=0.0),
         torch.zeros_like(swe_old),
     )
+    # Melt orphaned snow-on-sea-ice into the ocean mixed layer with exact latent cooling (HIGH-S8).
+    swe_orphan_melt = torch.where(is_wet & (~has_ice_fine) & (swe_old > 0.0), swe_old, torch.zeros_like(swe_old))
+    if swe_orphan_melt.any() if False else True:
+        t_next, comp_sw = _kahan_add(t_next, -(C.L_F0 * swe_orphan_melt) / c_ml_ocn, comp_next)
+        pin_sw_low = is_wet & ((t_next + comp_sw) < t_frz_tensor)
+        t_next = torch.where(pin_sw_low, t_frz_tensor, t_next)
+        comp_next = torch.where(is_wet & (~pin_sw_low) & (~pin_high), comp_sw, torch.zeros_like(comp_sw))
 
     ocn_sfc.t_ocean_ml = torch.where(is_wet, t_next, ocn_sfc.t_ocean_ml)
     if hasattr(ocn_sfc, "t_ocean_ml_comp"):

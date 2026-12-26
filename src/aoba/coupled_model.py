@@ -6659,7 +6659,7 @@ def step_aoba_model(
             _oc_in: list[torch.Tensor] = [
                 sfc_sub.t_ocean_ml, sfc_sub.m_seaice, sfc_sub.swe_seaice, sfc_sub.h_ocean_ml,
                 sfc_diag_sub.f_seaice, sw1_dir_sub, sw1_dif_sub, sw2_dir_sub, sw2_dif_sub,
-                sfc_diag_sub.alb_vis_dir, sfc_diag_sub.alb_vis_dif, sfc_diag_sub.alb_nir_dir, sfc_diag_sub.alb_nir_dif,
+                mu0_sub,
                 sfc_diag_sub.runoff_total, sfc_diag_sub.runoff_ice,
                 sfc_diag_sub.tau_x, sfc_diag_sub.tau_y, sfc_diag_sub.evap,
                 rain_prev_sub, snow_prev_sub,
@@ -6699,9 +6699,9 @@ def step_aoba_model(
             def _oc_cpl_cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                 tml_s, mice_s, swei_s, hml_s = inp[0], inp[1], inp[2], inp[3]
                 fice_d, sw1d_s, sw1f_s, sw2d_s, sw2f_s = inp[4], inp[5], inp[6], inp[7], inp[8]
-                avd_d, avf_d, and_d, anf_d = inp[9], inp[10], inp[11], inp[12]
-                rtot_d, rice_d, tx_d, ty_d, evap_d, rn_p, sn_p = inp[13], inp[14], inp[15], inp[16], inp[17], inp[18], inp[19]
-                p = 20
+                mu0_d = inp[9]
+                rtot_d, rice_d, tx_d, ty_d, evap_d, rn_p, sn_p = inp[10], inp[11], inp[12], inp[13], inp[14], inp[15], inp[16]
+                p = 17
                 fpond_s = inp[p] if _has_fpond_og else None
                 if _has_fpond_og: p += 1
                 u0_bgc = v0_bgc = None
@@ -6745,11 +6745,14 @@ def step_aoba_model(
                 sfc_hml = _sub_to_cell(hml_s, nc, n_sub)
                 sfc_fp = _sub_to_cell(fpond_s, nc, n_sub).clone() if fpond_s is not None else None
 
+                from aoba.surface import compute_ocean_albedo_briegleb as _ocn_alb_cg
+
+                alb_ow_d_cg, alb_ow_f_cg = _ocn_alb_cg(mu0_d)
                 sw_abs_s = (1.0 - torch.clamp(fice_d, 0.0, 1.0)) * (
-                    sw1d_s * (1.0 - avd_d) + sw1f_s * (1.0 - avf_d) + sw2d_s * (1.0 - and_d) + sw2f_s * (1.0 - anf_d)
+                    sw1d_s * (1.0 - alb_ow_d_cg) + sw1f_s * (1.0 - alb_ow_f_cg) + sw2d_s * (1.0 - alb_ow_d_cg) + sw2f_s * (1.0 - alb_ow_f_cg)
                 )
                 sw_par_o = (
-                    _sub_to_cell(C.PAR_FRAC_OF_SW1 * (sw1d_s * (1.0 - avd_d) + sw1f_s * (1.0 - avf_d)), nc, n_sub)
+                    _sub_to_cell(C.PAR_FRAC_OF_SW1 * (sw1d_s * (1.0 - alb_ow_d_cg) + sw1f_s * (1.0 - alb_ow_f_cg)), nc, n_sub)
                     if _has_bgc_og else None
                 )
                 u10_o = (
@@ -6909,14 +6912,17 @@ def step_aoba_model(
             sfc.h_ocean_ml = _sub_to_cell(sfc_sub.h_ocean_ml, nc, n_sub)
             if getattr(sfc_sub, "f_pond", None) is not None and sfc_sub.f_pond is not None:
                 sfc.f_pond = _sub_to_cell(sfc_sub.f_pond, nc, n_sub).clone()
+            from aoba.surface import compute_ocean_albedo_briegleb as _ocn_alb_ncg
+
+            alb_ow_d, alb_ow_f = _ocn_alb_ncg(mu0_sub)
             sw_abs_ocn_sub = (1.0 - torch.clamp(sfc_diag_sub.f_seaice, 0.0, 1.0)) * (
-                sw1_dir_sub * (1.0 - sfc_diag_sub.alb_vis_dir)
-                + sw1_dif_sub * (1.0 - sfc_diag_sub.alb_vis_dif)
-                + sw2_dir_sub * (1.0 - sfc_diag_sub.alb_nir_dir)
-                + sw2_dif_sub * (1.0 - sfc_diag_sub.alb_nir_dif)
+                sw1_dir_sub * (1.0 - alb_ow_d)
+                + sw1_dif_sub * (1.0 - alb_ow_f)
+                + sw2_dir_sub * (1.0 - alb_ow_d)
+                + sw2_dif_sub * (1.0 - alb_ow_f)
             )
             sw_par_ocn = (
-                _sub_to_cell(C.PAR_FRAC_OF_SW1 * (sw1_dir_sub * (1.0 - sfc_diag_sub.alb_vis_dir) + sw1_dif_sub * (1.0 - sfc_diag_sub.alb_vis_dif)), nc, n_sub)
+                _sub_to_cell(C.PAR_FRAC_OF_SW1 * (sw1_dir_sub * (1.0 - alb_ow_d) + sw1_dif_sub * (1.0 - alb_ow_f)), nc, n_sub)
                 if model.ogcm.bgc is not None
                 else None
             )

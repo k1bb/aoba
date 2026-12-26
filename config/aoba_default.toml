@@ -471,7 +471,7 @@ c_drag_bot = 0.0025
 sw_pen_r = 0.58
 sw_pen_zeta1_m = 0.35
 evp_p_star = 27500.0
-c_h_ice_ocn = 0.00052
+c_h_ice_ocn = 0.0055
 
 # --- Lott & Miller (1997) Subgrid Orographic Drag Parameters ---
 [orography]
@@ -564,6 +564,8 @@ n_retrans_leaf = 0.5
 n_leach_rate_yr = 0.22
 n_denit_rate_yr = 0.28
 fire_ros_base_m_min = 3.5
+fire_max_duration_min = 241.0
+fire_cg_ema_days = 2.0
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]

@@ -1591,10 +1591,17 @@ def _ogcm_vdiff_post_freeze_core(
 
     t_frz_sfc = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(S[0], 0.0, 60.0), min=268.0, max=C.T_FREEZE)
     t_frz_sub = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(S[1:], 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+    # Route subsurface supercooling heat deficit to surface frazil formation (HIGH-S6)
+    # conserving integrated ocean+sea-ice enthalpy and salt.
+    sub_exc = torch.where(wet_c[1:], torch.clamp(t_frz_sub - T[1:], min=0.0), torch.zeros_like(T[1:]))
+    e_sub_frz = (C.CP_SEAWATER * C.RHO_SEAWATER * h_eff[1:] * sub_exc).sum(dim=0)
+    t_sub_out = torch.where(wet_c[1:], torch.maximum(T[1:], t_frz_sub), T[1:])
+    tc_sub = torch.where(wet_c[1:] & (sub_exc > 0.0), torch.zeros_like(t_comp[1:]), t_comp[1:])
+
     freeze_exc = torch.where(is_ocean, torch.clamp(t_frz_sfc - T[0], min=0.0), torch.zeros_like(T[0]))
     h0_s = h_eff[0]
     c0_cap = C.CP_SEAWATER * C.RHO_SEAWATER * h0_s
-    dm_freeze = (c0_cap * freeze_exc) / C.L_F0
+    dm_freeze = torch.where(is_ocean, (c0_cap * freeze_exc + e_sub_frz) / C.L_F0, torch.zeros_like(T[0]))
     t0_frz = torch.where(is_ocean, T[0] + freeze_exc, T[0])
     tc0_frz = torch.where(is_ocean & (freeze_exc > 0.0), torch.zeros_like(t_comp[0]), t_comp[0])
     ds_brine = ((S_REF_PSU - S_SEAICE_PSU) * dm_freeze) / (C.RHO_SEAWATER * h0_s)
@@ -1603,11 +1610,7 @@ def _ogcm_vdiff_post_freeze_core(
     s0_frz = torch.where(is_ocean, torch.clamp(s0_br, 0.0, 60.0), S[0])
     sc0_frz = torch.where(is_ocean & s0_in_b, sc0_br, torch.where(is_ocean, torch.zeros_like(sc0_br), s_comp[0]))
 
-    T_out = torch.cat([t0_frz.unsqueeze(0), T[1:]], dim=0)
-    t_sub_pin = T[1:] < t_frz_sub
-    t_frz_all = torch.cat([t_frz_sfc.unsqueeze(0), t_frz_sub], dim=0)
-    T_out = torch.where(wet_c, torch.maximum(T_out, t_frz_all), T_out)
-    tc_sub = torch.where(wet_c[1:] & t_sub_pin, torch.zeros_like(t_comp[1:]), t_comp[1:])
+    T_out = torch.cat([t0_frz.unsqueeze(0), t_sub_out], dim=0)
     tc_out = torch.cat([tc0_frz.unsqueeze(0), tc_sub], dim=0)
     S_out = torch.cat([s0_frz.unsqueeze(0), S[1:]], dim=0)
     sc_out = torch.cat([sc0_frz.unsqueeze(0), s_comp[1:]], dim=0)
@@ -3748,10 +3751,12 @@ def _step_ogcm_voronoi_impl(
         deep_mask = (alpha_z > 1.0001) & wet_c
         T_acc, t_comp_acc = _kahan_add(T_pre_adv, alpha_z * (T - T_pre_adv), t_comp_pre)
         S_acc, s_comp_acc = _kahan_add(S_pre_adv, alpha_z * (S - S_pre_adv), s_comp_pre)
+        t_acc_pin = (T_acc < 270.0) | (T_acc > 315.0)
+        s_acc_pin = (S_acc < 0.5) | (S_acc > 45.0)
         T = torch.where(deep_mask, torch.clamp(T_acc, min=270.0, max=315.0), T)
         S = torch.where(deep_mask, torch.clamp(S_acc, min=0.5, max=45.0), S)
-        t_comp = torch.where(deep_mask, t_comp_acc, t_comp)
-        s_comp = torch.where(deep_mask, s_comp_acc, s_comp)
+        t_comp = torch.where(deep_mask, torch.where(t_acc_pin, torch.zeros_like(t_comp_acc), t_comp_acc), t_comp)
+        s_comp = torch.where(deep_mask, torch.where(s_acc_pin, torch.zeros_like(s_comp_acc), s_comp_acc), s_comp)
 
     # 9-10. Strictly Conservative Flux-Increment Implicit Vertical Mixing (Float32-Safe!) & Freezing Check
     #    Solving `(I + L) dq = -L q` and reconstructing telescoping fluxes `F_imp = c_dif * d(q + dq)`
