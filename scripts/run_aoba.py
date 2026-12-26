@@ -2676,12 +2676,10 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         if ck_cd.get("replay_state") is not None:
                             model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
                         if _is_forcing_shifted(ck_cd.get("forcing_sig")):
-                            model.crm_distill.replay.ring_size = 0
-                            model.crm_distill.replay.write_ptr = 0
-                            model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.8)
+                            model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.45)
                             print(
                                 "  [OSSP Forcing Shift] Detected GHG/aerosol forcing change on CRM resume: "
-                                "cleared recency ring (reservoir & weights retained) and raised ema_val_rmse_thm.",
+                                "retained converged recency ring/reservoir/weights and raised ema_val_rmse_thm to >= 0.45.",
                                 flush=True,
                             )
                         if not _miss_c:

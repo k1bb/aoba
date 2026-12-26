@@ -2033,8 +2033,12 @@ class GPUReplayBuffer:
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
         n = max(int(batch_size), 1)
         if self.res_size > 0 and self.ring_size > 0:
-            n_ring_s = n // 2
-            n_res_s = n - n_ring_s
+            if self.ring_size < self.res_size:
+                n_ring_s = min(n // 2, self.ring_size)
+                n_res_s = n - n_ring_s
+            else:
+                n_res_s = min(n - n // 2, self.res_size)
+                n_ring_s = n - n_res_s
             i1 = torch.randint(0, self.ring_size, (n_ring_s,), device=self.device)
             i2 = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n_res_s,), device=self.device)
             idx = torch.cat([i1, i2], dim=0)
@@ -2823,13 +2827,15 @@ def train_student_online(
 
     n_steps = int(n_grad_steps)
     # Use extra gradient steps during warmup or when OOD surge raises validation RMSE
-    if state.steps_seen < state.warmup_steps or state.ema_val_rmse_thm > 0.65:
+    # (post-warmup bursts require a populated post-shift recency ring >= 512 to avoid overfitting tiny rings)
+    allow_ood_burst = (state.steps_seen < state.warmup_steps) or (state.replay.ring_size >= 512)
+    if state.steps_seen < state.warmup_steps or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
         n_steps = max(n_steps, 4)
     if n_steps <= 0:
         return
 
     # Adaptive continual-learning LR: high during Month-1 warmup/OOD shifts, 5x lower in steady state
-    if state.steps_seen < state.warmup_steps + 720 or state.ema_val_rmse_thm > 0.65:
+    if state.steps_seen < state.warmup_steps + 720 or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
         target_lr = state.base_lr
     elif state.steps_seen < max(state.warmup_steps + 1800, 1800) or state.ema_val_rmse_thm > 0.40:
         target_lr = 0.5 * state.base_lr
@@ -4502,8 +4508,12 @@ class GPURadReplayBuffer:
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
         n = max(int(batch_size), 1)
         if self.res_size > 0 and self.ring_size > 0:
-            n_ring_s = n // 2
-            n_res_s = n - n_ring_s
+            if self.ring_size < self.res_size:
+                n_ring_s = min(n // 2, self.ring_size)
+                n_res_s = n - n_ring_s
+            else:
+                n_res_s = min(n - n // 2, self.res_size)
+                n_ring_s = n - n_res_s
             i1 = torch.randint(0, self.ring_size, (n_ring_s,), device=self.device)
             i2 = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n_res_s,), device=self.device)
             idx = torch.cat([i1, i2], dim=0)
@@ -4774,6 +4784,7 @@ def train_rad_student_online(
         and state.ema_val_rmse_asr < 4.5
     )
     high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
+    allow_ood_burst = (state.steps_seen < state.warmup_steps) or (state.replay.ring_size >= 512)
 
     # Adaptive continual-learning schedule gated by `grad_updates`: keep 25% fresh / 75% replay
     # in all phases so single-cohort batches do not yank global OLR bias, while sustaining
@@ -4789,12 +4800,16 @@ def train_rad_student_online(
         rad_ema_d = 0.88
     elif state.grad_updates < 2400 and not is_rad_steady:
         n_steps = 2
-        target_lr = (0.50 if high_err else 0.35) * state.base_lr
+        target_lr = (0.50 if (high_err and allow_ood_burst) else 0.35) * state.base_lr
         rad_ema_d = 0.90
-    elif high_err:
+    elif high_err and allow_ood_burst:
         n_steps = 8
         target_lr = 0.75 * state.base_lr
         rad_ema_d = 0.85
+    elif high_err:
+        n_steps = 2
+        target_lr = 0.35 * state.base_lr
+        rad_ema_d = 0.90
     elif is_rad_steady:
         n_steps = min(max(n_steps, 2), 2)
         eff_batch = int(batch_size)

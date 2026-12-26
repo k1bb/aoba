@@ -972,3 +972,106 @@ def test_ossp_closure_init_anchor_and_slow_lr_group() -> None:
         assert last_lr == pytest.approx(1.5e-4)
         assert opt.param_groups[0]["lr"] == pytest.approx(1.5e-4)
 
+
+def test_replay_buffer_sample_caps_small_ring_and_guards_low_ring_ood_burst() -> None:
+    """Prevent oversampling tiny recency rings and block post-warmup high-LR bursts when ring_size < 512."""
+    from aoba import crm_self_distill as csd
+
+    dev = torch.device("cpu")
+    nz = 8
+    # 1. GPUReplayBuffer occupancy-aware sampling when ring_size=30, res_size=4096
+    buf = csd.GPUReplayBuffer(capacity=8192, nz=nz, device=dev)
+    buf.ring_size = 30
+    buf.res_size = 4096
+    buf.x[:30].fill_(1.0)
+    buf.x[buf.ring_cap : buf.ring_cap + 4096].fill_(2.0)
+    xb = buf.sample(256)[0]
+    n_from_ring = int((xb[:, 0] == 1.0).sum().item())
+    assert n_from_ring == 30, f"Expected ring sample capped at 30, got {n_from_ring}"
+
+    # 2. GPURadReplayBuffer occupancy-aware sampling when ring_size=30, res_size=4096
+    rbuf = csd.GPURadReplayBuffer(capacity=8192, nz=nz, device=dev)
+    rbuf.ring_size = 30
+    rbuf.res_size = 4096
+    rbuf.x[:30].fill_(1.0)
+    rbuf.x[rbuf.ring_cap : rbuf.ring_cap + 4096].fill_(2.0)
+    rxb = rbuf.sample(256)[0]
+    rn_from_ring = int((rxb[:, 0] == 1.0).sum().item())
+    assert rn_from_ring == 30, f"Expected rad ring sample capped at 30, got {rn_from_ring}"
+
+    # 3. Post-warmup CRM high-LR burst blocked when ring_size < 512
+    crm_state = csd.init_crm_self_distill_state(
+        n_cells=16, nz=nz, device=dev, hidden_dim=32, replay_size=8192, warmup_steps=10,
+    )
+    crm_state.steps_seen = 2000
+    crm_state.grad_updates = 3000
+    crm_state.ema_val_rmse_thm = 0.80  # > 0.65 burst trigger
+    crm_state.replay.ring_size = 30
+    crm_state.replay.res_size = 4096
+    crm_state.replay.x[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096].zero_()
+    crm_state.replay.ctx_p[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096, 0, :].fill_(1.0)
+    crm_state.replay.ctx_p[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096, 1, :].fill_(500.0)
+    crm_state.replay.ctx_p[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096, 2, :].fill_(0.9)
+    crm_state.replay.ctx_p[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096, 3, :].fill_(290.0)
+    crm_state.replay.ctx_p[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096, 4, :].fill_(0.005)
+    crm_state.replay.ctx_s[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096].zero_()
+    crm_state.replay.ctx_s[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096, 0].fill_(288.0)
+    crm_state.replay.tgt_p[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096].zero_()
+    crm_state.replay.tgt_s[crm_state.replay.ring_cap : crm_state.replay.ring_cap + 4096].zero_()
+    # Physically valid fresh columns (non-zero rho, dz, exner, realistic T_sfc & moisture)
+    x_f = torch.zeros(4, 17 * nz + 23)
+    cp_f = torch.zeros(4, 10, nz)
+    cp_f[:, 0, :] = 1.0      # rho_d
+    cp_f[:, 1, :] = 500.0    # dz
+    cp_f[:, 2, :] = 0.9      # exner
+    cp_f[:, 3, :] = 290.0    # thm_ls
+    cp_f[:, 4, :] = 0.005    # qn_ls
+    cs_f = torch.zeros(4, 7)
+    cs_f[:, 0] = 288.0
+    g_before = crm_state.grad_updates
+    csd.train_student_online(
+        crm_state,
+        x_f,
+        cp_f,
+        cs_f,
+        torch.zeros(4, 8, nz),
+        torch.zeros(4, 3),
+        720.0,
+        n_grad_steps=1,
+        batch_size=32,
+    )
+    assert crm_state.optimizer.param_groups[0]["lr"] == pytest.approx(0.5 * crm_state.base_lr)
+    assert crm_state.grad_updates - g_before == 1
+
+    # 4. Post-warmup Rad high_err burst blocked when ring_size < 512
+    rad_state = csd.init_rad_self_distill_state(
+        n_cells=16, nz=nz, device=dev, hidden_dim=32, replay_size=8192, warmup_steps=10,
+    )
+    rad_state.steps_seen = 2000
+    rad_state.grad_updates = 3000
+    rad_state.ema_val_rmse_olr = 15.0  # > 12.0 high_err trigger
+    rad_state.ema_val_rmse_asr = 20.0  # > 18.0 high_err trigger
+    rad_state.replay.ring_size = 30
+    rad_state.replay.res_size = 4096
+    rad_state.replay.x[rad_state.replay.ring_cap : rad_state.replay.ring_cap + 4096].zero_()
+    rad_state.replay.cp_layer[rad_state.replay.ring_cap : rad_state.replay.ring_cap + 4096].fill_(100.0)
+    rad_state.replay.ctx_s[rad_state.replay.ring_cap : rad_state.replay.ring_cap + 4096].fill_(1.0)
+    rad_state.replay.ctx_s[rad_state.replay.ring_cap : rad_state.replay.ring_cap + 4096, 6].fill_(288.0)
+    rad_state.replay.tgt_qrad[rad_state.replay.ring_cap : rad_state.replay.ring_cap + 4096].zero_()
+    rad_state.replay.tgt_s[rad_state.replay.ring_cap : rad_state.replay.ring_cap + 4096].zero_()
+    rcs_f = torch.ones(4, 8)
+    rcs_f[:, 6] = 288.0
+    rg_before = rad_state.grad_updates
+    csd.train_rad_student_online(
+        rad_state,
+        torch.zeros(4, 14 * nz + 16),
+        torch.full((4, nz), 100.0),
+        rcs_f,
+        torch.zeros(4, nz),
+        torch.zeros(4, 7),
+        n_grad_steps=2,
+        batch_size=32,
+    )
+    assert rad_state.optimizer.param_groups[0]["lr"] == pytest.approx(0.35 * rad_state.base_lr)
+    assert rad_state.grad_updates - rg_before == 2
+
