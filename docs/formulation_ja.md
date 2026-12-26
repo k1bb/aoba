@@ -1125,7 +1125,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 4.85\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
+放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 3.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
 
 $$
 \begin{aligned}
@@ -3734,12 +3734,13 @@ f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \qquad
 [\mathrm{DMS}]_w &= \begin{cases} \operatorname{clamp}\!\big(1.2 + 2.8\ln(1 + \mathrm{Chl}_0) + 3.2\,e^{-((T_c - 2)/8)^2},\ 0.5,\ 12.0\big), & \text{FlexPFT 有効時}, \\ 2.0 + 1.5\,e^{-((T_c - 10)/12)^2} + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{その他}, \end{cases} \\
 \mathrm{Sc}_{\mathrm{DMS}} &= 2855.7 - 177.63\,T_c + 6.0438\,T_c^2 - 0.11645\,T_c^3 + 0.00094743\,T_c^4, \\
 F_{\mathrm{SO_4}} &= f_{\mathrm{open}}\big(10^{-6}[\mathrm{DMS}]_w\big)\cdot 6.97\times 10^{-7}\,U_{\mathrm{eff}}^2\sqrt{\frac{660}{\max(\mathrm{Sc}_{\mathrm{DMS}}, 50)}}\,Y_{\mathrm{SO_4}} M_{\mathrm{SO_4}}, \\
-F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
+F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)\,f_T^{\mathrm{MEGAN}}(T_c)\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
+f_T^{\mathrm{MEGAN}}(T_c) &= \max\!\left(\frac{1}{f_{T,\mathrm{ref}}}\,\frac{C_{T2}\exp(C_{T1} x_T)}{C_{T2} - C_{T1}[1 - \exp(C_{T2} x_T)]},\ 0.18\,\sigma\!\left(\frac{T_c - 2}{4}\right)\right), \\
 \gamma_{\mathrm{CO}_2}(C_a) &= I_{S,\max} - \frac{I_{S,\max}\,C_i^{h}}{C^{*h} + C_i^{h}}, \qquad C_i = 0.7\,\max(C_a, 10)
 \end{aligned} \tag{10.4}
 $$
 
-ここで $I_{S,\max} = 1.344$、$h = 1.4614$、$C^* = 585.0\ \mathrm{ppmv}$ は光依存イソプレン放出に対する $\mathrm{CO}_2$ 抑制係数（MEGAN2.1; Guenther et al., 2012, Eqs. 12–13）を表し、産業革命前 $C_a = 284.3\ \mathrm{ppmv}$ で $1$ に正規化される（光非依存モノテルペン成分 $0.35$ は $\mathrm{CO}_2$ 非依存）。一方、山火事 BC・OC は SPITFIRE から結合される。これら 4 種の沈着および光学パラメータを表 10.3 に示す。
+ここで $x_T = (T_{\mathrm{opt}}^{-1} - T_c^{-1})/R^*$（$T_{\mathrm{opt}} = 312.5\ \mathrm{K}$、$C_{T1} = 95\ \mathrm{kJ\ mol^{-1}}$、$C_{T2} = 230\ \mathrm{kJ\ mol^{-1}}$、$303.15\ \mathrm{K}$ で $1$ に正規化；MEGAN2.1; Guenther et al., 2012, Eqs. 8–9）、$I_{S,\max} = 1.344$、$h = 1.4614$、$C^* = 585.0\ \mathrm{ppmv}$ は光依存イソプレン放出に対する $\mathrm{CO}_2$ 抑制係数（Guenther et al., 2012, Eqs. 12–13）を表し、産業革命前 $C_a = 284.3\ \mathrm{ppmv}$ で $1$ に正規化される（光非依存モノテルペン成分 $0.35$ は $\mathrm{CO}_2$ 非依存）。海塩 $f_{\mathrm{SST}}(T_c)$（Jaeglé et al., 2011, Eq. 4）は妥当範囲 $[-2, 30]\ ^\circ\mathrm{C}$ で評価する。一方、山火事 BC・OC は SPITFIRE から結合される。これら 4 種の沈着および光学パラメータを表 10.3 に示す。
 
 | 種別 | $v_{\mathrm{settle}}\ [\mathrm{m\ s^{-1}}]$ | $v_{\mathrm{dry}}\ [\mathrm{m\ s^{-1}}]$ | $\alpha_{\mathrm{wet}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\mathrm{MEE}_{550,\mathrm{dry}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\gamma_{\mathrm{RH}}$ | $f_{\max}$ | $\omega_{\mathrm{SW,dry}}$ | $g_{\mathrm{SW,dry}}$ | $k_{\mathrm{abs,LW}}\ [\mathrm{m^2\ kg^{-1}}]$ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

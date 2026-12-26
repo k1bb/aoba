@@ -3403,9 +3403,9 @@ $$
 
 IC 放電時に正電荷域へ $Q_{\mathrm{pair}}/Q_+$、負電荷域へ $Q_{\mathrm{pair}}/Q_-$ を掛けることで、$\int_{\mathrm{chan}} \sum_s \Delta\rho_{q,s}^{\mathrm{neut}}\,dV = f_{\mathrm{neut}}(Q_{\mathrm{pair}} - Q_{\mathrm{pair}}) \equiv 0$ となり、孤立した雲内での総電荷保存が厳密に守られる。
 
-中和された双極子電荷量を 1 フラッシュあたりの標準中和電荷 $Q_{\mathrm{flash}} = 4.85\ \mathrm{C}$ で割ることで全発雷頻度 $\mathcal{F}_{\mathrm{tot}}$ が求まり、放電路が下層（地上高 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下）に達している場合の静電エネルギー比から対地雷割合 $f_{\mathrm{CG}}$ と $\mathrm{LNO}_x$ 生成フラックス $D_{\mathrm{N,LNOx}}$ が決定される。
+中和された双極子電荷量を 1 フラッシュあたりの標準中和電荷 $Q_{\mathrm{flash}} = 3.5\ \mathrm{C}$ で割ることで全発雷頻度 $\mathcal{F}_{\mathrm{tot}}$ が求まり、放電路が下層（地上高 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下）に達している場合の静電エネルギー比から対地雷割合 $f_{\mathrm{CG}}$ と $\mathrm{LNO}_x$ 生成フラックス $D_{\mathrm{N,LNOx}}$ が決定される。
 
-放電によって気柱内で中和された空間電荷の絶対値鉛直積分を、1 フラッシュあたりの標準中和電荷量 $Q_{\mathrm{flash}} = 4.85\ \mathrm{C}$（Fierro et al., 2013; Rakov and Uman, 2003）の 2 倍（正負両極の和 $2 Q_{\mathrm{flash}}$）と時間刻み $\Delta t$ で割ることで、陽的帯電モードの**全発雷頻度** $\mathcal{F}_{\mathrm{tot}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ が求まる。
+放電によって気柱内で中和された空間電荷の絶対値鉛直積分を、1 フラッシュあたりの標準中和電荷量 $Q_{\mathrm{flash}} = 3.5\ \mathrm{C}$（Fierro et al., 2013; Rakov and Uman, 2003）の 2 倍（正負両極の和 $2 Q_{\mathrm{flash}}$）と時間刻み $\Delta t$ で割ることで、陽的帯電モードの**全発雷頻度** $\mathcal{F}_{\mathrm{tot}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ が求まる。
 
 $$
 \mathcal{F}_{\mathrm{tot}} = \frac{1}{2\,Q_{\mathrm{flash}}\,\Delta t}\int_0^{z_{\mathrm{top}}} \left|\sum_s \Delta\rho_{q,s}^{\mathrm{neut}}\right|\,dz \tag{5.137}
@@ -11335,10 +11335,10 @@ $$
 
 $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$ $[\mathrm{m\ s^{-1}}]$ は微風時対流ガスト込みの実効風速であり、人為汚染の少ない南半球外洋において雲凝結核（CCN）の主供給源となる。
 
-陸上の葉面積指数 $\mathrm{LAI}$・高温ほど指数関数的に増える揮発温度因子 $e^{0.09(T_c - 30)}$・光合成有効放射 $\mathrm{PAR}$ $[\mathrm{W\ m^{-2}}]$ の飽和関数を組み合わせ、森林 BVOC 起源の**二次有機エアロゾル生成フラックス** $F_{\mathrm{SOA}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を評価する。
+陸上の葉面積指数 $\mathrm{LAI}$・MEGAN2.1 酵素活性温度因子 $f_T^{\mathrm{MEGAN}}(T_c)$（$39.35\ ^\circ\mathrm{C}$ 付近でピークを取り $40\ ^\circ\mathrm{C}$ 以上では低下；Guenther et al., 2012）・光合成有効放射 $\mathrm{PAR}$ $[\mathrm{W\ m^{-2}}]$ の飽和関数を組み合わせ、森林 BVOC 起源の**二次有機エアロゾル生成フラックス** $F_{\mathrm{SOA}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を評価する。
 
 $$
-F_{\mathrm{SOA}} = \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right) \tag{10.92}
+F_{\mathrm{SOA}} = \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)\,f_T^{\mathrm{MEGAN}}(T_c)\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right) \tag{10.92}
 $$
 
 ここで $\gamma_{\mathrm{CO}_2}(C_a) = I_{S,\max} - I_{S,\max} C_i^{h} / (C^{*h} + C_i^{h})$（$C_i = 0.7\,\max(C_a, 10)$、$I_{S,\max} = 1.344$、$h = 1.4614$、$C^* = 585.0\ \mathrm{ppmv}$）は MEGAN2.1（Guenther et al., 2012, Eqs. 12–13）による高 $\mathrm{CO}_2$ 時のイソプレン合成抑制を表し、産業革命前 $284.3\ \mathrm{ppmv}$ で $1$ に正規化される（モノテルペン成分 $0.35$ は $\mathrm{CO}_2$ 非依存）。アマゾンやコンゴなどの高温多照な熱帯雨林や夏の北方林の上空に豊富な自然有機エアロゾル層（ブルーヘイズ）を形成する。

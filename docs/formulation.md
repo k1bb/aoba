@@ -1125,7 +1125,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{IC and }\rho_q < 0
 \end{aligned} \tag{5.22}
 $$
 
-When a triggered discharge channel extends below $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL or induces surface vertical field $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$, its cloud-to-ground (CG) fraction $f_{\mathrm{CG}}$ is determined continuously from the ratio of lower-column ($z \le z_{\mathrm{cg,max}}$) to full-column breakdown-normalized electrostatic field energy. Subcolumn total flash-rate density $\mathcal{F}_{\mathrm{tot}}$ follows from the neutralized bipolar charge magnitude ($Q_{\mathrm{flash}} = 4.85\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003), feeding the same Schumann & Huntrieser (2007) mass-conserving $\mathrm{LNO}_x$ deposition flux:
+When a triggered discharge channel extends below $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL or induces surface vertical field $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$, its cloud-to-ground (CG) fraction $f_{\mathrm{CG}}$ is determined continuously from the ratio of lower-column ($z \le z_{\mathrm{cg,max}}$) to full-column breakdown-normalized electrostatic field energy. Subcolumn total flash-rate density $\mathcal{F}_{\mathrm{tot}}$ follows from the neutralized bipolar charge magnitude ($Q_{\mathrm{flash}} = 3.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003), feeding the same Schumann & Huntrieser (2007) mass-conserving $\mathrm{LNO}_x$ deposition flux:
 
 $$
 \begin{aligned}
@@ -3736,12 +3736,13 @@ f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \qquad
 [\mathrm{DMS}]_w &= \begin{cases} \operatorname{clamp}\!\big(1.2 + 2.8\ln(1 + \mathrm{Chl}_0) + 3.2\,e^{-((T_c - 2)/8)^2},\ 0.5,\ 12.0\big), & \text{FlexPFT active}, \\ 2.0 + 1.5\,e^{-((T_c - 10)/12)^2} + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{otherwise}, \end{cases} \\
 \mathrm{Sc}_{\mathrm{DMS}} &= 2855.7 - 177.63\,T_c + 6.0438\,T_c^2 - 0.11645\,T_c^3 + 0.00094743\,T_c^4, \\
 F_{\mathrm{SO_4}} &= f_{\mathrm{open}}\big(10^{-6}[\mathrm{DMS}]_w\big)\cdot 6.97\times 10^{-7}\,U_{\mathrm{eff}}^2\sqrt{\frac{660}{\max(\mathrm{Sc}_{\mathrm{DMS}}, 50)}}\,Y_{\mathrm{SO_4}} M_{\mathrm{SO_4}}, \\
-F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
+F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)\,f_T^{\mathrm{MEGAN}}(T_c)\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
+f_T^{\mathrm{MEGAN}}(T_c) &= \max\!\left(\frac{1}{f_{T,\mathrm{ref}}}\,\frac{C_{T2}\exp(C_{T1} x_T)}{C_{T2} - C_{T1}[1 - \exp(C_{T2} x_T)]},\ 0.18\,\sigma\!\left(\frac{T_c - 2}{4}\right)\right), \\
 \gamma_{\mathrm{CO}_2}(C_a) &= I_{S,\max} - \frac{I_{S,\max}\,C_i^{h}}{C^{*h} + C_i^{h}}, \qquad C_i = 0.7\,\max(C_a, 10)
 \end{aligned} \tag{10.4}
 $$
 
-where $I_{S,\max} = 1.344$, $h = 1.4614$, and $C^* = 585.0\ \mathrm{ppmv}$ parameterize $\mathrm{CO}_2$ inhibition of light-dependent isoprene emission (MEGAN2.1; Guenther et al., 2012, Eqs. 12–13) normalized to unity at pre-industrial $C_a = 284.3\ \mathrm{ppmv}$, while the light-independent monoterpene fraction ($0.35$) remains insensitive to $\mathrm{CO}_2$. Wildfire BC and OC fluxes are coupled from SPITFIRE. Removal and optical coefficients for all four species are listed in Table 10.3.
+where $x_T = (T_{\mathrm{opt}}^{-1} - T_c^{-1})/R^*$ with $T_{\mathrm{opt}} = 312.5\ \mathrm{K}$, $C_{T1} = 95\ \mathrm{kJ\ mol^{-1}}$, $C_{T2} = 230\ \mathrm{kJ\ mol^{-1}}$, normalized by $f_{T,\mathrm{ref}}$ at $303.15\ \mathrm{K}$ (MEGAN2.1; Guenther et al., 2012, Eqs. 8–9), and $I_{S,\max} = 1.344$, $h = 1.4614$, and $C^* = 585.0\ \mathrm{ppmv}$ parameterize $\mathrm{CO}_2$ inhibition of light-dependent isoprene emission (Guenther et al., 2012, Eqs. 12–13) normalized to unity at pre-industrial $C_a = 284.3\ \mathrm{ppmv}$, while the light-independent monoterpene fraction ($0.35$) remains insensitive to $\mathrm{CO}_2$. Jaeglé et al. (2011, Eq. 4) sea-salt $f_{\mathrm{SST}}(T_c)$ evaluates $T_c$ clamped to $[-2, 30]\ ^\circ\mathrm{C}$ (the empirical validity range). Wildfire BC and OC fluxes are coupled from SPITFIRE. Removal and optical coefficients for all four species are listed in Table 10.3.
 
 | Species | $v_{\mathrm{settle}}\ [\mathrm{m\ s^{-1}}]$ | $v_{\mathrm{dry}}\ [\mathrm{m\ s^{-1}}]$ | $\alpha_{\mathrm{wet}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\mathrm{MEE}_{550,\mathrm{dry}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\gamma_{\mathrm{RH}}$ | $f_{\max}$ | $\omega_{\mathrm{SW,dry}}$ | $g_{\mathrm{SW,dry}}$ | $k_{\mathrm{abs,LW}}\ [\mathrm{m^2\ kg^{-1}}]$ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

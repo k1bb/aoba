@@ -178,6 +178,15 @@ _MEGAN_CO2_GAMMA_REF: float = _MEGAN_CO2_ISMAX - (
     _MEGAN_CO2_ISMAX * (_MEGAN_CO2_REF_CI ** _MEGAN_CO2_H)
     / (_MEGAN_CO2_CSTAR ** _MEGAN_CO2_H + _MEGAN_CO2_REF_CI ** _MEGAN_CO2_H)
 )
+_MEGAN_T_OPT_K: float = 312.5
+_MEGAN_CT1: float = 95000.0
+_MEGAN_CT2: float = 230000.0
+_MEGAN_R_GAS: float = 8.314462618
+_MEGAN_X_REF: float = (1.0 / _MEGAN_T_OPT_K - 1.0 / 303.15) / _MEGAN_R_GAS
+_MEGAN_FT_REF: float = (
+    _MEGAN_CT2 * math.exp(_MEGAN_CT1 * _MEGAN_X_REF)
+    / (_MEGAN_CT2 - _MEGAN_CT1 * (1.0 - math.exp(_MEGAN_CT2 * _MEGAN_X_REF)))
+)
 
 
 @dataclass
@@ -449,10 +458,19 @@ def compute_bvoc_soa_emission(
 
     is_land = (surf_type == SURF_LAND).to(lai_cell.dtype)
     f_canopy = 1.0 - torch.exp(-0.5 * torch.clamp(lai_cell, min=0.0))
-    # Monoterpene/isoprene Arrhenius response centered at 303.15 K (clamped to avoid extremes)
-    t_c = torch.clamp(t_canopy_k - 273.15, min=-20.0, max=48.0)
+    # MEGAN2.1 enzymatic temperature activity curve (Guenther et al., 2012, GMD 5, 1471-1492, Eqs. 8-9; AOBA Eq. 10.4),
+    # normalized to 1.0 at 303.15 K (30 C), peaking near 39.35 C (1.896) and declining above 40 C.
+    t_k_cl = torch.clamp(t_canopy_k, min=253.15, max=328.15)
+    t_c = t_k_cl - 273.15
+    x_t = (1.0 / _MEGAN_T_OPT_K - 1.0 / t_k_cl) / _MEGAN_R_GAS
+    f_megan = (
+        _MEGAN_CT2 * torch.exp(torch.clamp(_MEGAN_CT1 * x_t, min=-30.0, max=20.0))
+    ) / torch.clamp(
+        _MEGAN_CT2 - _MEGAN_CT1 * (1.0 - torch.exp(torch.clamp(_MEGAN_CT2 * x_t, min=-30.0, max=20.0))),
+        min=1.0e-3,
+    )
     f_temp = torch.maximum(
-        torch.exp(torch.clamp(0.09 * (t_c - 30.0), min=-5.0, max=2.0)),
+        f_megan / _MEGAN_FT_REF,
         0.18 * torch.sigmoid((t_c - 2.0) / 4.0),
     )
     # MEGAN2.1 CO2 isoprene inhibition (Guenther et al., 2012, GMD 5, 1471-1492, Eqs. 12-13; AOBA Eq. 10.4),
@@ -580,8 +598,9 @@ def compute_seasalt_and_dms_emissions(
     u_safe = torch.clamp(torch.hypot(u10_ms, torch.full_like(u10_ms, u_gust_syn)), min=0.0, max=40.0)
     u_dms = torch.clamp(torch.hypot(u10_ms, torch.full_like(u10_ms, 1.2)), min=0.0, max=40.0)
 
-    # 1. Jaeglé et al. (2011, Eq. 4) SST-dependent sea-salt source [kg m^-2 s^-1]
-    f_sst = torch.clamp(0.3 + tc * (0.1 + tc * (-0.0076 + 0.00021 * tc)), min=0.1, max=4.0)
+    # 1. Jaeglé et al. (2011, Eq. 4) SST-dependent sea-salt source [kg m^-2 s^-1], clamped at validity ceiling 30 C
+    tc_ss = torch.clamp(tc, min=-2.0, max=30.0)
+    f_sst = torch.clamp(0.3 + tc_ss * (0.1 + tc_ss * (-0.0076 + 0.00021 * tc_ss)), min=0.1, max=4.0)
     emis_ss = open_ocn * SEASALT_C0 * f_sst * torch.pow(u_safe + 1.0e-4, 3.41)
 
     # 2. Marine DMS concentration [nmol L^-1 = umol m^-3] -> Wanninkhof/Kloster air-sea flux -> SO4
