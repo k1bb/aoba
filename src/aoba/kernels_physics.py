@@ -7173,7 +7173,7 @@ kernel void crm_student_tile_update_col(
             inv_wc = sm_red[3];
         }
 
-        float m_c = wc_s * inv_wc;
+        float m_c = (qc_c + qi_c > 6.25e-9f) ? (wc_s * inv_wc) : 1.0f;
         float qc_s = qc_c * m_c;
         float qi_s = qi_c * m_c;
         float qp_s = qp_c * m_p_s;
@@ -7592,7 +7592,7 @@ kernel void crm_student_tile_fast_nonrad_col(
             inv_wc = 1.0f / max(s_wc * inv_nsub, 1.0e-6f);
         }
 
-        float m_c = wc_s * inv_wc;
+        float m_c = (qc_c + qi_c > 6.25e-9f) ? (wc_s * inv_wc) : 1.0f;
         float qc_s = qc_c * m_c;
         float qi_s = qi_c * m_c;
         float qp_s = qp_c * m_p_s;
@@ -8958,8 +8958,10 @@ kernel void crm_distill_closure_col(
         float t_li0 = t_pre - (l_v0 * (qc0 + qi0) + l_f0 * qi0) / cp_d;
         float th_l0 = t_li0 / ex_k;
         float q_tot_k = (k == 0u) ? max(qn0 + (evap * dt) / dm_k, 0.0f) : qn0;
-        float the_exp_k = th_l0 * exp(min(((l_v0 + l_f0) * q_tot_k) / max(cp_d * t_pre, 100.0f), 4.0f));
-        float the_lin_k = (t_li0 + ((l_v0 + l_f0) * q_tot_k) / cp_d) / ex_k;
+        float om_pre = clamp((t_pre - t_ice_all) * inv_t_span_m, 0.0f, 1.0f);
+        float l_eff_pre = l_v0 + (1.0f - om_pre) * l_f0;
+        float the_exp_k = th_l0 * exp(min((l_eff_pre * q_tot_k) / max(cp_d * t_pre, 100.0f), 4.0f));
+        float the_lin_k = (t_li0 + (l_eff_pre * q_tot_k) / cp_d) / ex_k;
         float the_k = max(the_exp_k, the_lin_k);
         the_cmax = max(the_cmax, the_k);
 
@@ -9075,6 +9077,8 @@ kernel void crm_distill_closure_col(
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
+        // Residual-vapor logistic subgrid condensation gated by exact symmetric non-negativity
+        // feasibility (qv_rem > 0.5 * qs_ret => exact zero dry-air cloud veil for RH <= 50%).
         float q_cld_src = min(qn_tr, qc0 + qi0);
         float f_ret_k = aoba_sigmoid(RP_LOAD(8u, k));
         float q_ret_k = f_ret_k * q_cld_src;
@@ -9083,11 +9087,12 @@ kernel void crm_distill_closure_col(
         float qs_ret, om_ret, le_ret, gam_ret;
         aoba_qsat_cc_step(t_ret_k, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_ret, om_ret, le_ret, gam_ret);
-        // Smooth logistic survival integral on residual vapor (CV <= 1 bound sqrt(3)/pi)
         float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
         float s_q = disp_k * qv_rem_k;
         float z_sub = clamp((qv_rem_k - qs_ret) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
-        float dq_cond_pdf = (s_q > 1.0e-15f) ? ((s_q / gam_ret) * aoba_softplus(z_sub)) : max((qv_rem_k - qs_ret) / gam_ret, 0.0f);
+        float dq_cond_pdf = (qv_rem_k > 0.5f * qs_ret && s_q > 1.0e-15f)
+            ? ((s_q / gam_ret) * aoba_softplus(z_sub))
+            : ((qv_rem_k > qs_ret) ? max((qv_rem_k - qs_ret) / gam_ret, 0.0f) : 0.0f);
         float q_cond_tot = min(qn_tr, max(q_eq, q_ret_k + dq_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);
@@ -9099,7 +9104,8 @@ kernel void crm_distill_closure_col(
         float q_cld = max(q_cond_tot - q_out_strat, 0.0f);
         float qc_n = q_cld * (1.0f - f_ice);
         float qi_n = q_cld * f_ice;
-        float f_cld_k = (q_cld > 1.0e-9f) ? aoba_sigmoid(RP_LOAD(7u, k)) : 0.0f;
+        float f_cld_cap = (q_cld > (2.0e-7f / 32.0f)) ? clamp(q_cld / 3.0e-6f, 0.0f, 1.0f) : 0.0f;
+        float f_cld_k = f_cld_cap * aoba_sigmoid(RP_LOAD(7u, k));
 
         float qp_avail = qp0 + q_out_strat + q_out_pl_cur;
         float qp_n = (1.0f - f_sed) * qp_avail;

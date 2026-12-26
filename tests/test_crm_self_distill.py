@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 64
+    assert CRM_DISTILL_CLOSURE_VERSION == 65
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1458,7 +1458,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 64
+    assert CRM_DISTILL_CLOSURE_VERSION == 65
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1531,7 +1531,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 64
+    assert CRM_DISTILL_CLOSURE_VERSION == 65
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1683,7 +1683,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 64
+    assert CRM_DISTILL_CLOSURE_VERSION == 65
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1748,11 +1748,14 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         torch.zeros((1,)), torch.zeros((1,)), torch.zeros((1,)), torch.zeros((1,)), 720.0,
     )
     assert float(o_thin["q_c"].item()) > 1.0e-9 and float(o_thin["q_c"].item()) < 1.0e-7
-    assert torch.allclose(o_thin["f_cld"], torch.sigmoid(rp_thin[:, 7, :]).T, rtol=1e-5, atol=1e-5)
+    exp_fcld_cap = float(torch.clamp(o_thin["q_c"].detach() / 3.0e-6, 0.0, 1.0).item())
+    assert torch.allclose(o_thin["f_cld"], exp_fcld_cap * torch.sigmoid(rp_thin[:, 7, :]).T, rtol=1e-5, atol=1e-5)
+    assert float(o_thin["f_cld"].item()) < 0.05  # sub-visible haze never produces 67% cloud cover
     # Loss purely on f_cld MUST produce exact zero gradient into rp[3] (condensate dispersion)
     o_thin["f_cld"].sum().backward()
     assert float(rp_thin.grad[:, 3, :].abs().max()) == 0.0
-    assert float(rp_thin.grad[:, 7, :].abs().min()) > 0.1
+    exp_grad_7 = exp_fcld_cap * float(torch.sigmoid(rp_thin[:, 7, :]).item()) * (1.0 - float(torch.sigmoid(rp_thin[:, 7, :]).item()))
+    assert abs(float(rp_thin.grad[:, 7, :].item()) - exp_grad_7) < 1.0e-5
 
     # Exact zero f_cld when q_cld == 0 (sub-saturated)
     qn_sub = torch.full((1, 1), 0.5 * qs_1)
@@ -1937,7 +1940,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
     """Verify CRM v63 max-form q_cond_raw (no additive double-count) and decoupled plume fallout rp[9]."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 64
+    assert CRM_DISTILL_CLOSURE_VERSION == 65
 
     # 1. Already-cloudy saturated layer: q_cond_tot == max(q_eq, q_cond_pdf, f_ret * q_cld_src), never additive
     rho_1 = torch.full((4, 1), 0.9)
@@ -2025,7 +2028,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
     """Verify CRM v64 residual-vapor subgrid condensation allows low-cloud growth without fog double-counting."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 64
+    assert CRM_DISTILL_CLOSURE_VERSION == 65
 
     # (a) Subsaturated low cloud (RH = 96%, qc_pre = 1.5e-4, f_ret ~ 0.99, rp[3] = -2.0) grows with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
@@ -2464,11 +2467,12 @@ def test_rad_online_post2400_high_err_lr_boost() -> None:
 
     nz, b = 8, 96
     dev = torch.device("cpu")
-    st = init_rad_self_distill_state(n_cells=b, nz=nz, device=dev, replay_size=512, lr=2.0e-3)
+    st = init_rad_self_distill_state(n_cells=b, nz=nz, device=dev, replay_size=1024, lr=2.0e-3)
     st.steps_seen = 100
     st.grad_updates = 2600
     st.ema_val_rmse_olr = 15.0
     st.ema_val_rmse_asr = 22.0
+    st.replay.ring_size = 512
     d_in = st.net.d_in
     x = torch.zeros((b, d_in))
     cp = torch.full((b, nz), 1.0e6)

@@ -13153,7 +13153,6 @@ kernel void crm_pool_reanchor_pre_tg(
         float thm_an[4], qv_an[4];
         float sum_ran = 0.0f;
         float my_min = 1.0e30f;
-        float my_max = -1.0e30f;
         #pragma unroll
         for (uint p = 0u; p < 4u; ++p) {
             uint loc = lid + p * bdim;
@@ -13164,7 +13163,6 @@ kernel void crm_pool_reanchor_pre_tg(
                 qv_an[p] = qa;
                 sum_ran += r_v[p] * ta;
                 my_min = min(my_min, qa);
-                my_max = max(my_max, qa);
             } else {
                 thm_an[p] = 0.0f; qv_an[p] = 0.0f;
             }
@@ -13172,20 +13170,21 @@ kernel void crm_pool_reanchor_pre_tg(
         threadgroup_barrier(mem_flags::mem_threadgroup);
         sm0[lid] = sum_ran;
         sm1[lid] = my_min;
-        sm2[lid] = my_max;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint s = red_s; s > 0u; s >>= 1u) {
             if (lid < s && (lid + s) < bdim) {
                 sm0[lid] += sm0[lid + s];
                 sm1[lid] = min(sm1[lid], sm1[lid + s]);
-                sm2[lid] = max(sm2[lid], sm2[lid + s]);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
         float thm_tgt = thm_cm + alpha_nudg * (thm_h[hk] - thm_cm);
         float thm_an_mean = sm0[0] * inv_sc * inv_rt;
         float qn_h_k = max(qv_h[hk], 0.0f) + max(qc_h[hk], 0.0f) + max(qi_h[hk], 0.0f);
-        float qv_tgt_tea = max(qn_h_k - q_cond_tea, 0.0f);
+        // Scale condensate proportionally when q_cond_tea > qn_h_k so q_n strictly tracks host qn_h_k.
+        float sc_cond = (q_cond_tea > qn_h_k && q_cond_tea > 1.0e-12f) ? (qn_h_k / q_cond_tea) : 1.0f;
+        float q_cond_eff = q_cond_tea * sc_cond;
+        float qv_tgt_tea = max(qn_h_k - q_cond_eff, 0.0f);
         float tb = max(qv_cm + alpha_nudg * (qv_tgt_tea - qv_cm), 0.0f);
         float min_an = sm1[0];
         // Lower-bound-only positivity contraction preserves column water without arbitrary upper clipping.
@@ -13198,9 +13197,13 @@ kernel void crm_pool_reanchor_pre_tg(
                 ulong idx = k_off + ulong(loc);
                 float th_n = max(thm_tgt + (thm_an[p] - thm_an_mean), 50.0f);
                 float qv_n = max(tb + alpha_lo * qv_an[p], 0.0f);
-                float qn_n = qv_n + qc_v[p] + qi_v[p];
+                float qc_n = qc_v[p] * sc_cond;
+                float qi_n = qi_v[p] * sc_cond;
+                float qn_n = qv_n + qc_n + qi_n;
                 theta_m[idx] = th_n; thm_v[p] = th_n;
                 q_v[idx] = qv_n;     qv_v[p] = qv_n;
+                q_c[idx] = qc_n;     qc_v[p] = qc_n;
+                q_i[idx] = qi_n;     qi_v[p] = qi_n;
                 q_n[idx] = qn_n;     qn_v[p] = qn_n;
             }
         }

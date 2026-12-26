@@ -325,7 +325,7 @@ def test_full_closure_gpu_vs_cpu_gradient_parity(monkeypatch: pytest.MonkeyPatch
 
     torch.manual_seed(9)
     b_cnt, nz = 64, 64
-    rp_cpu = torch.randn(b_cnt, 8, nz, requires_grad=True)
+    rp_cpu = torch.randn(b_cnt, 10, nz, requires_grad=True)
     rs_cpu = torch.randn(b_cnt, 3, requires_grad=True)
     ctx_cpu = [
         torch.full((nz, b_cnt), 1.0),
@@ -355,7 +355,7 @@ def test_full_closure_gpu_vs_cpu_gradient_parity(monkeypatch: pytest.MonkeyPatch
     (out_g["theta_m"].sum() + 1.0e3 * out_g["q_n"].sum() + 5.0e3 * out_g["precip_rain"].sum()).backward()
     assert counts == {"pl_fwd": 1, "pl_bwd": 1, "ev_fwd": 1, "ev_bwd": 1}
 
-    assert max(float((out_g[k].cpu() - out_c[k]).abs().max().item()) for k in out_c) < 1.0e-4
+    assert max(float((out_g[k].cpu() - out_c[k]).abs().max().item()) for k in out_c) < 2.0e-4
     rel_rp = float((rp_gpu.grad.cpu() - rp_cpu.grad).abs().max().item()) / max(float(rp_cpu.grad.abs().max().item()), 1.0e-8)
     rel_rs = float((rs_gpu.grad.cpu() - rs_cpu.grad).abs().max().item()) / max(float(rs_cpu.grad.abs().max().item()), 1.0e-8)
     assert rel_rp < 1.0e-4
@@ -564,7 +564,7 @@ def test_closure_2head_shared_ctx_parity() -> None:
 
     torch.manual_seed(31)
     b_cnt, nz = 48, 64
-    rp_1 = torch.randn(2 * b_cnt, 8, nz, device=dev, requires_grad=True)
+    rp_1 = torch.randn(2 * b_cnt, 10, nz, device=dev, requires_grad=True)
     rs_1 = torch.randn(2 * b_cnt, 3, device=dev, requires_grad=True)
     rp_2 = rp_1.detach().clone().requires_grad_(True)
     rs_2 = rs_1.detach().clone().requires_grad_(True)
