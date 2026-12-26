@@ -10702,6 +10702,128 @@ kernel void crm_3d_fct_quad_flux_td_tz8(
     }
 }
 
+kernel void crm_3d_fct_rk3_delta(
+    device const float* q0_in     [[buffer(0)]],
+    device const float* q1_in     [[buffer(1)]],
+    device const float* q2_in     [[buffer(2)]],
+    device const float* q3_in     [[buffer(3)]],
+    device const float* d_in      [[buffer(4)]],
+    device const float* rho_old   [[buffer(5)]],
+    device const float* rho_new   [[buffer(6)]],
+    device const float* fx        [[buffer(7)]],
+    device const float* fy        [[buffer(8)]],
+    device const float* fz        [[buffer(9)]],
+    device const float* dz_c      [[buffer(10)]],
+    device float* d_out           [[buffer(11)]],
+    constant ulong4& u_p0         [[buffer(12)]], // [B, nz, n_col, ny]
+    constant ulong4& u_p1         [[buffer(13)]], // [nx, dz_cols, use_d, 0]
+    constant float4& f_p          [[buffer(14)]], // [frac * dt, dx, dy, frac]
+    uint gid [[thread_position_in_grid]])
+{
+    // AOBA Formulation Eq. (8.7j), RK3 predictor stage of the tracer: d_out = q* - q, with q* advanced over frac * dt by the centred fluxes of q + d_in.
+    uint nz = uint(u_p0.y);
+    uint ny = uint(u_p0.w);
+    uint nx = uint(u_p1.x);
+    uint dz_cols = uint(u_p1.y);
+    bool use_d = (u_p1.z > 0ul);
+    uint S = ny * nx;
+    uint M = uint(u_p0.z) * S;
+    uint vol = nz * M;
+    if (gid >= uint(u_p0.x) * vol) return;
+    uint b = gid / vol;
+    uint loc = gid - b * vol;
+    uint k = loc / M;
+    uint tid = loc - k * M;
+    uint col = tid / S;
+    uint rem = tid - col * S;
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+    device const float* q = q0_in;
+    switch (b) {
+        case 1u: q = q1_in; break;
+        case 2u: q = q2_in; break;
+        case 3u: q = q3_in; break;
+        default: break;
+    }
+    uint r0 = k * M + col * S + iy * nx;
+    uint c0 = k * M + col * S + ix;
+    uint db = b * vol;
+    float qx[5];
+    float qy[5];
+    float qz[5];
+    for (uint j = 0u; j < 5u; ++j) {
+        uint lx = r0 + (ix + nx + nx + j - 2u) % nx;
+        uint ly = c0 + ((iy + ny + ny + j - 2u) % ny) * nx;
+        qx[j] = q[lx] + (use_d ? d_in[db + lx] : 0.0f);
+        qy[j] = q[ly] + (use_d ? d_in[db + ly] : 0.0f);
+        bool in_z = (k + j >= 2u) && (k + j - 2u < nz);
+        uint lz = in_z ? (loc + j * M - 2u * M) : loc;
+        qz[j] = in_z ? (q[lz] + (use_d ? d_in[db + lz] : 0.0f)) : 0.0f;
+    }
+    float c12 = 1.0f / 12.0f;
+    float gx1 = fx[loc] * ((-qx[1] + 7.0f * qx[2] + 7.0f * qx[3] - qx[4]) * c12);
+    float gx0 = fx[r0 + ((ix > 0u) ? (ix - 1u) : (nx - 1u))] * ((-qx[0] + 7.0f * qx[1] + 7.0f * qx[2] - qx[3]) * c12);
+    float gy1 = fy[loc] * ((-qy[1] + 7.0f * qy[2] + 7.0f * qy[3] - qy[4]) * c12);
+    float gy0 = fy[c0 + ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx] * ((-qy[0] + 7.0f * qy[1] + 7.0f * qy[2] - qy[3]) * c12);
+    float gz1 = 0.0f;
+    float gz0 = 0.0f;
+    if (k + 1u < nz) {
+        bool hi = (nz >= 4u && k >= 1u && k + 3u <= nz);
+        gz1 = fz[loc + M] * (hi ? ((-qz[1] + 7.0f * qz[2] + 7.0f * qz[3] - qz[4]) * c12) : (0.5f * (qz[2] + qz[3])));
+    }
+    if (k > 0u) {
+        bool hi = (nz >= 4u && k >= 2u && k + 2u <= nz);
+        gz0 = fz[loc] * (hi ? ((-qz[0] + 7.0f * qz[1] + 7.0f * qz[2] - qz[3]) * c12) : (0.5f * (qz[1] + qz[2])));
+    }
+    float dz_k = dz_c[k * dz_cols + ((dz_cols > 1u) ? col : 0u)];
+    float div = (gx1 - gx0) / f_p.y + (gy1 - gy0) / f_p.z + (gz1 - gz0) / dz_k;
+    float drho = f_p.w * (rho_new[loc] - rho_old[loc]);
+    d_out[gid] = -(f_p.x * div + drho * q[loc]) / max(rho_old[loc] + drho, 1.0e-8f);
+}
+
+kernel void crm_3d_fct_rk3_flux_add(
+    device const float* d_in      [[buffer(0)]],
+    device const float* fx        [[buffer(1)]],
+    device const float* fy        [[buffer(2)]],
+    device const float* fz        [[buffer(3)]],
+    device float* ax              [[buffer(4)]],
+    device float* ay              [[buffer(5)]],
+    device float* az              [[buffer(6)]],
+    constant ulong4& u_p0         [[buffer(7)]], // [B, nz, n_col, ny]
+    constant ulong4& u_p1         [[buffer(8)]], // [nx, 0, 0, 0]
+    uint gid [[thread_position_in_grid]])
+{
+    // Centred fluxes are linear in q: adding those of d = q* - q turns F_high(q) - F_low into F_high(q*) - F_low.
+    uint nz = uint(u_p0.y);
+    uint ny = uint(u_p0.w);
+    uint nx = uint(u_p1.x);
+    uint S = ny * nx;
+    uint M = uint(u_p0.z) * S;
+    uint vol = nz * M;
+    if (gid >= uint(u_p0.x) * vol) return;
+    uint b = gid / vol;
+    uint loc = gid - b * vol;
+    uint k = loc / M;
+    uint tid = loc - k * M;
+    uint col = tid / S;
+    uint rem = tid - col * S;
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+    uint r0 = b * vol + k * M + col * S + iy * nx;
+    uint c0 = b * vol + k * M + col * S + ix;
+    float c12 = 1.0f / 12.0f;
+    float d0 = d_in[gid];
+    ax[gid] += fx[loc] * ((-d_in[r0 + (ix + nx - 1u) % nx] + 7.0f * d0 + 7.0f * d_in[r0 + (ix + 1u) % nx] - d_in[r0 + (ix + 2u) % nx]) * c12);
+    ay[gid] += fy[loc] * ((-d_in[c0 + ((iy + ny - 1u) % ny) * nx] + 7.0f * d0 + 7.0f * d_in[c0 + ((iy + 1u) % ny) * nx] - d_in[c0 + ((iy + 2u) % ny) * nx]) * c12);
+    if (k + 1u < nz) {
+        float dv = 0.5f * (d0 + d_in[gid + M]);
+        if (nz >= 4u && k >= 1u && k + 3u <= nz) {
+            dv = (-d_in[gid - M] + 7.0f * d0 + 7.0f * d_in[gid + M] - d_in[gid + 2u * M]) * c12;
+        }
+        az[b * (nz + 1u) * M + (k + 1u) * M + tid] += fz[loc + M] * dv;
+    }
+}
+
 kernel void crm_3d_fct_quad_bounds_ratios(
     device const float* q0_in     [[buffer(0)]],
     device const float* q1_in     [[buffer(1)]],
@@ -10815,6 +10937,10 @@ kernel void crm_3d_fct_quad_bounds_ratios(
         if (q_max == 0.0f && q_min == 0.0f) {
             r_pm[loc_s_b] = 0u;
             continue;
+        }
+        if (f_p.w > 0.5f) { // positivity limit only: no upper bound, lower bound zero
+            q_max = 1.0e30f;
+            q_min = 0.0f;
         }
 
         float ax_s = ax[loc_s_b];
@@ -13753,6 +13879,8 @@ def run_crm_fct_advect_metal(
 ) -> torch.Tensor:
     """Execute batched 3D Zalesak FCT across `[B, nz, n_col, ny, nx]` on Metal GPU."""
     B, nz, n_col, ny, nx = q_batch.shape
+    if ny > 1 and nx > 1 and crm_rk3_tracer_transport_on():
+        raise NotImplementedError("enable_crm_rk3_tracer_transport is not available in the batched 3-D transport kernel")
     M = n_col * ny * nx
     vol_pts = nz * M
     total_q = B * vol_pts
@@ -13962,6 +14090,25 @@ def run_crm_fct_quad_metal(
 _FCT_MULTI_WS_CACHE: dict[tuple, tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]] = {}
 
 
+_CRM_RK3_TRACER_TRANSPORT = False
+
+
+def set_crm_rk3_tracer_transport(enabled: bool) -> None:
+    """Select the 3-D CRM tracer transport (`enable_crm_rk3_tracer_transport`, AOBA Formulation Eq. 8.7j).
+
+    False: high-order fluxes of the field at the start of the step and the monotone Zalesak (1979) limit. One forward
+    step with centred fluxes is anti-diffusive (about U^2 dt / 2). True: high-order fluxes of a Wicker & Skamarock (2002)
+    RK3 predictor, limited only to stay non-negative.
+    """
+    global _CRM_RK3_TRACER_TRANSPORT
+    _CRM_RK3_TRACER_TRANSPORT = bool(enabled)
+
+
+def crm_rk3_tracer_transport_on() -> bool:
+    """Return whether the 3-D CRM tracers use the RK3 predictor."""
+    return _CRM_RK3_TRACER_TRANSPORT
+
+
 def run_crm_fct_multi_metal(
     lib: Any,
     qs: tuple[torch.Tensor, ...],
@@ -13985,6 +14132,9 @@ def run_crm_fct_multi_metal(
         raise ValueError(f"run_crm_fct_multi_metal supports up to 11 tracers, got {n_tr}")
     q0 = qs[0]
     nz, n_col, ny, nx = q0.shape
+    rk3 = ny > 1 and nx > 1 and crm_rk3_tracer_transport_on()
+    if rk3 and not ((ny * nx) <= 1600 and nz <= 64):
+        raise NotImplementedError("enable_crm_rk3_tracer_transport needs a CRM of at most 1600 columns and 64 levels")
     if ny == 1 and 1 < nx <= 32 and 1 <= nz <= 64 and (32 % nx == 0):
         dz_2d = dz_c.view(nz, -1).contiguous()
         dz_cols = dz_2d.shape[1]
@@ -14054,7 +14204,7 @@ def run_crm_fct_multi_metal(
         from aoba.kernels import _cuda_sm_count
 
         force_sm_fct = os.environ.get("AOBA_FORCE_CRM_3D_FCT_SM") == "1"
-        use_sm_fct = force_sm_fct or (dev.type == "cuda" and (n_col * n_tr) < 4 * _cuda_sm_count(dev))
+        use_sm_fct = rk3 or force_sm_fct or (dev.type == "cuda" and (n_col * n_tr) < 4 * _cuda_sm_count(dev))
         if use_sm_fct:
             dz_2d = dz_c.view(nz, -1).contiguous()
             dz_cols = dz_2d.shape[1]
@@ -14093,7 +14243,7 @@ def run_crm_fct_multi_metal(
                 b0_ptrs = {t.data_ptr() for t in b0}
                 outs = b1 if any(q.data_ptr() in b0_ptrs for q in qs) else b0
             qs_c = tuple(q.contiguous() for q in qs)
-            fct_sm_fn = getattr(lib, "crm_3d_fct_11_sm", None) if dev.type == "cuda" else None
+            fct_sm_fn = getattr(lib, "crm_3d_fct_11_sm", None) if dev.type == "cuda" and not rk3 else None
             if fct_sm_fn is not None:
                 from aoba.autotune import launch_1d_tuned
 
@@ -14127,7 +14277,9 @@ def run_crm_fct_multi_metal(
                     [n_col, dz_cols, int(nz), int(stride_c)], [float(dt), 0.0, 0.0, 0.0],
                     threads=m_sub,
                 )
-            f_p_sm = [float(dt), float(dx), float(dy), 0.0]
+            f_p_sm = [float(dt), float(dx), float(dy), 1.0 if rk3 else 0.0]
+            if rk3 and "d0" not in ws_q:
+                ws_q["d0"], ws_q["d1"] = torch.empty_like(ws_q["q_td"]), torch.empty_like(ws_q["q_td"])
             for s in range(0, n_tr, 4):
                 b_c = min(4, n_tr - s)
                 q_in_4 = tuple(qs_c[s + j] if j < b_c else qs_c[s] for j in range(4))
@@ -14146,6 +14298,17 @@ def run_crm_fct_multi_metal(
                         *q_in_4, ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, ws_q["c_star"],
                         ws_q["ax"], ws_q["ay"], ws_q["az"], ws_q["q_td"], u_p0, u_p1, f_p_sm,
                         threads=b_c * m_sub,
+                    )
+                if rk3:
+                    for i_s, frac in enumerate((1.0 / 3.0, 0.5)):
+                        lib.crm_3d_fct_rk3_delta(
+                            *q_in_4, ws_q["d0"], ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, ws_q["d1" if i_s else "d0"],
+                            u_p0, [nx, dz_cols, i_s, 0], [frac * float(dt), float(dx), float(dy), frac],
+                            threads=b_c * nz * m_sub,
+                        )
+                    lib.crm_3d_fct_rk3_flux_add(
+                        ws_q["d1"], fx_c, fy_c, fz_c, ws_q["ax"], ws_q["ay"], ws_q["az"], u_p0, [nx, 0, 0, 0],
+                        threads=b_c * nz * m_sub,
                     )
                 lib.crm_3d_fct_quad_bounds_ratios(
                     *q_in_4, ws_q["q_td"], rn_c, ws_q["ax"], ws_q["ay"], ws_q["az"], dz_2d, ws_q["r_pm"],

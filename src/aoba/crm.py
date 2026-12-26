@@ -60,6 +60,7 @@ from aoba.kernels import (
     run_crm_rk3_hevi_metal,
     solve_tridiagonal_batched,
 )
+from aoba.kernels_extra import crm_rk3_tracer_transport_on
 from aoba.microphysics import step_microphysics, step_microphysics_two_moment
 from aoba.radiation import compute_four_band_radiation
 from aoba.surface import SurfaceFluxDiagnostics, SurfaceState, compute_surface_albedos, step_surface
@@ -304,12 +305,24 @@ def fct_advect_3d(
     fl_z[1:-1] = fz_pos * q_td[:-1] + fz_neg * q_td[1:]
 
     # --- 2. High-order 4th-order centered horizontal & 2nd/4th-order vertical fluxes ---
-    fh_x = fx * ((-q_xm1 + 7.0 * q + 7.0 * q_xp1 - q_xp2) / 12.0)
-    fh_y = fy * ((-q_ym1 + 7.0 * q + 7.0 * q_yp1 - q_yp2) / 12.0)
-    fh_z = torch.zeros_like(fz)
-    fh_z[1:-1] = fz_int * (0.5 * (q[:-1] + q[1:]))
-    if nz >= 4:
-        fh_z[2:-2] = fz[2:-2] * ((-q[:-3] + 7.0 * q[1:-2] + 7.0 * q[2:-1] - q[3:]) / 12.0)
+    def high_order(qh: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        fh_x = fx * ((-torch.roll(qh, 1, -1) + 7.0 * qh + 7.0 * torch.roll(qh, -1, -1) - torch.roll(qh, -2, -1)) / 12.0)
+        fh_y = fy * ((-torch.roll(qh, 1, -2) + 7.0 * qh + 7.0 * torch.roll(qh, -1, -2) - torch.roll(qh, -2, -2)) / 12.0)
+        fh_z = torch.zeros_like(fz)
+        fh_z[1:-1] = fz_int * (0.5 * (qh[:-1] + qh[1:]))
+        if nz >= 4:
+            fh_z[2:-2] = fz[2:-2] * ((-qh[:-3] + 7.0 * qh[1:-2] + 7.0 * qh[2:-1] - qh[3:]) / 12.0)
+        return fh_x, fh_y, fh_z
+
+    fh_x, fh_y, fh_z = high_order(q)
+    # AOBA Formulation Eq. (8.7j): fluxes of the third Wicker & Skamarock (2002) RK3 stage
+    rk3 = q.shape[-1] > 1 and q.shape[-2] > 1 and crm_rk3_tracer_transport_on()
+    if rk3:
+        for frac in (1.0 / 3.0, 0.5):
+            div = (
+                (fh_x - torch.roll(fh_x, 1, -1)) / dx + (fh_y - torch.roll(fh_y, 1, -2)) / dy + (fh_z[1:] - fh_z[:-1]) / dz
+            )
+            fh_x, fh_y, fh_z = high_order((rho_old * q - frac * dt * div) / (rho_old + frac * (rho_new - rho_old)))
 
     # Anti-diffusive fluxes A = F^H - F^L
     ax = fh_x - fl_x
@@ -360,6 +373,8 @@ def fct_advect_3d(
         + (torch.clamp(az[1:], min=0.0) - torch.clamp(az[:-1], max=0.0)) / dz
     )
 
+    if rk3:  # positivity limit only: no upper bound, lower bound zero
+        q_max, q_min = torch.full_like(q_max, 1.0e30), torch.zeros_like(q_min)
     q_plus = rho_safe * torch.clamp(q_max - q_td, min=0.0)
     q_minus = rho_safe * torch.clamp(q_td - q_min, min=0.0)
 
@@ -1589,7 +1604,7 @@ def step_crm_physics_and_dynamics(
             _opt_arg_present,
             has_sfc,
             float(dt_crm), int(n_dyn_substeps), float(tau_sp_mom), mp_key,
-            float(crm.dx), float(crm.dy), bool(enable_2d_crm_cmt),
+            float(crm.dx), float(crm.dy), bool(enable_2d_crm_cmt), crm_rk3_tracer_transport_on(),
             int(os.environ.get("AOBA_CRM_MOIST_SUBCYCLES", "0") or 0),
             bool(get_fp16_fast_dynamics_default()),
         )
