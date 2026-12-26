@@ -2084,8 +2084,8 @@ class CRMSelfDistillState:
     teacher_frac_last: float = 1.0
     # Prognostic convective lifecycle memory updated identically across teacher & student columns
     # via exact exponential integration (Mapes & Neale, 2011; Colin et al., 2019; AOBA Eq. 8.15b)
-    mem_prec_fast: torch.Tensor | None = None   # [n_cells] 1.5 h convective precipitation EMA [mm/d]
-    mem_prec_slow: torch.Tensor | None = None   # [n_cells] 4.0 h convective/cold-pool memory [mm/d]
+    mem_prec_fast: torch.Tensor | None = None   # [n_cells] 3.0 h convective precipitation EMA [mm/d]
+    mem_prec_slow: torch.Tensor | None = None   # [n_cells] 10.0 h convective/cold-pool memory [mm/d]
     mem_buoy_slow: torch.Tensor | None = None   # [n_cells] 3.0 h positive surface buoyancy EMA [m^2 s^-3]
     # Pre-update shadow evaluation on teacher columns (Host Atmosphere + Land-Tile coupling fidelity)
     shadow_metrics_gpu: torch.Tensor | None = None

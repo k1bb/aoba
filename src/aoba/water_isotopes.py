@@ -1119,10 +1119,10 @@ def step_water_isotopes(
     incoming isotope fields) so the column budget closes; uses the fused Metal/CUDA column kernel when available.
     `h_ocn` is the SST-based humidity of `ocean_surface_humidity` for ocean evaporation; without it `rh_sfc` is used.
     `mix_m` is the two-way turbulent exchange of `turbulent_exchange_mass`; without it only net fluxes carry isotopes.
-    `water_flux` `[11, Nz, N_cells]` holds the host closure's own water fluxes (`WATER_FLUX_PLANES`). With it, evaporation
+    `water_flux` `[12, Nz, N_cells]` holds the host closure's own water fluxes (`WATER_FLUX_PLANES`). With it, evaporation
     and turbulence first take `qn_old` to the water after the host's turbulent mixing; convection, condensation and rain
     then follow the host's fluxes layer by layer. Without it, they are inferred from the net column change of `q_n`.
-    `land_water` `[30, N_cells]` holds the host's land water budget (`LAND_WATER_PLANES`). With it, the ratios of the land
+    `land_water` `[34, N_cells]` holds the host's land water budget (`LAND_WATER_PLANES`). With it, the ratios of the land
     stores `x_land_*` are prognostic and land evaporation draws on them; `h_land` is the humidity relative to saturation
     at the land surface temperature. Without it, evaporation over land uses 0.85 times the last precipitation delta.
     `inland_water` `[13, N_cells]` holds the lake, river and irrigation water of the step (`INLAND_WATER_PLANES`); it makes

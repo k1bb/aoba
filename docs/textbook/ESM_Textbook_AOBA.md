@@ -358,7 +358,7 @@ AOBA は、圧縮性非静力学大気力学、多波長放射伝達、雲微物
 複数の物理・化学・生態過程が結合した地球システムでは、音波（数秒〜数十秒）、積乱雲の上昇流（数十秒〜数分）、総観規模の気象擾乱（数十分〜数日）、海洋の順圧重力波と傾圧渦（数十秒〜数時間）、さらには植生の季節順化や氷床の粘性流動（日〜年〜千年）まで、固有の時間スケールが何桁も異なっている。そのため、実際のモデル計算は「すべてのコンポーネントが親結合タイムステップ $\Delta t_{\mathrm{host}}$（標準 $720\ \mathrm{s} = 12$ 分）で毎回一直線に 1 回ずつ更新される単一レート計算」ではない。図 1.1b(b) に示すとおり、$\Delta t_{\mathrm{host}} = 12$ 分を結合の基準時計とする**演算子分割（Operator Splitting）**の枠組みの中で、次の 4 種類の時間刻み制御（**マルチレート時間積分**）が組み合わされている。
 
 - **細密サブサイクル（$\Delta t < \Delta t_{\mathrm{host}}$：1 親ステップ内部の高速積分）**：親領域の非静力学力学コア（段階 6）はクーラン安定条件に応じた移流分割と 3 段 Runge–Kutta（RK3）の各段内部で水平音波サブステップ（$\Delta t_{\mathrm{ac}} \sim 30\text{–}120\ \mathrm{s}$、鉛直音波は陰解法 HEVI）を回し、さらに大気子領域の埋め込み CRM（段階 7）は 1 親ステップの間に $\Delta t_{\mathrm{CRM}} = 60\ \mathrm{s} \times 12$ 回の対流・微物理サブサイクル（各内部でさらに数秒刻みの音波サブステップ）を実行する。同様に独立海洋領域の更新時には、内部で 2 次元順圧自由表面モードが最大 512 サブステップ、EVP 海氷応力が 24 サブステップで細密積分される。
-- **間引き更新と保存フラックス積算（$\Delta t > \Delta t_{\mathrm{host}}$：粗い周期での結合）**：計算負荷が高く時間変化が緩やかな多波長放射伝達（段階 3b）は既定で 5 親ステップ（`rad_stride = 5`、すなわち **60 分**）ごとにのみ再計算し、途中のステップでは放射加熱率と地表入射フラックス（日射の太陽天頂角変化を反映）を保持する。3 次元海洋・海氷・波浪（段階 4b）は既定で 4 親ステップ（`ocean_stride = 4`、**48 分**）ごとに更新し、その間の毎ステップ（12 分ごと）に地表面子領域と河川網で生じた風応力・熱・淡水・物質フラックスを 4 ステップ分漏れなく積算平均してから海洋へ引き渡すことで質量とエネルギーを厳密に保存する。さらに 3 次元海洋生物地球化学（段階 8c）は海洋物理 2 回に 1 回（`ocean_bgc_stride = 2`、すなわち 8 親ステップ $= \mathbf{96}$ **分**ごと）の間引き周期で反応・炭酸平衡を解く。
+- **間引き更新と保存フラックス積算（$\Delta t > \Delta t_{\mathrm{host}}$：粗い周期での結合）**：計算負荷が高く時間変化が緩やかな多波長放射伝達（段階 3b）は既定で 5 親ステップ（`rad_stride = 5`、すなわち **60 分**）ごとにのみ再計算し、途中のステップでは放射加熱率と地表入射フラックス（日射の太陽天頂角変化を反映）を保持する。3 次元海洋・海氷・波浪（段階 4b）は既定で 6 親ステップ（`ocean_stride = 6`、**72 分**）ごとに更新し、その間の毎ステップ（12 分ごと）に地表面子領域と河川網で生じた風応力・熱・淡水・物質フラックスを 6 ステップ分漏れなく積算平均してから海洋へ引き渡すことで質量とエネルギーを厳密に保存する。さらに 3 次元海洋生物地球化学（段階 8c）は海洋物理 2 回に 1 回（`ocean_bgc_stride = 2`、すなわち 12 親ステップ $= \mathbf{144}$ **分**ごと）の間引き周期で反応・炭酸平衡を解く。
 - **非同期並列結合（2-GPU ストリーム重畳実行）**：大気（GPU 0）と独立高解像度海洋（GPU 1）を別デバイスに配置する 2-GPU 非同期構成では、海洋更新ステップ（図 1.1b(b) の `#4, #8`）の段階 4a で 4 ステップ積算フラックスを GPU 1 へ送出した直後に独立海洋領域の計算（段階 4b）を非同期ストリームとして起動する。GPU 0 がそのまま大気の重力波抵抗・親格子力学・子領域 CRM（段階 5〜7）を計算している裏で GPU 1 が 3 次元海洋・海氷・海洋 BGC を同時並列に進め、段階 7 の完了直後にバリア同期して新しい海面水温・海氷状態を親領域・子領域へ書き戻すことで、海洋側の計算待ち時間を隠蔽する。
 - **暦・イベント駆動の長周期更新（日周・日次・月次・年次）**：経度ごとに地方太陽時が正午を横切る瞬間（1 日 1 回）にその地点の光合成酵素順化を更新し、日次境界（24 時間 $= 120$ 親ステップごと）に葉面積指数・根圏容量・樹高を、月末境界に月平均気候区分診断を、年次境界（1 年ごと、段階 9）に動的氷床流動と大気鉛直格子の保存再構築を実行する。
 
@@ -2785,10 +2785,10 @@ $$
 また大粒の氷晶ほど重力で速く沈降し、微細な巻雲氷晶ほど上空に長く滞留する効果を反映するため、氷晶有効半径 $r_{e,i}$ に比例する**粒径依存の雲氷基準落下速度** $V_{TI,\mathrm{eff}}$ $[\mathrm{m\ s^{-1}}]$ を診断する。
 
 $$
-V_{TI,\mathrm{eff}} = 1.15\,\frac{r_{e,i}}{48\ \mu\mathrm{m}} \tag{5.43}
+V_{TI,\mathrm{eff}} = 1.12\,\frac{r_{e,i}}{48\ \mu\mathrm{m}} \tag{5.43}
 $$
 
-標準氷晶サイズ $r_{e,i} = 48\ \mu\mathrm{m}$ において $1.15\ \mathrm{m\ s^{-1}}$ となるスケーリングであり、均質凍結で微小氷晶が大量発生した対流圏界面アンビル雲の寿命と長波温室効果を現実的に制御する。
+標準氷晶サイズ $r_{e,i} = 48\ \mu\mathrm{m}$ において $1.12\ \mathrm{m\ s^{-1}}$ となるスケーリングであり、均質凍結で微小氷晶が大量発生した対流圏界面アンビル雲の寿命と長波温室効果を現実的に制御する。
 
 ### 5.5 6 種 2 モーメント雲微物理とサブグリッド凝結
 
@@ -2804,13 +2804,13 @@ $$
 
 $$
 \begin{align}
-C_{\mathrm{KK00,6c}}(\Delta x_{\mathrm{CRM}}) &= \min\!\left(1350\left(\frac{\max(\Delta x_{\mathrm{CRM}},\,50\ \mathrm{m})}{50\ \mathrm{m}}\right)^{1.60},\ 160{,}000\right) \tag{5.44} \\
+C_{\mathrm{KK00,6c}}(\Delta x_{\mathrm{CRM}}) &= \min\!\left(900\left(\frac{\max(\Delta x_{\mathrm{CRM}},\,50\ \mathrm{m})}{50\ \mathrm{m}}\right)^{1.60},\ 160{,}000\right) \tag{5.44} \\
 f_{\mathrm{up,KK}} &= 0.35 + 0.65\,\sigma\!\left(\frac{w_{\mathrm{eff}} - 0.35}{0.15}\right) \tag{5.45} \\
-C_{\mathrm{KK,eff}} &= 1350 + \big(C_{\mathrm{KK00,6c}}(\Delta x_{\mathrm{CRM}}) - 1350\big)f_{\mathrm{up,KK}} \tag{5.46}
+C_{\mathrm{KK,eff}} &= 900 + \big(C_{\mathrm{KK00,6c}}(\Delta x_{\mathrm{CRM}}) - 900\big)f_{\mathrm{up,KK}} \tag{5.46}
 \end{align}
 $$
 
-静穏な層状雲（$w_{\mathrm{eff}} \approx 0$）では過剰な雨滴化を抑えつつ、活発な積雲上昇コアで適切な初期雨滴種を供給する役割を果たす。なおこの係数により、$50\ \mathrm{m}$ LES での $1350$ から $2\ \mathrm{km}$ CRM では約 $7930$、$4\ \mathrm{km}$ CRM では約 $11060$ へと解像度に応じて自動調整される。
+静穏な層状雲（$w_{\mathrm{eff}} \approx 0$）では過剰な雨滴化を抑えつつ、活発な積雲上昇コアで適切な初期雨滴種を供給する役割を果たす。なおこの係数により、$50\ \mathrm{m}$ LES での $900$ から上限 $160{,}000$（$2\ \mathrm{km}$ および $4\ \mathrm{km}$ CRM では上限値 $160{,}000$ に到達）へと解像度に応じて自動調整される。
 
 次に雲水量 $\rho_d q_c$ と雲粒数濃度 $N_{c,\mathrm{cm^{-3}}}$ から雲粒の**体積平均半径** $r_v$ $[\mu\mathrm{m}]$ を求め、雲粒が小さすぎる段階（$r_v < 5.5\ \mu\mathrm{m}$）では粘性境界層に阻まれて衝突合体が起きにくい物理を表す Liu–Daum 型の**臨界半径ゲート** $f_{r6} \in (0.5, 1)$ を評価する。
 
@@ -3173,8 +3173,8 @@ $$
 
 | 発雷スキーム | 予報電荷変数 | 物理表現と放電機構 | 計算負荷と主な用途 |
 | :--- | :--- | :--- | :--- |
-| 診断型帯電（`diagnostic`、既定） | なし | McCaul et al. (2009) の混合相霰・上昇流衝突フラックス＋全氷水路指標と Price–Rind 冷雲厚による雲内・対地雷分配 | 追加コスト極小。数十年〜数百年規模の結合気候・物質循環積分の標準。 |
-| 陽的バルク帯電（`explicit_bulk`） | 5 種水物質の空間電荷密度 $\rho_{q,s}$ | 温度・雲水量依存の Takahashi 極性反転帯電、電荷の 3 次元保存移流・沈降、FFT–Thomas ポアソン電場求解、絶縁破壊放電中和 | 5 種の電荷トレーサとポアソン求解のコストを伴う。雷雲の三極電荷構造や超高層発光との精密結合実験に適する。 |
+| 診断型帯電（`diagnostic`） | なし | McCaul et al. (2009) の混合相霰・上昇流衝突フラックス＋全氷水路指標と Price–Rind 冷雲厚による雲内・対地雷分配 | 追加コスト極小。数十年〜数百年規模の結合気候・物質循環積分向け。 |
+| 陽的バルク帯電（`explicit_bulk`、既定） | 5 種水物質の空間電荷密度 $\rho_{q,s}$ | 温度・雲水量依存の Takahashi 極性反転帯電、電荷の 3 次元保存移流・沈降、FFT–Thomas ポアソン電場求解、絶縁破壊放電中和 | 5 種の電荷トレーサとポアソン求解のコストを伴う。雷雲の三極電荷構造や超高層発光との精密結合実験向け。 |
 
 #### 5.6.1 診断型非誘導帯電スキーム
 
@@ -3218,7 +3218,7 @@ $$
 \mathcal{F}_{\mathrm{tot}} = \frac{c_{\mathrm{cal}}(0.95 F_1 + 0.05 F_2)}{300\times 10^6} \tag{5.109}
 $$
 
-ここで $c_{\mathrm{cal}} = 4.0$ は衛星観測（LIS/OTD）の全球平均発雷率（約 $45\ \mathrm{flashes\ s^{-1}}$）に整合させる校正定数、分母の $300\times 10^6$ は McCaul 原式の基準時間（$5$ 分 $= 300\ \mathrm{s}$）・基準面積（$1\ \mathrm{km^2} = 10^6\ \mathrm{m^2}$）から SI 単位 $[\mathrm{m^{-2}\ s^{-1}}]$ への厳密な単位換算定数である。
+ここで $c_{\mathrm{cal}} = 2.1$ は衛星観測（LIS/OTD）の全球平均発雷率（約 $45\ \mathrm{flashes\ s^{-1}}$）に整合させる校正定数、分母の $300\times 10^6$ は McCaul 原式の基準時間（$5$ 分 $= 300\ \mathrm{s}$）・基準面積（$1\ \mathrm{km^2} = 10^6\ \mathrm{m^2}$）から SI 単位 $[\mathrm{m^{-2}\ s^{-1}}]$ への厳密な単位換算定数である。
 
 稲妻には雲の中で完結する**雲内放電（IC）**と地面へ落ちる**対地雷（CG）**があり、山火事の着火や超高層発光を駆動するのは対地雷である。$0\,^\circ\mathrm{C}$ 高度から氷雲頂までの冷雲厚 $H \in [5.5, 14.0]\ \mathrm{km}$ が厚い熱帯積乱雲ほど雲内放電の比率 $Z = \mathrm{IC}/\mathrm{CG}$ が高くなるという Price and Rind (1993) の 4 次多項式則から対地雷割合 $f_{\mathrm{CG}}$ を求め、さらに 1 フラッシュあたり約 $30{,}000\ \mathrm{K}$ の放電プラズマ衝撃波で生成される窒素量 $Y_{\mathrm{N}} = 3.5\ \mathrm{kg\ N\ flash^{-1}}$（Schumann and Huntrieser, 2007）から $\mathrm{LNO}_x$ 窒素沈着フラックス $D_{\mathrm{N,LNOx}}$ を算出する。
 
@@ -3255,10 +3255,10 @@ $$
 
 雲水が乏しい領域（$\mathrm{LWC}_{\mathrm{core}} \ll 0.55\ \mathrm{g\ m^{-3}}$）ではおよそ $-6\,^\circ\mathrm{C}$ 付近、雲水が豊富な強い上昇コア（$\mathrm{LWC}_{\mathrm{core}} \gtrsim 1\ \mathrm{g\ m^{-3}}$）ではおよそ $-15 \sim -20\,^\circ\mathrm{C}$ 付近に反転境界が位置する。
 
-また標準状態換算の雲粒数濃度 $N_{c,\mathrm{STP}} = \rho_0 n_c$ $[\mathrm{cm^{-3}}]$（半飽和基準 $N_{c,0} = 200\ \mathrm{cm^{-3}}$）が多い気団ほど細かな過冷却雲粒が霰表面へ均一に着氷して昇華成長差を強める効果（Avila et al., 1998; Mansell and Ziegler, 2013; Thornton et al., 2017）を**雲粒数帯電増幅因子** $f_{\mathrm{drop}}$ で表す。
+また標準状態換算の雲粒数濃度 $N_{c,\mathrm{STP}} = \rho_0 n_c$ $[\mathrm{cm^{-3}}]$（半飽和基準 $N_{c,0} = 160\ \mathrm{cm^{-3}}$）が多い気団ほど細かな過冷却雲粒が霰表面へ均一に着氷して昇華成長差を強める効果（Avila et al., 1998; Mansell and Ziegler, 2013; Thornton et al., 2017）を**雲粒数帯電増幅因子** $f_{\mathrm{drop}}$ で表す。
 
 $$
-f_{\mathrm{drop}} = 0.025 + \frac{2.475\,(N_{c,\mathrm{STP}} / N_{c,0})^3}{1 + (N_{c,\mathrm{STP}} / N_{c,0})^3} \tag{5.114}
+f_{\mathrm{drop}} = \operatorname{clamp}\!\left(0.003 + \frac{3.347\,(N_{c,\mathrm{STP}} / N_{c,0})^3}{1 + (N_{c,\mathrm{STP}} / N_{c,0})^3},\ 0.0,\ 3.35\right) \tag{5.114}
 $$
 
 これによって清浄な遠洋気団（$N_{c,\mathrm{STP}} \sim 40\ \mathrm{cm^{-3}}$）よりも大陸気団や船舶排煙航路（シップトラック）上で発雷頻度が顕著に増大するエアロゾル・雷結合が表現される。
@@ -3403,9 +3403,9 @@ $$
 
 IC 放電時に正電荷域へ $Q_{\mathrm{pair}}/Q_+$、負電荷域へ $Q_{\mathrm{pair}}/Q_-$ を掛けることで、$\int_{\mathrm{chan}} \sum_s \Delta\rho_{q,s}^{\mathrm{neut}}\,dV = f_{\mathrm{neut}}(Q_{\mathrm{pair}} - Q_{\mathrm{pair}}) \equiv 0$ となり、孤立した雲内での総電荷保存が厳密に守られる。
 
-中和された双極子電荷量を 1 フラッシュあたりの標準中和電荷 $Q_{\mathrm{flash}} = 22.0\ \mathrm{C}$ で割ることで全発雷頻度 $\mathcal{F}_{\mathrm{tot}}$ が求まり、放電路が下層（地上高 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下）に達している場合の静電エネルギー比から対地雷割合 $f_{\mathrm{CG}}$ と $\mathrm{LNO}_x$ 生成フラックス $D_{\mathrm{N,LNOx}}$ が決定される。
+中和された双極子電荷量を 1 フラッシュあたりの標準中和電荷 $Q_{\mathrm{flash}} = 4.85\ \mathrm{C}$ で割ることで全発雷頻度 $\mathcal{F}_{\mathrm{tot}}$ が求まり、放電路が下層（地上高 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下）に達している場合の静電エネルギー比から対地雷割合 $f_{\mathrm{CG}}$ と $\mathrm{LNO}_x$ 生成フラックス $D_{\mathrm{N,LNOx}}$ が決定される。
 
-放電によって気柱内で中和された空間電荷の絶対値鉛直積分を、1 フラッシュあたりの標準中和電荷量 $Q_{\mathrm{flash}} = 22.0\ \mathrm{C}$（Rakov and Uman, 2003; Mansell et al., 2005）の 2 倍（正負両極の和 $2 Q_{\mathrm{flash}}$）と時間刻み $\Delta t$ で割ることで、陽的帯電モードの**全発雷頻度** $\mathcal{F}_{\mathrm{tot}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ が求まる。
+放電によって気柱内で中和された空間電荷の絶対値鉛直積分を、1 フラッシュあたりの標準中和電荷量 $Q_{\mathrm{flash}} = 4.85\ \mathrm{C}$（Fierro et al., 2013; Rakov and Uman, 2003）の 2 倍（正負両極の和 $2 Q_{\mathrm{flash}}$）と時間刻み $\Delta t$ で割ることで、陽的帯電モードの**全発雷頻度** $\mathcal{F}_{\mathrm{tot}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ が求まる。
 
 $$
 \mathcal{F}_{\mathrm{tot}} = \frac{1}{2\,Q_{\mathrm{flash}}\,\Delta t}\int_0^{z_{\mathrm{top}}} \left|\sum_s \Delta\rho_{q,s}^{\mathrm{neut}}\right|\,dz \tag{5.137}
@@ -3452,16 +3452,16 @@ $$
 
 経験的な降水量・CAPE・冷雲厚の閾値で枝刈りするのではなく、氷粒子と過冷却液水のどちらか一方を欠く層では非誘導電荷分離が物理的に起こり得ないという厳密な必要条件だけを課し、それ以外の非線形関係はすべて 3 次元教師 CRM からの学習に委ねる。
 
-この物理ガードを通過したカラムに対し、発雷有無の分類確率 $\sigma(z_{\mathrm{act}})$ と対数強度回帰ヘッド $\operatorname{softplus}(z_{\mathrm{rate}})$（上限 $10.5$）を掛け合わせた **2 段ハードル（Hurdle）生徒発雷予測値** $\hat{\mathcal{F}}_{\mathrm{student}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ を評価する。
+この物理ガードを通過したカラムに対し、発雷有無の分類確率 $\sigma(z_{\mathrm{act}})$ と対数強度回帰ヘッド $\operatorname{softplus}(z_{\mathrm{rate}})$（上限 $14.0$）を掛け合わせた **2 段ハードル（Hurdle）生徒発雷予測値** $\hat{\mathcal{F}}_{\mathrm{student}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ を評価する。
 
 $$
-\hat{\mathcal{F}}_{\mathrm{student}} = g_{\mathrm{mix}}\,\sigma(z_{\mathrm{act}})\,\mathcal{F}_0\Big[\exp\!\big(\min(\operatorname{softplus}(z_{\mathrm{rate}}),\ 10.5)\big) - 1\Big] \tag{5.143}
+\hat{\mathcal{F}}_{\mathrm{student}} = g_{\mathrm{mix}}\,\sigma(z_{\mathrm{act}})\,\mathcal{F}_0\Big[\exp\!\big(\min(\operatorname{softplus}(z_{\mathrm{rate}}),\ 14.0)\big) - 1\Big] \tag{5.143}
 $$
 
-発雷頻度はゼロ過剰・重裾分布であるため、基準スケール $\mathcal{F}_0 = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}}$ の対数空間で表現するとともに、学習では事後的なゲイン補正係数を一切用いず、無偏サンプリングされた全空コホート上で **2 値交差エントロピー損失**と実空間期待値に対して厳密にプロパーな **ポアソン逸脱度損失** $D_{\mathrm{Pois}}(\mu, y)$（正規化強度 $y = \mathcal{F}_{\mathrm{teacher}} / \mathcal{F}_0$、安定化定数 $\epsilon_p = 10^{-3}$）を最小化する。
+発雷頻度はゼロ過剰・重裾分布であるため、基準スケール $\mathcal{F}_0 = 10^{-13}\ \mathrm{flashes\ m^{-2}\ s^{-1}}$ の対数空間で表現するとともに、学習では事後的なゲイン補正係数を一切用いず、無偏サンプリングされた全空コホート上で **2 値交差エントロピー損失**と実空間期待値に対して厳密にプロパーな **ポアソン逸脱度損失** $D_{\mathrm{Pois}}(\mu, y)$（正規化強度 $y = \mathcal{F}_{\mathrm{teacher}} / \mathcal{F}_0$、安定化定数 $\epsilon_a = 10^{-2}$・活発嵐バッファ $\epsilon_+ = 1.0$、勾配切り離し済みバッチ平均分母 $\ge 0.5 / \ge 5.0$）を最小化する。
 
 $$
-D_{\mathrm{Pois}}(\mu, y) = \max\!\left((\mu - y) - (y + \epsilon_p)\ln\frac{\mu + \epsilon_p}{y + \epsilon_p},\ 0\right) \tag{5.144}
+D_{\mathrm{Pois}}(\mu, y) = \max\!\left((\mu - y) - (y + \epsilon_a)\ln\frac{\mu + \epsilon_a}{y + \epsilon_a},\ 0\right) \tag{5.144}
 $$
 
 ポアソン逸脱度の最小解は $\mathbb{E}[y \mid \boldsymbol{x}]$ に一致する厳密プロパースコアであるため、対数ヘッドを実空間へ逆変換しても期待値バイアスが原理的に抑えられ、全空・活発積乱雲の二層バッファ（FIFO リングと `all_res_seen` に基づく Vitter 長期リザーバ）によって地域・季節を問わない安定した全球総発雷数予測が実現する。
@@ -4067,7 +4067,9 @@ $$
 
 安定側（$\zeta \ge 0$）では運動エネルギー $\frac{1}{2}q^2$ と浮力復元位置エネルギー $\frac{1}{2}N^2 L_B^2$ の釣り合いから $L_B = q / N$ が導かれ、対流混合層から上の強い逆転層（大きな $N$）では $L_B$ が急減して乱流混合をシャープに遮断する。
 
-ここでフラックス・リチャードソン数 $R_f \equiv -P_b / P_s = (S_H / S_M)\,\mathrm{Ri}$ が二次方程式に従う理由は、Level 2 局所平衡の 2 次モーメント代数閉鎖において安定度関数比が $S_{M2}/S_{H2} = \alpha_f(R_{f1} - R_f)/(R_{f2} - R_f)$ と表され、これを $R_f = (S_{H2}/S_{M2})\,\mathrm{Ri}$ へ代入して分母を払うと $\alpha_f R_f^2 - (\mathrm{Ri} + \alpha_f R_{f1})R_f + R_{f2}\mathrm{Ri} = 0$ が得られるためである。中立極限 $\mathrm{Ri} = 0 \implies R_f = 0$ を満たす連続な負符号側の根をとることで次式を得る。\n\n勾配リチャードソン数 $\mathrm{Ri} = N^2 / S^2$ から、MYNN Level 2 の二次方程式の物理根として**フラックス・リチャードソン数** $R_f$ とクロージャ定数比 $\alpha_f$ を解析的に解く。
+ここでフラックス・リチャードソン数 $R_f \equiv -P_b / P_s = (S_H / S_M)\,\mathrm{Ri}$ が二次方程式に従う理由は、Level 2 局所平衡の 2 次モーメント代数閉鎖において安定度関数比が $S_{M2}/S_{H2} = \alpha_f(R_{f1} - R_f)/(R_{f2} - R_f)$ と表され、これを $R_f = (S_{H2}/S_{M2})\,\mathrm{Ri}$ へ代入して分母を払うと $\alpha_f R_f^2 - (\mathrm{Ri} + \alpha_f R_{f1})R_f + R_{f2}\mathrm{Ri} = 0$ が得られるためである。中立極限 $\mathrm{Ri} = 0 \implies R_f = 0$ を満たす連続な負符号側の根をとることで次式を得る。
+
+勾配リチャードソン数 $\mathrm{Ri} = N^2 / S^2$ から、MYNN Level 2 の二次方程式の物理根として**フラックス・リチャードソン数** $R_f$ とクロージャ定数比 $\alpha_f$ を解析的に解く。
 
 $$
 \begin{align}
@@ -7649,7 +7651,7 @@ $L_{\mathrm{gw}}$ と $\tau_{\mathrm{conv}}$ から物理スケールの発散�
 $$
 \begin{align}
 \nu_{\mathrm{div,SP}} &= f_{\mathrm{SP}}\frac{L_{\mathrm{gw}}^2}{4\tau_{\mathrm{conv}}} \tag{8.9} \\
-\nu_{\mathrm{div}} &= \min\!\left(0.055\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \max\!\left(0.002\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \nu_{\mathrm{div,SP}}\right)\right) \tag{8.10}
+\nu_{\mathrm{div}} &= \min\!\left(0.015\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \max\!\left(0.002\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \nu_{\mathrm{div,SP}}\right)\right) \tag{8.10}
 \end{align}
 $$
 
@@ -7667,12 +7669,12 @@ $$
 
 $$
 \begin{align}
-\nu_{4,\mathrm{div}} &= \begin{cases} 0.0095\,\dfrac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, & \text{SP モード}, \\[6pt] 0.0022\,\dfrac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, & \text{単独全球雲解像モード}, \end{cases} \tag{8.12} \\
+\nu_{4,\mathrm{div}} &= \begin{cases} 0.0028\,\dfrac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, & \text{SP モード}, \\[6pt] 0.0022\,\dfrac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, & \text{単独全球雲解像モード}, \end{cases} \tag{8.12} \\
 \nu_{4,s} &= 0.0010\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}} \tag{8.13}
 \end{align}
 $$
 
-SP モードでは親格子の短波発散ノイズをより強く抑える係数 $0.0095$ が選ばれる。
+SP モードでは親格子の短波発散ノイズを抑える係数 $0.0028$ が選ばれる。
 
 これらの係数を用いて、水平風の**スケール選択散逸傾向** $\mathcal{D}_u$ $[\mathrm{m\ s^{-2}}]$ を 2 階発散減衰と 4 階超粘性の和として構成する。
 
@@ -7751,27 +7753,28 @@ $$
 
 高速な音波サブステップ中では重い指数演算 $(p/p_0)^{\gamma_d}$ を省いて線形摂動式 (8.27) を使い、各 RK3 ステージ先頭で厳密な非線形状態方程式を再評価することで高速性と熱力学厳密性を両立させている。
 
-層界面 $k+1/2$ における湿潤仮温位 $\theta_{m,k+1/2}^{\mathrm{up}}$ の鉛直補間には、4 次中心補間（第 1 項）に風上バイアス係数 $\beta_v = 0.25$ の 3 階微分減衰項（第 2 項；$\operatorname{sgn}(\Omega_{k+1/2})$ で風上向きを選択）を組み合わせた **Wicker–Skamarock 3 次上風スキーム**（Skamarock and Gassmann, 2011; Skamarock et al., 2012）を用いる。
+層界面 $k+1/2$ における湿潤仮温位 $\theta_{m,k+1/2}^{\mathrm{up}}$ の鉛直補間には、4 次中心補間（第 1 項）に風上バイアス係数 $\beta_v = 0.25$ の 3 階微分減衰項（第 2 項；$\operatorname{sgn}(\Omega_{k+1/2})$ で風上向きを選択）および Lax & Wendroff (1960) の時間 2 次補正項（第 3 項；調整係数なし）を組み合わせた **Wicker–Skamarock 3 次上風スキーム**（Skamarock and Gassmann, 2011; Skamarock et al., 2012）を用いる。
 
 $$
 \begin{aligned}
 \theta_{m,k+1/2}^{\mathrm{up}} &= \frac{7(\theta_{m,k} + \theta_{m,k+1}) - (\theta_{m,k-1} + \theta_{m,k+2})}{12} \\
-&\quad - \frac{\beta_v\,\operatorname{sgn}(\Omega_{k+1/2})}{12}\Big[3(\theta_{m,k+1} - \theta_{m,k}) - (\theta_{m,k+2} - \theta_{m,k-1})\Big]
+&\quad - \frac{\beta_v\,\operatorname{sgn}(\Omega_{k+1/2})}{12}\Big[3(\theta_{m,k+1} - \theta_{m,k}) - (\theta_{m,k+2} - \theta_{m,k-1})\Big] \\
+&\quad - \frac{\Delta t_{\mathrm{ac}}\,\Omega_{k+1/2}}{m_k + m_{k+1}}(\theta_{m,k+1} - \theta_{m,k})
 \end{aligned} \tag{8.28}
 $$
 
-陽的な人工粘性を足さずとも鉛直 $2\Delta z$ 格子振動を滑らかに抑えつつ、逆転層界面の鋭い温位ジャンプを高精度に維持する。
+陽的な人工粘性を足さずとも鉛直 $2\Delta z$ 格子振動と強上昇流中の約 4 層波長モードの増幅を抑えつつ、逆転層界面の鋭い温位ジャンプを高精度に維持する。
 
-RK3 の第 $s \in \{1, 2, 3\}$ ステージ（仮想時間幅 $\Delta\tau_s = \Delta t_{\mathrm{dyn}}/3,\ \Delta t_{\mathrm{dyn}}/2,\ \Delta t_{\mathrm{dyn}}$）ごとに、最大水平音波安定時間幅 $\Delta t_{\mathrm{ac,max}}$ とステージ別クーラン許容倍率 $\lambda_{\mathrm{CFL}}$ から必要な**音波サブステップ分割数** $n_{\mathrm{ac},s}$ を自動決定する。
+RK3 の第 $s \in \{1, 2, 3\}$ ステージ（仮想時間幅 $\Delta\tau_s = \Delta t_{\mathrm{dyn}}/3,\ \Delta t_{\mathrm{dyn}}/2,\ \Delta t_{\mathrm{dyn}}$）ごとに、地形勾配依存の最大水平音波安定時間幅 $\Delta t_{\mathrm{ac,max}} = \min(\max(c_{\mathrm{ac}}\,d_{\min}/350, 1), 300)\ \mathrm{s}$（$c_{\mathrm{ac}} = 0.50/\sqrt{1 + (3 s_{\max})^2}$）とステージ別クーラン許容倍率 $\lambda_{\mathrm{CFL}}$ から必要な**音波サブステップ分割数** $n_{\mathrm{ac},s}$ を自動決定する。
 
 $$
 \begin{align}
 n_{\mathrm{ac},s} &= \max\!\left(1,\ \left\lceil\frac{\Delta\tau_s}{\lambda_{\mathrm{CFL},s}\,\Delta t_{\mathrm{ac,max}}}\right\rceil\right) \tag{8.29} \\
-\lambda_{\mathrm{CFL}} &= (1.18,\ 1.12,\ 1.00) \tag{8.30}
+\lambda_{\mathrm{CFL}} &= (1.18,\ 1.24,\ 1.00) \tag{8.30}
 \end{align}
 $$
 
-仮更新である第 1・第 2 ステージではやや広い許容値 $(1.18, 1.12)$ をとり、最終確定ステージ $s = 3$ で $\lambda_{\mathrm{CFL},3} = 1.00$ を満たすことで安定領域を最大限に活用する。
+仮更新である第 1・第 2 ステージではやや広い許容値 $(1.18, 1.24)$ をとり、最終確定ステージ $s = 3$ で $\lambda_{\mathrm{CFL},3} = 1.00$ を満たすことで安定領域を最大限に活用する。
 
 鉛直方向の音波結合では、反変鉛直質量フラックスの陰的修正量 $\delta\Omega_k$ について鉛直 1 列ごとに独立な $(N_z - 1)$ 元**三重対角連立方程式**をトーマス法（計算量 $\mathcal{O}(N_z)$）で解く。そして RK3 最終ステージで得られた時間平均質量フラックス $(\bar{U}_h, \bar{\Omega})$ を用い、水蒸気・雲水・エアロゾル・温室効果気体・水同位体などの全物質トレーサを **Zalesak (1979) のフラックス補正輸送（Flux-Corrected Transport: FCT）**によって一括移流する。FCT 法は「絶対に負値や偽のオーバーシュートを出さない 1 次風上法（低次解）」と「数値拡散が小さい高次中心差分法」を局所極値リミタでブレンドする手法であり、厳密な質量保存と非負性を同時に保証する。
 
@@ -7813,24 +7816,22 @@ $$
 | ハイブリッド A–C *(標準)* | 辺法線速度 $u_{C,e}$ ＋ セル中心 3D 接ベクトル $\mathbf{u}_{A,c}$ | 厳密局所 3D コリオリ力 ＋ 地衡流整合分離気圧傾度 ＋ ヘルムホルツ回転・発散結合 | 非局所 TRiSK 重みを不要にし、五角形歪みのないコリオリ応答とチェッカーボード抑制を両立する。 |
 | 共配置 A-grid | セル中心 3D 接ベクトル $\mathbf{u}_{A,c}$ | 厳密局所 3D コリオリ力 ＋ Rhie–Chow 辺フラックス安定化 | 適応風上運動量移流と 4 階圧力安定化により共配置のみで積分する。 |
 
-ハイブリッド A–C 格子では、低速ステージの基準気圧傾度力 $\mathrm{pgf}_s$ を辺からセル中心へ最小二乗再構成（$\mathcal{R}_{\mathrm{exact}}$）して再び辺へ射影（$\mathcal{P}$）したときの差（零空間残差 $n_1, n_2$）を差し引くことで、C-grid 辺速度と A-grid セル中心速度の定常地衡風バランスを一致させつつ 4 階チェッカーボード減衰（$\epsilon_{\mathrm{cb4}} = 0.02$）を与える。
-
-ハイブリッド A–C 格子において、基準気圧傾度力 $\mathrm{pgf}_s$ から「セル中心へ再構成 $\mathcal{R}_{\mathrm{exact}}$ して再び辺へ射影 $\mathcal{P}$ した滑らかな成分」を引いた **1 次および 2 次の零空間（チェッカーボード）圧力残差** $(n_1, n_2)$ を抽出し、重み $\epsilon_{\mathrm{cb4}} = 0.02$ の補正項 $\Delta_{\mathrm{pgf}}$ を構成する。
+ハイブリッド A–C 格子では、対流圏全域（$w_{\mathrm{lid},k} = 0$, $z \le 30\ \mathrm{km}$）で完全なコンパクト 2 点圧力勾配を保持し、高上端構成（$z_{\mathrm{top}} > 32\ \mathrm{km}$）ではスポンジ飽和重みと $30\text{--}45\ \mathrm{km}$ 希薄化ランプの最大値 $w_{\mathrm{lid},k}$ によって、4 次コリオリ逆畳み込み $(1 - w_{\mathrm{lid},k})\,\mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k})$ と高層 $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力勾配減衰 $-w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}$ を混合する。
 
 $$
 \begin{align}
-n_1 &= \mathrm{pgf}_s - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}_s)\big) \tag{8.36} \\
-n_2 &= n_1 - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(n_1)\big) \tag{8.37} \\
-\Delta_{\mathrm{pgf}} &= n_1 - \epsilon_{\mathrm{cb4}}\,n_2 \tag{8.38}
+\mathbf{s}_{C,k} &= (1 - w_{\mathrm{lid},k})\,\mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k}) - w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k} \tag{8.36} \\
+\mathbf{n}_1(\mathbf{s}_{C,k}) &= \mathbf{s}_{C,k} - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathbf{s}_{C,k})\big) \tag{8.37} \\
+\Delta_{\mathrm{pgf}} &= -\mathbf{n}_1(\mathbf{s}_{C,k}) \tag{8.38}
 \end{align}
 $$
 
-総観規模の滑らかな気圧場では $n_1 \approx 0$ となって一切干渉せず、C-grid と A-grid の間の格子スケール零空間ずれだけを取り出す。
+厳密な A-grid 地衡流バランス（$\mathbf{F}_{\mathrm{cor},A} = -\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}_s)$）の下で正味の辺残留は $(1 - w_{\mathrm{lid},k})\,\mathbf{n}_2(\mathrm{pgf}_{s,k})$ に一致し、対流圏では 4 次微小、高層（$w_{\mathrm{lid}} = 0.98$）では $0.02\,\mathbf{n}_2$ に抑えられる。
 
-A-grid 上で極特異点なしに計算した非粘性低速傾向（コリオリ力 $+$ 3 次元運動量移流）の辺射影 $\mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}})$ に辺散逸 $D_{u,C}$・物理傾向 $F_{\mathrm{phys},C}$・零空間整合項 $-\Delta_{\mathrm{pgf}}$ を合わせ、音波ループへ渡す **C-grid 低速風加速度** $(\partial_t u_C)_{\mathrm{slow,ac}}$ を確定する。
+A-grid 上で極特異点なしに計算した非粘性低速傾向（コリオリ力 $+$ 3 次元運動量移流）の辺射影 $\mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}})$ に辺散逸 $D_{u,C}$・物理傾向 $F_{\mathrm{phys},C}$・零空間整合項 $\mathbf{n}_1(\mathbf{s}_{C,k})$ を合わせ、音波ループへ渡す **C-grid 低速風加速度** $(\partial_t u_C)_{\mathrm{slow,ac}}$ を確定する。
 
 $$
-\big(\partial_t u_C\big)_{\mathrm{slow,ac}} = \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}}) + D_{u,C} + F_{\mathrm{phys},C} - \Delta_{\mathrm{pgf}} \tag{8.39}
+\big(\partial_t u_C\big)_{\mathrm{slow,ac}} = \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}}) + \mathbf{n}_1(\mathbf{s}_{C,k}) + D_{u,C} + F_{\mathrm{phys},C} \tag{8.39}
 $$
 
 これにより C-grid の厳密な質量保存・速い地衡流調節と、A-grid の正確なコリオリバランス（偽の六角形静止モード不在）の良いとこ取りが実現する。
@@ -7963,7 +7964,7 @@ $$
 
 スポンジ層より下の通常大気層（$\gamma_{r,c,k} = 0$）では $\alpha_k = 1,\ S_{\Delta t,k} = n_{\mathrm{ac}}\Delta t_{\mathrm{ac}} = \Delta\tau_s$ に一致する。
 
-RK3 各ステージの終端で 1 回だけ、C-grid 辺速度が音波ループ中に受けた純粋な気圧傾度力積 $(u_{C,k}^{\mathrm{new}} - \alpha_k^{n_{\mathrm{ac}}}u_{C,k}^0 - S_{\Delta t,k} F_{C,\mathrm{slow},k})$ を線形再構成 $\mathcal{R}_{\mathrm{exact}}$ で A-grid 風速 $\mathbf{u}_{A,k}^{\mathrm{stage}}$ へ持ち上げ、あわせて接平面 4 階回転超粘性と発散粘性からなる **A-grid 散逸傾向** $\mathcal{D}_{\mathbf{u}_A}$ を作用させる。
+RK3 各ステージの終端で 1 回だけ、C-grid 辺速度が音波ループ中に受けた純粋な気圧傾度力積 $(u_{C,k}^{\mathrm{new}} - \alpha_k^{n_{\mathrm{ac}}}u_{C,k}^0 - S_{\Delta t,k} F_{C,\mathrm{slow},k})$ を線形再構成 $\mathcal{R}_{\mathrm{exact}}$ で A-grid 風速 $\mathbf{u}_{A,k}^{\mathrm{stage}}$ へ持ち上げ、あわせて接平面 6 階回転超粘性（$c_{6,u} = 7.5\times 10^{-4}/\Delta t_{\mathrm{dyn}}$）と発散粘性からなる **A-grid 散逸傾向** $\mathcal{D}_{\mathbf{u}_A}$ を作用させる。
 
 $$
 \begin{align}
@@ -7972,17 +7973,17 @@ $$
 &\qquad\quad + \mathcal{R}_{\mathrm{exact}}\big(u_{C,k}^{\mathrm{new}} - \alpha_k^{n_{\mathrm{ac}}}u_{C,k}^0 - S_{\Delta t,k}F_{C,\mathrm{slow},k}\big)\Big]
 \end{aligned} \tag{8.64} \\
 \begin{aligned}
-\mathcal{D}_{\mathbf{u}_A} &= -\nu_4\,\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\!\big(\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\mathbf{u}_A\big) \\
+\mathcal{D}_{\mathbf{u}_A} &= c_{6,u}\,\Delta c_{\min}^6\,\big(\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\big)^3\mathbf{u}_A \\
 &\quad + \mathcal{R}_{\mathrm{exact}}\!\big(\nu_{\mathrm{div}}\nabla_e D_C - \nu_{4,\mathrm{div}}\nabla_e\nabla_{\mathrm{SCVT}}^2 D_C\big)
 \end{aligned} \tag{8.65}
 \end{align}
 $$
 
-高速な音波サブステップのたびに重いベクトル再構成を呼ぶ必要がなくなるため、計算コストを最小化しながら A-grid と C-grid の気圧加速を厳密に同期できる。
+高速な音波サブステップのたびに重いベクトル再構成を呼ぶ必要がなくなるため、計算コストを最小化しながら A-grid と C-grid の気圧加速を厳密に同期できる。あわせて水平 Smagorinsky 混合直後には、総水混合比 $q_n$ に対して離散ラプラシアンの符号反転辺（$L_1(q)_{c_0} L_1(q)_{c_1} < 0$）かつダウングラディエント流束のみに作用する単調・質量保存 6 階フィルタ（`apply_scvt_monotone_qn_hyper6`, $c_{6,q} = 7.5\times 10^{-4}$, Xue, 2000）を適用する。
 
-さらに 3 段 RK3 ステップ $\Delta t_{\mathrm{dyn}}$ の完了時に 1 回、射影 $\mathcal{P}$ で消えてしまうサブグリッド零空間成分 $\mathcal{N}(\mathbf{u}_A)$ の 4 階フィルタ（$\alpha_{\mathrm{null}} = 0.03$）と、**ホッジ・ヘルムホルツ分解に基づく回転・発散の双方向同期**（双対三角形頂点上の渦度差 $\Delta\zeta_v$ による非発散な $u_C$ 回転補正 $\gamma_{\mathrm{rot}} = 0.04$、およびセル上の発散差 $\Delta D_c$ による非回転な $\mathbf{u}_A$ 発散補正 $\gamma_{\mathrm{div}} = 0.12$）を行う。
+さらに 3 段 RK3 ステップ $\Delta t_{\mathrm{dyn}}$ の完了時に 1 回、射影 $\mathcal{P}$ で消えてしまうサブグリッド零空間成分 $\mathcal{N}(\mathbf{u}_A)$ の 4 階フィルタ（$\alpha_{\mathrm{null}} = 0.06$）と、**ホッジ・ヘルムホルツ分解に基づく回転・発散の双方向同期**（双対三角形頂点上の渦度差 $\Delta\zeta_v$ による非発散な $u_C$ 回転補正 $\gamma_{\mathrm{rot}} = 0.04$、およびセル上の発散差 $\Delta D_c$ による非回転な $\mathbf{u}_A$ 発散補正 $\gamma_{\mathrm{div}} = 0.12$）を行う。
 
-力学ステップ $\Delta t_{\mathrm{dyn}}$ の完了時に、辺へ射影するとゼロになって C-grid からは見えない **A-grid 零空間モード** $\mathcal{N}(\mathbf{u}_A)$ を抽出し、2 回反復（4 階選択性、係数 $\alpha_{\mathrm{null}} = 0.03$）で微小減衰させる。
+力学ステップ $\Delta t_{\mathrm{dyn}}$ の完了時に、辺へ射影するとゼロになって C-grid からは見えない **A-grid 零空間モード** $\mathcal{N}(\mathbf{u}_A)$ を抽出し、2 回反復（4 階選択性、係数 $\alpha_{\mathrm{null}} = 0.06$）で微小減衰させる。
 
 $$
 \begin{align}
@@ -8215,6 +8216,8 @@ $$
 \Delta\theta_{m,\mathrm{GWD}} &= \min\!\left(\frac{\Delta e_{\mathrm{GWD}}}{c_{pd}},\ 2.0\right)\frac{1 + (R_v/R_d)q_v}{\Pi} \tag{8.100}
 \end{align}
 $$
+
+さらに、非等方な尾根軸を横切る SCVT 辺で分流高度 $Z_{b,e}$ 以下の空気漏れを抑制する無条件縮小な陰的尾根遮蔽抵抗（`compute_cross_ridge_edge_barrier`, `src/aoba/orography.py`；$\bar{h}_e = 2\max(\sigma_{c_0}, \sigma_{c_1}) > 100\ \mathrm{m}$、$c_{\mathrm{bar}} = 1.5$、$\tau_{\mathrm{bar}} = 900\ \mathrm{s}$、方向整列係数 $\chi_{\perp,e}$、線形深さ重み $z_{\mathrm{frac},k,e} = \operatorname{clamp}((Z_{b,e} - z_{\mathrm{rel},k,e})/\max(Z_{b,e} + 0.25\bar{h}_e, 50), 0, 1)$）を $r_{\mathrm{bar},k,e} = (c_{\mathrm{bar}}/\tau_{\mathrm{bar}}) f_{\mathrm{gz,og}}(d_{c,e}) \chi_{\perp,e} z_{\mathrm{frac},k,e}$ としてエッジ法線風 $u_{k,e}$ へ作用させる。
 
 高層大気で大きな重力波砕波が起きた際にも気柱の全エネルギー（運動エネルギー $+$ エンタルピー）が閉じている。
 
@@ -8536,16 +8539,16 @@ $$
 #### 8.7.1 地図非依存のニューラル構造とデタッチ滞在型教師プール
 
 OSSP の対流・放射・発雷の 3 つの生徒ネットワークには、大陸の形や緯度・経度を暗記させないよう**純粋に局所の無次元物理量だけ**を入力する。
-1. **対流代理ネットワークとサブグリッド空間配置ヘッド**：気温・気圧・液体水氷温位・総水分・降水粒子・相対湿度・風速・大規模傾向・放射加熱率・層厚の鉛直プロファイルと、地表面熱・運動量フラックス、海陸フラグ、コリオリ絶対値、ならびにサブグリッド陸面タイルの空間不均一統計量（標準偏差・空間自己相関 Moran's $I$・パッチ長）および後述する予報型対流記憶スカラーを入力とし、2 段の残差 MLP から**独立な 2 本の出力ヘッド**へ分岐させる。この 2 本のヘッドの予測値の差 $|\hat{y}_a - \hat{y}_b|$ が「まだ学習データが手薄な未知の気象レジームである度合い（**エピステミック不確実性**）」の指標となる。さらに FiLM 変調付きの周期 2 次元畳み込みヘッドが、親セル内部のどの標高・地表面タイルの上に雲・降水・冷気プール下降流（ガストフロント）が配置されるかの空間偏差パターンを予測する。
-2. **放射代理ネットワークと発雷代理ネットワーク**：放射側は温度・気圧・水蒸気・有効雲水/雲氷（Martin et al., 1994 の有効粒径関係を含む）・オゾン・ダスト・エアロゾル光学的厚さの鉛直プロファイルと太陽天頂角・アルベド・温室効果気体対数比を入力とし、検証誤差が十分収束（短波吸収 RMSE $< 15\ \mathrm{W\ m^{-2}}$ かつ長波放射 RMSE $< 10\ \mathrm{W\ m^{-2}}$）した時点で自動的に物理放射から生徒推論へ引き継ぐ。発雷側は 15 個の氷・過冷却水・対流不安定スカラーから「発雷が生じる確率」と「発雷頻度」の 2 段階ハードル出力を予測する。
+1. **対流代理ネットワークとサブグリッド空間配置ヘッド**：気温・気圧・液体水氷温位・総水分・雲水・雲氷・降水粒子・相対湿度・風速・大規模傾向・放射加熱率・層厚・エアロゾル CCN 濃度・鉱物ダスト・黒色炭素 INP の 17 鉛直プロファイル（$17 N_z + 23$ 次元）、地表面熱・運動量フラックス、海陸フラグ、コリオリ絶対値、ならびにサブグリッド陸面タイルの空間不均一統計量（標準偏差・空間自己相関 Moran's $I$・パッチ長）および予報型対流記憶スカラー（$\tau_{\mathrm{fast}} = 3\ \mathrm{h}$・$\tau_{\mathrm{slow}} = 10\ \mathrm{h}$・$\tau_B = 3\ \mathrm{h}$）を入力とし、2 段の残差 MLP から**独立な 2 本の出力ヘッド**（$10 N_z + 3$ 次元：$r_0\text{–}r_9$ および 3 スカラー）へ分岐させる。この 2 本のヘッドの予測値の差 $|\hat{y}_a - \hat{y}_b|$ が「まだ学習データが手薄な未知の気象レジームである度合い（**エピステミック不確実性**）」の指標となる。さらに FiLM 変調付きの周期 2 次元畳み込みヘッドが、親セル内部のどの標高・地表面タイルの上に雲・降水・冷気プール下降流（ガストフロント）が配置されるかの空間偏差パターンを予測する。
+2. **放射代理ネットワークと発雷代理ネットワーク**：放射側（`RAD_FEATURE_VERSION = 3`, `RAD_CLOSURE_VERSION = 6`, $14 N_z + 16$ 次元）は温度・気圧・水蒸気・非スケール雲水/雲氷・乾燥空気層質量・オゾン・ダスト・エアロゾル SW 消散/吸収光学的厚さ・非対称因子・LW 光学的厚さ・$\ln(r_{e,\mathrm{liq}}/10)$・$\ln(r_{e,\mathrm{ice}}/30)$ の 14 鉛直プロファイルと太陽天頂角・アルベド・温室効果気体対数比を入力とし、検証誤差が十分収束（短波吸収 RMSE $< 15\ \mathrm{W\ m^{-2}}$ かつ長波放射 RMSE $< 10\ \mathrm{W\ m^{-2}}$）した時点で自動的に物理放射から生徒推論へ引き継ぐ。発雷側は 15 個の氷・過冷却水・対流不安定スカラーから「発雷が生じる確率」と「発雷頻度」の 2 段階ハードル出力を予測する。
 
-教師セルの選び方と走らせ方にも物理的な工夫がある。もし「教師セルでは物理 CRM の出力で親格子を更新し、隣の生徒セルでは NN の出力で親格子を更新する」という混ぜ方をすると、教師と生徒のわずかな特性差が境界で気圧差を生み、教師セルの場所に偽の上昇流の煙突（グリッドロッキング）が発生してしまう。そこで全親格子カラムは生徒クロージャで空間均質に更新する一方、選ばれた教師 CRM プールは時定数 $3\ \mathrm{h}$ の緩やかな総観ナッジングで親格子の気象場に追従しながら**数時間〜数日間同じセルに滞在して雲のライフサイクル（積雲の発生から成熟・アンビル拡散・冷気プール形成まで）を無損失で育て上げる（シャドウ滞在結合）**。教師枠の半分は地球全体を偏りなく巡回する空間層化ローテーション（晴天の境界層セルも含めて学習）に、残りの能動学習枠は上記の **2 ヘッド間不確実性が最も高い未知レジームのセル**へ動的に差し向ける。得られた教師データは「直近の気候を覚える FIFO リング」と「過去の多様な季節・レジームを忘れない長期リザーバ（Vitter サンプリング）」の二層バッファに蓄えられ、選択的重み減衰付き AdamW と指数移動平均（Polyak EMA）重みで連続更新される。
+教師セルの選び方と走らせ方にも物理的な工夫がある。もし「教師セルでは物理 CRM の出力で親格子を更新し、隣の生徒セルでは NN の出力で親格子を更新する」という混ぜ方をすると、教師と生徒のわずかな特性差が境界で気圧差を生み、教師セルの場所に偽の上昇流の煙突（グリッドロッキング）が発生してしまう。そこで全親格子カラムは生徒クロージャで空間均質に更新する一方、選ばれた教師 CRM プールは時定数 $3\ \mathrm{h}$ の緩やかな総観ナッジングで親格子の気象場に追従しながら**数時間〜数日間同じセルに滞在して雲のライフサイクル（積雲の発生から成熟・アンビル拡散・冷気プール形成まで）を無損失で育て上げる（シャドウ滞在結合）**。教師枠の半分は地球全体を偏りなく巡回する空間層化ローテーション（晴天の境界層セルも含めて学習）に、残りの能動学習枠は上記の **2 ヘッド間不確実性が最も高い未知レジームのセル**へ動的に差し向ける。得られた教師データは「直近の気候を覚える FIFO リング」と「過去の多様な季節・レジームを忘れない長期リザーバ（Vitter サンプリング）」の二層バッファに蓄えられ、選択的重み減衰付き AdamW（`weight_decay = 1.0e-4`）と指数移動平均（Polyak EMA）重みで連続更新される。
 
 #### 8.7.2 保存則・第 2 法則のみを組み込んだ構造保存物理クロージャ
 
 ニューラルネットワークの出力値をそのまま温度や水蒸気の時間変化率として加算すると、微小な質量・エネルギー非保存が累積して長期気候積分が破綻する。一方で、クロージャ内部に経験的な相対湿度閾値やエントレインメント率・自動変換指数などの調整定数を埋め込むと、未知の温暖化気候・古気候・系外惑星への一般化能力が損なわれてしまう。そこで AOBA のオンライン代理超パラメタリゼーション（`src/aoba/crm_self_distill.py`）では、**クロージャには厳密な保存則と熱力学第 2 法則・存在条件のみを組み込み、非線形なサブグリッド対流・雲微物理・放射応答はすべて 3 次元教師 CRM および物理放射ソルバからの学習に委ねる**設計を採用している。
 
-まず鉛直座標については、埋め込み CRM の上端層 `k_top_crm` に剛体蓋（Rigid Lid）を設け、`k >= k_top_crm` では水分輸送・対流混合を一切行わず既存の状態（温度・水蒸気・同位体比計算に要する `(q_n, T, T)`）をそのまま保持する。活性領域 `0 <= k < k_top_crm` では、各層の乾燥空気質量 $\Delta m_k = \rho_{d,k}\Delta z_k$ と隣接層最小質量 $M_{\max,k+1/2} = 0.49\min(\Delta m_k, \Delta m_{k+1})$ を上限とし、経験的な湿度ゲートや層積雲逆転層補正を一切用いずに、**氷液相相当温位の保存に基づく無パラメタ熱力学上昇上限** $\theta_{e,\mathrm{ceil},k}$ を評価する。
+まず鉛直座標については、埋め込み CRM の上端層 `k_top_crm` に剛体蓋（Rigid Lid）を設け、`k >= k_top_crm` では水分輸送・対流混合を一切行わず既存の状態（温度・水蒸気・同位体比計算に要する `(q_n, T)`）をそのまま保持する。活性領域 `0 <= k < k_top_crm` では、各層の乾燥空気質量 $\Delta m_k = \rho_{d,k}\Delta z_k$ と隣接層最小質量 $M_{\max,k+1/2} = 0.49\min(\Delta m_k, \Delta m_{k+1})$ を上限とし、経験的な湿度ゲートや層積雲逆転層補正を一切用いずに、**氷液相相当温位の保存に基づく無パラメタ熱力学上昇上限** $\theta_{e,\mathrm{ceil},k}$ を評価する。
 
 $$
 \begin{align}
@@ -8556,7 +8559,7 @@ $$
 
 ここで $\theta_{l,k}^0$ は初期液氷温位、$q_{\mathrm{tot},k}$ は蒸発流入後の総非降水水分混合比、$T_{\mathrm{pre},k}$ は初期気温である。下層から持ち上げた気塊がすべての潜熱を解放してもなお上層の環境温位 $\theta_{l,k+1}^0$ を上回れない界面では $\mathbb{I}_{\mathrm{asc},k+1/2} = 0$ となり、対流上昇が物理的に到達し得ない成層圏や強い逆転層の上方への非物理的な貫入が遮断される。
 
-上昇可能界面（$\mathbb{I}_{\mathrm{asc},k+1/2} = 1$）では、生徒ネットが出力するロジット $\tilde{r}_{1,k}$ から上昇プルーム質量 $M_{k+1/2} = M_{\max,k+1/2}\sigma(\tilde{r}_{1,k})$ を定め、残余質量枠 $M_{\mathrm{rem},k+1/2} = M_{\max,k+1/2} - M_{k+1/2}$ を用いて下層から上層へエントレインメント上昇プルームを積分する。直下層の保持重み $w_{\mathrm{keep},k} = \min(M_{k-1/2}, M_{k+1/2}) / M_{k+1/2} \in [0, 1]$ による凸結合でプルーム状態 $(q_{u,\mathrm{mix}}, \theta_{u,\mathrm{mix}}, u_{u,\mathrm{mix}}, v_{u,\mathrm{mix}})$ を更新し、Clausius–Clapeyron 飽和調節で凝結量 $\Delta q_{\mathrm{cond},u}$ と降水脱落量 $\Delta q_{\mathrm{out},u} = \sigma(\tilde{r}_{2,k+1})\Delta q_{\mathrm{cond},u}$ を決定する。界面を通過する水分・熱・水平運動量フラックスは次式のように**ガリレイ不変な凸ダウングラジエント渦交換**と統合される。
+上昇可能界面（$\mathbb{I}_{\mathrm{asc},k+1/2} = 1$）では、生徒ネットが出力するロジット $\tilde{r}_{1,k}$ から上昇プルーム質量 $M_{k+1/2} = M_{\max,k+1/2}\sigma(\tilde{r}_{1,k})$ を定め、残余質量枠 $M_{\mathrm{rem},k+1/2} = M_{\max,k+1/2} - M_{k+1/2}$ を用いて下層から上層へエントレインメント上昇プルームを積分する。直下層の保持重み $w_{\mathrm{keep},k} = \min(M_{k-1/2}, M_{k+1/2}) / M_{k+1/2} \in [0, 1]$ による凸結合でプルーム状態 $(q_{u,\mathrm{mix}}, \theta_{u,\mathrm{mix}}, u_{u,\mathrm{mix}}, v_{u,\mathrm{mix}})$ を更新し、Clausius–Clapeyron 飽和調節で凝結量 $\Delta q_{\mathrm{cond},u}$ と降水脱落量 $\Delta q_{\mathrm{out},u} = \sigma(\tilde{r}_{9,k+1})\Delta q_{\mathrm{cond},u}$ を決定する（独立出力ヘッド $\tilde{r}_8$ は後述の保持雲水割合に用いる）。界面を通過する水分・熱・水平運動量フラックスは次式のように**ガリレイ不変な凸ダウングラジエント渦交換**と統合される。
 
 $$
 \begin{align}
@@ -8568,16 +8571,16 @@ $$
 
 式 (8.141) の第 2 項は静的不安定界面（$\theta_{l,k}^0 > \theta_{l,k+1}^0$）でのみ非ゼロとなるため熱力学第 2 法則に反する反拡散加熱が起こり得ず、式 (8.142)（南北成分 $F_v$ も同型）は一様風速の平行移動に対して完全に不変（ガリレイ不変）であり、界面フラックスのテレレスコーピング和によって気柱全体の乾燥・湿潤エンタルピーおよび水平運動量（$\sum_k \Delta m_k \Delta u_k = \tau_x \Delta t$）が単精度浮動小数点精度で恒等的に保存される。
 
-輸送後の総水分 $q_{n,\mathrm{tr},k}$ と液氷温度 $T_{li,k}^*$ に対し、格子平均 Clausius–Clapeyron 飽和調節解 $q_{\mathrm{eq},k}$ と乾湿計熱力学因子 $\gamma_{0,k} = 1 + (L_{\mathrm{eff},0}^2 q_{\mathrm{sat},0}) / (c_{pd} R_v T_{li,k}^{*2})$ に加えて、滑らかな**ロジスティック型 `softplus` サブグリッド凝結**を適用する。
+輸送後の総水分 $q_{n,\mathrm{tr},k}$ と液氷温度 $T_{li,k}^*$ に対し、格子平均 Clausius–Clapeyron 飽和調節解 $q_{\mathrm{eq},k}$ と乾湿計熱力学因子 $\gamma_{\mathrm{ret},k}$ に加え、前ステップの雲凝結物をニューラル保持率 $\sigma(\tilde{r}_{8,k})$ で残した保持雲水 $q_{\mathrm{ret},k} = \sigma(\tilde{r}_{8,k})\min(q_{n,\mathrm{tr},k}, q_{c,k}^n + q_{i,k}^n)$ と残余水蒸気 $q_{v,\mathrm{rem},k} = \max(q_{n,\mathrm{tr},k} - q_{\mathrm{ret},k}, 0)$（保持雲温度 $T_{\mathrm{ret},k} = T_{li,k}^* + (L_{\mathrm{eff},0,k}/c_{pd})q_{\mathrm{ret},k}$）上で有界な**ロジスティック型 `softplus` サブグリッド凝結**（v64 クロージャ）を適用する。
 
 $$
 \begin{align}
-s_{q,k} &= \operatorname{softplus}(\tilde{r}_{3,k})\,q_{n,\mathrm{tr},k} \tag{8.143} \\
-q_{\mathrm{cond},k} &= \min\!\left(q_{n,\mathrm{tr},k},\ \max\!\left(q_{\mathrm{eq},k},\ \frac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\frac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{s_{q,k}}\right)\right)\right) \tag{8.144}
+s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(\tilde{r}_{3,k})\,q_{v,\mathrm{rem},k} \tag{8.143} \\
+q_{\mathrm{cond},k} &= \min\!\left(q_{n,\mathrm{tr},k},\ \max\!\left(q_{\mathrm{eq},k},\ q_{\mathrm{ret},k} + \frac{s_{q,k}}{\gamma_{\mathrm{ret},k}}\,\operatorname{softplus}\!\left(\frac{q_{v,\mathrm{rem},k} - q_{\mathrm{sat},\mathrm{ret},k}}{s_{q,k}}\right)\right)\right) \tag{8.144}
 \end{align}
 $$
 
-生徒ネットが出力する無次元分散パラメータ $\operatorname{softplus}(\tilde{r}_{3,k})$ によって、相対湿度が $100\%$ に達する前の部分雲水が滑らかかつ微分可能に表現され、固定された経験的臨界相対湿度 $\mathrm{RH}_c$ は一切現れない。相分配の氷割合 $f_{\mathrm{ice},k}$ には均質凍結温度 $T_{\mathrm{ice,all}}$ 以下で $1$、融点 $T_{\mathrm{freeze}}$ 以上で $0$ という熱力学境界のみを課し、その間の混合相では $\sigma(\tilde{r}_{4,k})$ をそのまま用いる。また雲量 $f_{\mathrm{cld},k}$ は凝結物質量から独立した出力ロジット $\tilde{r}_{7,k}$ に単精度下限近傍の滑らかな存在ガード $q_{\mathrm{cld}} / (q_{\mathrm{cld}} + 10^{-7})$ のみを乗じて算出する。
+変動係数 $\mathrm{CV} \le 1$ に対応する無次元分散上限 $(\sqrt{3}/\pi)\sigma(\tilde{r}_{3,k})$ によって、相対湿度が $100\%$ に達する前の部分雲水が二重計上なしに滑らかかつ微分可能に表現され、$10^{-9}\ \mathrm{kg\ kg^{-1}}$ 未満の極微量残渣にはストレートスルー切断を適用する。相分配の氷割合 $f_{\mathrm{ice},k}$ には均質凍結温度 $T_{\mathrm{ice,all}}$ 以下で $1$、融点 $T_{\mathrm{freeze}}$ 以上で $0$ という熱力学境界のみを課し、その間の混合相では $\sigma(\tilde{r}_{4,k})$ をそのまま用いる。また雲量 $f_{\mathrm{cld},k}$ は凝結物質量から独立した出力ロジット $\tilde{r}_{7,k}$ に単精度下限近傍の滑らかな存在ガード $q_{\mathrm{cld}} / (q_{\mathrm{cld}} + 10^{-7})$ のみを乗じて算出する。
 
 落下する降水粒子の再蒸発と融解は、最上層から地表へ向かう 1 回の掃引で**調和湿球蒸発則**と **Stefan 融解上限**によって厳密保存的に閉じられる。第 $k$ 層に到達した降水質量 $P_{b,k}$ $[\mathrm{kg\ m^{-2}}]$ と、晴天域 $(1 - f_{\mathrm{cld},k})$ の湿球飽和余裕 $W_{\mathrm{evap},k} = \sigma(\tilde{r}_{0,k_{\mathrm{lid}}-1})(1 - f_{\mathrm{cld},k})\Delta m_k \max(q_{\mathrm{sat,eq},k} - q_{v,\mathrm{pre},k}, 0)/\gamma_{\mathrm{eq},k}$ から、蒸発量 $\Delta m_{\mathrm{evap},k}$ と融解量 $\Delta m_{\mathrm{melt},k}$ を決定する。
 
@@ -8588,20 +8591,20 @@ $$
 \end{align}
 $$
 
-調和平均形 (8.145) は常に $0 \le \Delta m_{\mathrm{evap},k} \le \min(P_{b,k}, W_{\mathrm{evap},k})$ を滑らかに保証し、Stefan 上限 (8.146) は融解冷却によって気温が凝固点以下に逆転する第 2 法則違反を数学的に封じる。この結果、気柱全体の総水質量 $\sum_k \Delta m_k(q_n + q_p) + P_{\mathrm{tot}} = W_{\mathrm{pre}} + E\Delta t$ および湿潤エンタルピー収支が機械精度で保存される。なお層境界で確定した上昇流・混合・凝結・落下・蒸発の各水分フラックスは、第 10.4 節のエアロゾル湿性除去および第 10.7 節の水安定同位体輸送へそのまま渡される（`k >= k_top_crm` では無輸送で `(q_n, T, T)` のみ保持）。
+調和平均形 (8.145) は常に $0 \le \Delta m_{\mathrm{evap},k} \le \min(P_{b,k}, W_{\mathrm{evap},k})$ を滑らかに保証し、Stefan 上限 (8.146) は融解冷却によって気温が凝固点以下に逆転する第 2 法則違反を数学的に封じる。この結果、気柱全体の総水質量 $\sum_k \Delta m_k(q_n + q_p) + P_{\mathrm{tot}} = W_{\mathrm{pre}} + E\Delta t$ および湿潤エンタルピー収支が機械精度で保存される。なお層境界で確定した上昇流・混合・凝結・落下・蒸発の各水分フラックスは、第 10.4 節のエアロゾル湿性除去および第 10.7 節の水安定同位体輸送へそのまま渡される（`k >= k_top_crm` では無輸送で `(q_n, T)` のみ保持）。
 
 放射代理モデルのクロージャでは、生徒ネットが出力する 5 つの短波ロジットに参照値 $0$（大気上端反射）を加えた **6 要素 `softmax` 短波エネルギー単体** $\boldsymbol{p}_{\mathrm{SW}} = \operatorname{softmax}(\tilde{r}_{0},\dots,\tilde{r}_{4}, 0)$ を構成し、入射太陽放射 $S_{\mathrm{inc}}$ に対して下向き 4 成分・大気吸収・上端反射の非負和が恒等的に $S_{\mathrm{inc}}$ に一致する構造を強制する。
 
 $$
 \begin{align}
-0 \le F_{\mathrm{SW,sfc}}^{\mathrm{net}} \le \mathrm{ASR} \le S_{\mathrm{inc}}, \qquad 0 &\le F_{\mathrm{LW,dn}},\ \mathrm{OLR} \le \sigma_{\mathrm{SB}} T_{\mathrm{col,max}}^4 \tag{8.147} \\
+0 \le F_{\mathrm{SW,sfc}}^{\mathrm{net}} \le \mathrm{ASR} \le S_{\mathrm{inc}}, \qquad 0 &\le F_{\mathrm{LW,dn}},\ \mathrm{OLR} \le \sigma_{\mathrm{SB}} \max(T_{\mathrm{sfc}}, T_{\mathrm{col,max}})^4 \tag{8.147} \\
 \sum_{k=0}^{N_z-1} c_{p,\mathrm{layer},k}\,Q_{\mathrm{rad},k} &= (\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}}) \tag{8.148}
 \end{align}
 $$
 
-長波下向き放射 $F_{\mathrm{LW,dn}}$ と外向き長波放射 $\mathrm{OLR}$ は、気柱内最高温度（地表面を含む）$T_{\mathrm{col,max}}$ の黒体放射上限 $\sigma_{\mathrm{SB}} T_{\mathrm{col,max}}^4$ をシグモイド関数で乗じた **Schwarzschild 熱力学第 2 法則境界** (8.147) の内側に拘束され、各層の放射加熱率もスラブ最大フラックス発散 $(S_{\mathrm{inc}} + 2\sigma_{\mathrm{SB}} T_{\mathrm{col,max}}^4)/c_{p,\mathrm{layer},k}$ で `tanh` 有界化したうえで、式 (8.148) の気柱放射エネルギー保存射影で厳密に閉じられる。夜側（$\mu_0 \le 0$）では短波項が恒等的にゼロとなる。
+長波下向き放射 $F_{\mathrm{LW,dn}}$ と外向き長波放射 $\mathrm{OLR}$ は、地表面と気柱内の最高温度 $T_{\mathrm{max,eff}} = \max(T_{\mathrm{sfc}}, T_{\mathrm{col,max}})$ の黒体放射上限 $\sigma_{\mathrm{SB}} T_{\mathrm{max,eff}}^4$ をシグモイド関数で乗じた **Schwarzschild 熱力学第 2 法則境界** (8.147) の内側に拘束され、各層の放射加熱率もスラブ最大フラックス発散 $(S_{\mathrm{inc}} + 2\sigma_{\mathrm{SB}} T_{\mathrm{max,eff}}^4)/c_{p,\mathrm{layer},k}$ で `tanh` 有界化したうえで、式 (8.148) の気柱放射エネルギー保存射影で厳密に閉じられる。夜側（$\mu_0 \le 0$）では短波項が恒等的にゼロとなる。
 
-学習目的関数には事後的なバイアス補正係数を一切用いず、期待値を偏りなく一致させる厳密プロパー損失を採用している。対流生徒は鉛直温度勾配・総降水量・水分/温度傾向・凝結水路（LWP/IWP/RWP）の**平均二乗誤差（MSE）**と空間配置の交差エントロピー／Smooth-L1 損失で、放射生徒は加熱率・OLR・ASR の **MSE** で、発雷生徒は第 5.6.2 節の純物理混相存在ガード付き **2 値交差エントロピーおよびポアソン逸脱度損失**（式 5.144）で最適化される。また二層リプレイバッファは直近コホートを保持する FIFO リングと、累積候補数 `res_seen` に基づく重複なし互いに素ストライドの **Vitter 長期リザーバ**（最小受入率 $0.02$ のローリング下限付き）から成り、チェックポイント再開時も `res_seen` とリング・リザーバの両ゾーンを完全永続化するため、季節やレジームを再訪した際の再適応遅延がゼロに保たれる。
+学習目的関数には事後的なバイアス補正係数を一切用いず、期待値を偏りなく一致させる厳密プロパー損失を採用している。対流生徒は鉛直温度勾配・総降水量・水分/温度傾向・凝結水路（LWP/IWP/RWP）の**平均二乗誤差（MSE）**と空間配置の交差エントロピー／Smooth-L1 損失で、放射生徒は加熱率・OLR・ASR の **MSE**（および定数シフト零空間を抑える $0.005$ ゲージ固定項）で、発雷生徒は第 5.6.2 節の純物理混相存在ガード付き **2 値交差エントロピーおよびポアソン逸脱度損失**（式 5.144）で最適化される。また二層リプレイバッファは直近コホートを保持する FIFO リングと、累積候補数 `res_seen` に基づく重複なし互いに素ストライドの **Vitter 長期リザーバ**（最小受入率 $0.02$ のローリング下限付き）から成り、チェックポイント再開時も `res_seen` とリング・リザーバの両ゾーンを完全永続化するため、季節やレジームを再訪した際の再適応遅延がゼロに保たれる。
 
 #### 8.7.3 事前更新シャドウ標本外検証
 
@@ -9602,12 +9605,12 @@ $$
 
 スパイラル状に風向・流速が回転するエクマン層内でも単調なシアー積分下限が働くため、境界層深さの過小評価を防ぐ。
 
-式 (9.83) の表層相対浮力差 $\Delta b_k$・流速差二乗 $\Delta V^2_k$・内部成層乱流渦寄与（第 2 分母項）・ラングミュア強化込み摩擦速度 $u_{*,o}^{\mathrm{KPP}}$ から**バルク・リチャードソン数** $\mathrm{Ri}_{b,k}$ を評価し、$\mathrm{Ri}_b(h_{\mathrm{BL}}) = 0.36$ を満たす内挿深度として **KPP 表層境界層深さ** $h_{\mathrm{BL}}$ $[\mathrm{m}]$ を決定する。
+式 (9.83) の表層相対浮力差 $\Delta b_k$・流速差二乗 $\Delta V^2_k$・内部成層乱流渦寄与（第 2 分母項）・ラングミュア強化込み摩擦速度 $u_{*,o}^{\mathrm{KPP}}$ から**バルク・リチャードソン数** $\mathrm{Ri}_{b,k}$ を評価し、$\mathrm{Ri}_b(h_{\mathrm{BL}}) = 0.45$ を満たす内挿深度として **KPP 表層境界層深さ** $h_{\mathrm{BL}}$ $[\mathrm{m}]$ を決定する。
 
 $$
 \begin{align}
 \mathrm{Ri}_{b,k} &= \frac{\Delta b_k\,(z_{c,k} - z_{c,0})}{\Delta V^2_k + 2.1\sqrt{\max(N^2_{\mathrm{lvl},k}, 0)}\,z_{c,k}\,w_{s0,k} + 14.0\,(u_{*,o}^{\mathrm{KPP}})^2} \tag{9.137} \\
-\mathrm{Ri}_b(h_{\mathrm{BL}}) &= 0.36 \tag{9.138}
+\mathrm{Ri}_b(h_{\mathrm{BL}}) &= 0.45 \tag{9.138}
 \end{align}
 $$
 
@@ -10251,7 +10254,7 @@ $$
 
 海水中の全溶存鉄 $\mathrm{Fe}$ $[\mathrm{nM}]$ のうち、有機配位子（総リガンド濃度 $L_{\mathrm{tot}} = 0.55\ \mathrm{nM}$、錯体安定度定数 $K_{\mathrm{FeL}} = 100\ \mathrm{nM^{-1}}$）と結合せずに粒子吸着を受けやすい**遊離無機鉄濃度** $\mathrm{Fe}'$ $[\mathrm{nM}]$ を、化学平衡 $\mathrm{Fe}' + \mathrm{FeL} = \mathrm{Fe},\ [\mathrm{FeL}]/(\mathrm{Fe}'[\mathrm{L}']) = K_{\mathrm{FeL}}$ の 2 次方程式の正根として解析的に解く。
 
-具体的には、全溶存鉄の質量保存 $\mathrm{Fe} = \mathrm{Fe}' + [\mathrm{FeL}]$、配位子の質量保存 $L_{\mathrm{tot}} = [\mathrm{L}'] + [\mathrm{FeL}]$、および錯体形成平衡 $\mathrm{Fe}' + \mathrm{L}' \rightleftharpoons \mathrm{FeL}$ の質量作用則 $K_{\mathrm{FeL}} = [\mathrm{FeL}]/(\mathrm{Fe}'[\mathrm{L}'])$ から $[\mathrm{L}']$ と $[\mathrm{FeL}]$ を消去すると $(\mathrm{Fe}')^2 - (\mathrm{Fe} - L_{\mathrm{tot}} - K_{\mathrm{FeL}}^{-1})\mathrm{Fe}' - K_{\mathrm{FeL}}^{-1}\mathrm{Fe} = 0$ が導かれる。\n\n
+具体的には、全溶存鉄の質量保存 $\mathrm{Fe} = \mathrm{Fe}' + [\mathrm{FeL}]$、配位子の質量保存 $L_{\mathrm{tot}} = [\mathrm{L}'] + [\mathrm{FeL}]$、および錯体形成平衡 $\mathrm{Fe}' + \mathrm{L}' \rightleftharpoons \mathrm{FeL}$ の質量作用則 $K_{\mathrm{FeL}} = [\mathrm{FeL}]/(\mathrm{Fe}'[\mathrm{L}'])$ から $[\mathrm{L}']$ と $[\mathrm{FeL}]$ を消去すると $(\mathrm{Fe}')^2 - (\mathrm{Fe} - L_{\mathrm{tot}} - K_{\mathrm{FeL}}^{-1})\mathrm{Fe}' - K_{\mathrm{FeL}}^{-1}\mathrm{Fe} = 0$ が導かれる。
 
 $$
 \begin{align}
@@ -11198,7 +11201,9 @@ $$
 
 サハラ砂漠やゴビ砂漠から年間数千テラグラムも巻き上がる**鉱物ダスト（黄砂・砂塵）**は、短波・長波放射を散乱吸収するだけでなく、第 5.4 節の氷晶核（INP）となって過冷却雲を凍らせ、第 7.6 節の雪氷面を汚して融雪を早め、そして第 9.8 節の外洋に鉄分を届けて生物ポンプを駆動する。
 
-粒径 $D_p$・密度 $\rho_p$ の砂粒子が地表から動き出す臨界摩擦速度 $u_{*t}$ は、気流が粒子に及ぼす流体抗力モーメント $\propto \rho_a u_*^2 D_p^2$ と、粒子の水中有効重力 $\propto (\rho_p - \rho_a)g D_p^3$ および粒子間付着力 $\propto \gamma_c D_p$ の釣り合い（Bagnold, 1941; Iversen and White, 1982：$u_{*t}^2 \propto \frac{\rho_p - \rho_a}{\rho_a}g D_p + \frac{\gamma_c}{\rho_a D_p}$）から導かれ、また跳躍（サルテーション）粒子群が風から奪う運動量フラックス $\tau_{\mathrm{salt}} \approx \rho_a(u_*^2 - u_{*t}^2)$ と1 跳躍あたりの水平運動量輸送の比から水平砂塵質量フラックス $Q_{\mathrm{salt}} \propto (\rho_a/g)u_*^3(1 - u_{*t}/u_*)(1 + u_{*t}/u_*)^2$（White, 1979）が導出される。\n\n外部の「砂漠発生源マップ」を一切使わずにこの過程を再現するため、第 7 章で自律創発した植生・積雪・土壌水分・動的湖沼状態から**飛散可能な乾燥裸地割合** $f_m$ を求め、風の摩擦速度が乾燥臨界摩擦速度（Iversen and White, 1982）に土壌水分阻害係数 $f_w$（Fécan et al., 1999）を掛けた臨界値 $u_{*,t}$ を超えたときに、跳躍強化摩擦速度（Owen, 1964）と水平砂跳躍フラックス（White, 1979）で跳ねた砂粒が地面に衝突して微細な粘土ダストを叩き出す**跳躍・サンドブラスト機構**（Marticorena and Bergametti, 1995; Zender et al., 2003; Lawrence et al., 2020）によってダスト放出フラックス $F_{\mathrm{dust}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を計算する（図 10.1b 右上）。
+粒径 $D_p$・密度 $\rho_p$ の砂粒子が地表から動き出す臨界摩擦速度 $u_{*t}$ は、気流が粒子に及ぼす流体抗力モーメント $\propto \rho_a u_*^2 D_p^2$ と、粒子の水中有効重力 $\propto (\rho_p - \rho_a)g D_p^3$ および粒子間付着力 $\propto \gamma_c D_p$ の釣り合い（Bagnold, 1941; Iversen and White, 1982：$u_{*t}^2 \propto \frac{\rho_p - \rho_a}{\rho_a}g D_p + \frac{\gamma_c}{\rho_a D_p}$）から導かれ、また跳躍（サルテーション）粒子群が風から奪う運動量フラックス $\tau_{\mathrm{salt}} \approx \rho_a(u_*^2 - u_{*t}^2)$ と1 跳躍あたりの水平運動量輸送の比から水平砂塵質量フラックス $Q_{\mathrm{salt}} \propto (\rho_a/g)u_*^3(1 - u_{*t}/u_*)(1 + u_{*t}/u_*)^2$（White, 1979）が導出される。
+
+外部の「砂漠発生源マップ」を一切使わずにこの過程を再現するため、第 7 章で自律創発した植生・積雪・土壌水分・動的湖沼状態および土性依存ペドトランスファー特性（`pedotransfer_mineral_properties`, `src/aoba/soil_texture.py`）から**飛散可能な乾燥裸地割合** $f_m$ と土性補正係数 $f_{u,\mathrm{tex}}$ を求め、風の摩擦速度が乾燥臨界摩擦速度（Iversen and White, 1982）に土壌水分阻害係数 $f_w$（Fécan et al., 1999）を掛けた臨界値 $u_{*,t}$ を超えたときに、乾燥対流境界層の Deardorff 突風効果 $0.14\,w_{*,\mathrm{CBL}}$ を組み込んだ摩擦速度 $u_{*,s}$ と水平砂跳躍フラックス（White, 1979）で跳ねた砂粒が地面に衝突して微細な粘土ダストを叩き出す**跳躍・サンドブラスト機構**（Marticorena and Bergametti, 1995; Zender et al., 2003; Kok et al., 2014; Lawrence et al., 2020）によってダスト放出フラックス $F_{\mathrm{dust}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を計算する（図 10.1b 右上；既定較正係数 `dust_emis_factor = 4.5e-6`）。大気柱内では境界層高度 $h_{\mathrm{PBL}}$ 以下の全界面を陰的三重対角拡散（`mix_column_implicit_`）で混合する。
 
 外部の砂漠地図を一切使わずに、各陸セル（$\mathbf{1}_{\mathrm{land}} = 1$）の冠雪率 $f_{\mathrm{snow}}$・枯死リター込み植生面積指数 $\mathrm{VAI}$・湖沼湿地冠水率 $f_{\mathrm{water}}$・および表層未凍結水分割合から**飛散可能乾燥裸地率** $f_m \in [0, 1]$ を決定する。
 
@@ -11305,7 +11310,7 @@ $$
 $$
 \begin{align}
 f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3 \tag{10.87} \\
-F_{\mathrm{ss}} &= f_{\mathrm{open}}\cdot 5.0\times 10^{-13}\,f_{\mathrm{SST}}(T_c)\,u_{10}^{3.41} \tag{10.88}
+F_{\mathrm{ss}} &= f_{\mathrm{open}}\cdot 2.0\times 10^{-13}\,f_{\mathrm{SST}}(T_c)\,u_{10}^{3.41} \tag{10.88}
 \end{align}
 $$
 
@@ -11314,12 +11319,12 @@ $f_{\mathrm{SST}}(T_c)$ により極域の冷たい海での過剰な海塩放�
 第 9.8 節の海洋 BGC が有効なときは予報表層クロロフィル濃度 $\mathrm{Chl}_0$ $[\mathrm{mg\ m^{-3}}]$ と寒冷域円石藻・ファエオシスチス極大項から（無効時は水温経験式から）、**表層海水硫化ジメチル濃度** $[\mathrm{DMS}]_w$ $[\mathrm{nmol\ L^{-1}}]$（範囲 $[0.5, 12.0]$）を診断する。
 
 $$
-_w = \begin{cases} 1.2 + 2.8\ln(1 + \mathrm{Chl}_0) + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{海洋 BGC 有効時}, \\ 2.0 + 1.5\,e^{-((T_c - 10)/12)^2} + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{それ以外}, \end{cases} \tag{10.89}
+[\mathrm{DMS}]_w = \begin{cases} 1.2 + 2.8\ln(1 + \mathrm{Chl}_0) + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{海洋 BGC 有効時}, \\ 2.0 + 1.5\,e^{-((T_c - 10)/12)^2} + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{それ以外}, \end{cases} \tag{10.89}
 $$
 
 植物プランクトンが浸透圧調整や酸化ストレス防御のために作る DMSP から生成される海洋生物起源硫黄ガスである。
 
-水温 $T_c$ の 4 次式で **DMS のシュミット数** $\mathrm{Sc}_{\mathrm{DMS}}$ を求め、ピストン速度と大気中での硫酸塩酸化収率 $Y_{\mathrm{SO_4}} = 0.75$・硫酸イオンモル質量 $M_{\mathrm{SO_4}} = 0.09606\ \mathrm{kg\ mol^{-1}}$ を掛けて**海洋生物起源硫酸塩エアロゾル生成フラックス** $F_{\mathrm{SO_4}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を算出する。
+水温 $T_c$ の 4 次式で **DMS のシュミット数** $\mathrm{Sc}_{\mathrm{DMS}}$ を求め、ピストン速度と大気中での硫酸塩酸化収率 $Y_{\mathrm{SO_4}} = 0.42$・硫酸イオンモル質量 $M_{\mathrm{SO_4}} = 0.09606\ \mathrm{kg\ mol^{-1}}$ を掛けて**海洋生物起源硫酸塩エアロゾル生成フラックス** $F_{\mathrm{SO_4}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を算出する。
 
 $$
 \begin{align}
@@ -11333,7 +11338,7 @@ $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$ $[\mathrm{m\ s^{-1}}]$ は微風時
 陸上の葉面積指数 $\mathrm{LAI}$・高温ほど指数関数的に増える揮発温度因子 $e^{0.09(T_c - 30)}$・光合成有効放射 $\mathrm{PAR}$ $[\mathrm{W\ m^{-2}}]$ の飽和関数を組み合わせ、森林 BVOC 起源の**二次有機エアロゾル生成フラックス** $F_{\mathrm{SOA}}$ $[\mathrm{kg\ m^{-2}\ s^{-1}}]$ を評価する。
 
 $$
-F_{\mathrm{SOA}} = \mathbf{1}_{\mathrm{land}}\cdot 2.4\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right) \tag{10.92}
+F_{\mathrm{SOA}} = \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right) \tag{10.92}
 $$
 
 アマゾンやコンゴなどの高温多照な熱帯雨林や夏の北方林の上空に豊富な自然有機エアロゾル層（ブルーヘイズ）を形成する。
@@ -11342,12 +11347,12 @@ $$
 
 | エアロゾル種 | 重力沈降 $[\mathrm{m\ s^{-1}}]$ | 乾性沈着 $[\mathrm{m\ s^{-1}}]$ | 湿性洗浄 $[\mathrm{m^2\ kg^{-1}}]$ | 乾燥消散効率 $[\mathrm{m^2\ kg^{-1}}]$ | 吸湿指数 $\gamma_{\mathrm{RH}}$ | 吸湿上限 $f_{\max}$ | 乾燥単一散乱アルベド $\omega_{\mathrm{SW,dry}}$ | 非対称因子 $g_{\mathrm{SW,dry}}$ | 長波吸収係数 $[\mathrm{m^2\ kg^{-1}}]$ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 海塩（SS） | $4\times 10^{-3}$ | $5\times 10^{-3}$ | $0.45$ | $1350$ | $0.52$ | $4.2$ | $0.99$ | $0.76$ | $80$ |
-| 硫酸塩（$\mathrm{SO}_4$） | $4\times 10^{-4}$ | $4\times 10^{-4}$ | $0.22$ | $3800$ | $0.40$ | $3.2$ | $0.99$ | $0.70$ | $120$ |
-| 黒色炭素（BC） | $2\times 10^{-4}$ | $1.0\times 10^{-3}$ | $0.30$ | $10000$ | $0.00$ | $1.0$ | $0.25$ | $0.35$ | $75$ |
-| 有機炭素（OC/SOA） | $2\times 10^{-4}$ | $1.0\times 10^{-3}$ | $0.32$ | $3200$ | $0.20$ | $1.9$ | $0.92$ | $0.70$ | $180$ |
+| 海塩（SS） | $4\times 10^{-3}$ | $5\times 10^{-3}$ | $0.42$ | $1350$ | $0.52$ | $4.2$ | $0.99$ | $0.76$ | $80$ |
+| 硫酸塩（$\mathrm{SO}_4$） | $2\times 10^{-5}$ | $4\times 10^{-4}$ | $0.21$ | $3800$ | $0.40$ | $3.2$ | $0.99$ | $0.70$ | $120$ |
+| 黒色炭素（BC） | $2\times 10^{-5}$ | $1.0\times 10^{-3}$ | $0.30$ | $10000$ | $0.00$ | $1.0$ | $0.25$ | $0.35$ | $75$ |
+| 有機炭素（OC/SOA） | $2\times 10^{-5}$ | $5.0\times 10^{-4}$ | $0.29$ | $3200$ | $0.20$ | $1.9$ | $0.92$ | $0.70$ | $180$ |
 
-親水性の海塩・硫酸塩・有機炭素は周囲の相対湿度 $\mathrm{RH}$ が高いほど水蒸気を吸って膨潤し、光散乱断面積が吸湿成長因子 $f_i(\mathrm{RH})$ 倍に増大する（Tang and Munkelwitz, 1994; Chin et al., 2002）。一方、燃焼で生まれたばかりの黒色炭素（煤）の $80\text{–}85\%$ は水を弾く疎水性であるが、大気中を漂ううちに硫酸や有機物の被膜をまとって時定数 $\tau_{\mathrm{age}} = 1.5\ \mathrm{d}$ で**親水化（エイジング）**し、雲粒に取り込まれて雨で洗い流されるようになる。また激しい山火事（火線強度 $I_B > 10\ \mathrm{kW\ m^{-1}}$）の煙は地表に留まらず、火災浮力プルーム高度 $z_{\mathrm{plume}}$（Freitas et al., 2007; Val Martin et al., 2012）まで直接吹き上げられる。
+親水性の海塩・硫酸塩・有機炭素は周囲の相対湿度 $\mathrm{RH}$ が高いほど水蒸気を吸って膨潤し、光散乱断面積が吸湿成長因子 $f_i(\mathrm{RH})$ 倍に増大する（Tang and Munkelwitz, 1994; Chin et al., 2002）。一方、燃焼で生まれたばかりの黒色炭素（煤）の $80\text{–}85\%$ は水を弾く疎水性であるが、大気中を漂ううちに硫酸や有機物の被膜をまとって時定数 $\tau_{\mathrm{age}} = 1.5\ \mathrm{d}$ で**親水化（エイジング）**し、雲粒に取り込まれて雨で洗い流されるようになる。対流プルーム輸送（`enable_aerosol_convective_transport = true`）では親水性 BC（$q_{\mathrm{BC,phil}} = q_{\mathrm{BC}} f_{\mathrm{BC,phil}}$）が第 5 トレーサとして上昇流・補償下降流に乗り、その直後に混相雲 WBF 補間 $R(T)$ および予報雲量上限 $f_{\mathrm{prec,cap}} = f_{\mathrm{cld}}$ 付きの層別レインアウト（`plume -> rainout` 順序；Stier et al., 2005; Luo et al., 2019）が作用する。また激しい山火事（火線強度 $I_B > 10\ \mathrm{kW\ m^{-1}}$）の煙は地表に留まらず、火災浮力プルーム高度 $z_{\mathrm{plume}}$（Freitas et al., 2007; Val Martin et al., 2012）まで直接吹き上げられる。
 
 相対湿度 $\mathrm{RH} \in [0, 1]$（上限クランプ $0.95$）に対して各エアロゾル種 $i$ の吸湿指数 $\gamma_i$ と上限 $f_{\max,i}$（前表）から**吸湿散乱成長因子** $f_i(\mathrm{RH}) \ge 1$ を求め、層乾燥空気質量 $\rho_d\Delta z$・混合比 $q_i$・乾燥質量消散効率 $\mathrm{MEE}_{550,\mathrm{dry},i}$ に掛けて各層の**湿潤 $550\ \mathrm{nm}$ 消散光学的厚さ** $\tau_{\mathrm{ext},i}$ を得る。
 
@@ -11392,7 +11397,7 @@ $$
 
 これらのエアロゾル粒子群が上昇気流中でどれだけ雲粒（第 5.4 節の雲水数濃度 $N_c$：Twomey 効果と Albrecht 雲寿命効果の起点）として活性化するかは、Köhler 理論に基づく **Abdul-Razzak and Ghan (2000) の多モード水蒸気競合雲凝結核（CCN）活性化理論**と自由対流圏への対流ロフティングプロファイルによって決定される。
 
-上昇気流による断熱冷却での水蒸気過飽和生成と、全エアロゾルモード $m$（海塩微細フィルム滴・海塩粗大ジェット滴・硫酸塩・有機炭素・親水化 BC・鉱物ダスト）への凝結消費が釣り合う Köhler 競合方程式から、雲底での**最大達成過飽和度** $S_{\max}$（無次元）を Abdul-Razzak and Ghan (2000) の解析近似式で求める。
+上昇気流による断熱冷却での水蒸気過飽和生成と、全エアロゾルモード $m$（海塩微細フィルム滴 $r_g = 95\ \mathrm{nm}$・海塩粗大ジェット滴 $r_g = 0.75\ \mu\mathrm{m}$・硫酸塩 $r_g = 85\ \mathrm{nm}$・有機炭素 $r_g = 60\ \mathrm{nm}$・親水化 BC $r_g = 40\ \mathrm{nm}$・鉱物ダスト $r_g = 0.35\ \mu\mathrm{m}$）への凝結消費が釣り合う Köhler 競合方程式から、雲底での**最大達成過飽和度** $S_{\max}$（無次元）を Abdul-Razzak and Ghan (2000) の解析近似式で求める。
 
 $$
 S_{\max} = \left[\sum_m S_{m,c}^{-2}\left(f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{m,c}^2}{\eta_m + 3\zeta}\right)^{3/4}\right)\right]^{-1/2} \tag{10.100}
@@ -11411,7 +11416,7 @@ $$
 
 分母の因子 $\frac{3}{2}\ln\sigma_{g,m}$ は、Köhler 理論において乾燥粒子半径 $r$ と臨界過飽和度 $S_c$ が $S_c \propto r^{-3/2}$ の関係にあることに由来する厳密な指数である。
 
-高度 $1200\ \mathrm{m}$ 以下の境界層平均 CCN 数濃度 $N_{\mathrm{CCN,PBL}}$ $[\mathrm{m^{-3}}]$ を計算し、サブグリッド積雲上昇流による上方ロフティング（スケールハイト $H_{\mathrm{loft}} = 6500\ \mathrm{m}$）と自由対流圏新粒子生成背景値 $N_{\mathrm{CCN,bg}} = 6.0\times 10^6\ \mathrm{m^{-3}}$ を合わせて第 5.4 節へ渡す**実効雲凝結核プロファイル** $N_{\mathrm{CCN,eff}}(z)$ $[\mathrm{m^{-3}}]$ を確定する。
+高度 $1200\ \mathrm{m}$ 以下の境界層平均 CCN 数濃度 $N_{\mathrm{CCN,PBL}}$ $[\mathrm{m^{-3}}]$ を計算し、サブグリッド積雲上昇流による上方ロフティング（スケールハイト $H_{\mathrm{loft}} = 6500\ \mathrm{m}$；対流プルーム輸送と `flux_iso` の双方が有効なときは二重計上防止のため `use_ccn_loft = false`）と自由対流圏新粒子生成背景値 $N_{\mathrm{CCN,bg}} = 6.0\times 10^6\ \mathrm{m^{-3}}$ を合わせて第 5.4 節へ渡す**実効雲凝結核プロファイル** $N_{\mathrm{CCN,eff}}(z)$ $[\mathrm{m^{-3}}]$ を確定する。
 
 $$
 \begin{align}
@@ -11870,7 +11875,7 @@ $$
 
 アマゾンのような密林（$f_{\mathrm{bare}} \ll 1$）からの蒸散は降水と同じ重い同位体比 $R_{\mathrm{soil},x}$ をそのまま大気へ戻すため、海からの水蒸気に比べて内陸リサイクル水蒸気を見分ける明確な同位体指紋となる。
 
-気柱積算水蒸気量（可降水量）$\mathrm{CWV}$ $[\mathrm{kg\ m^{-2}}]$ に対する 1 ステップの地上総降水 $(P_{\mathrm{rain}} + P_{\mathrm{snow}})\Delta t$ から**気柱水蒸気残存率** $f_{\mathrm{rem}} \in (0, 1]$ を求め、開放系**レイリー蒸留凝結枯渇式**によって各層水蒸気の同位体比 $R_{k,x}^{n+1}$ を更新する。
+気柱積算水蒸気量（可降水量）$\mathrm{CWV}$ と地表総降水からレイリー蒸留を診断的に当てはめるのではなく、`src/aoba/water_isotopes.py` では**完全陰的・保存型フラックス形式**（第 10.7 節定式化式 10.11）により気柱同位体を積分する。OSSP 閉鎖式が動作する場合は `WATER_FLUX_PLANES` が提供する層別上昇流・補償下降流・凝結・落下・再蒸発フラックスに沿って追跡し、非動作時は物理前後差分と MYNN 双方向乱流交換質量 $X_{k+1/2}$ を風上比 $R_{\mathrm{up}}$ で三重対角陰解法へ組み込む（比クランプなし；GPU カーネルは偏差に対して非負ガード `max(..., -1)`, `max(1 + x, 0)` のみを適用）。さらに陸上では `LAND_WATER_PLANES` および `INLAND_WATER_PLANES` を介して **8 貯留層の陸域同位体比**（樹冠水・表層/深層土壌水・積雪・湿地・湖沼・河川・灌漑）を予報発展させ、海氷融解・凍結分別および成層圏 $\mathrm{CH}_4$ 酸化・中間圏光解離による `dq_chem` 生成・消失も整合的に取り込む。なお参考指標としての開放系レイリー残存率 $f_{\mathrm{rem}}$ 診断関係は次式で表される。
 
 $$
 \begin{align}
@@ -11928,13 +11933,13 @@ $$
 
 式 (10.179) は $f_{\mathrm{drop}} R_{\mathrm{drop,ev},x} + f_{\mathrm{reevap}} R_{\mathrm{re},x} \equiv R_{\mathrm{cond},x}$ を恒等的に満たすため、雲底下での雨滴再蒸発を通じて重い水分子の総数が厳密に保存される。
 
-また `src/aoba/water_isotopes.py` および `src/aoba/scvt_dynamics.py` では、水蒸気・雲（`q_n`）の同位体（`q_n_18o`, `q_n_hdo`）に加えて、**浮遊降水粒子中の水安定同位体**（`q_p_18o`, `q_p_hdo`）も予報変数として `q_p` とともに保存移流・鉛直リマップされる。さらに水平高次フィルタ（Xue, 2000 の単調・曲率ゲート付き 6 階超拡散；`apply_scvt_monotone_hyper6_q_metal`）が `q_n` を隣接セル間へ移送する際には、その水分フラックス $F_{q_n,e}$ と同時に流出元セル（ドナーセル）の同位体比 $R_c = q_{\mathrm{iso},c} / q_{n,c}$ を掛けたフラックスを同位体へ作用させる。
+また `src/aoba/water_isotopes.py` および `src/aoba/scvt_dynamics.py` では、水蒸気・雲（`q_n`）の同位体（`q_n_18o`, `q_n_hdo`）に加えて、**浮遊降水粒子中の水安定同位体**（`q_p_18o`, `q_p_hdo`）も予報変数として `q_p` とともに保存移流・鉛直リマップされる（`water_flux` 非供給時に `q_p` が増加する場合は、新規懸濁凝結物を現在の非降水比 $R_n$ で導入する）。さらに水平高次フィルタ（Xue, 2000 の単調・曲率ゲート付き 6 階超拡散；`apply_scvt_monotone_hyper6_q_metal`）が `q_n` を隣接セル間へ移送する際には、その水分フラックス $F_{q_n,e}$ と同時に流出元セル（ドナーセル）の同位体比 $R_c = q_{\mathrm{iso},c} / q_{n,c}$ を掛けたフラックスを同位体へ作用させる。
 
 $$
 F_{\mathrm{iso},e} = F_{q_n,e}\,\begin{cases} R_{c_0}, & F_{q_n,e} > 0, \\ R_{c_1}, & F_{q_n,e} \le 0, \end{cases} \tag{10.179a}
 $$
 
-このドナー比連動輸送により、「水だけがセルを移動して同位体が置き去りになる」数値的分別アーティファクトが完全に防がれる。あわせて OSSP モードで埋め込み CRM 上端 `k_top_crm` より上空（`k >= k_top_crm`）では水分フラックス自体はゼロであるが、同位体比の厳密な保存診断に必要な状態量 `(q_n, T, T)` が変更されずに保持される。
+このドナー比連動輸送により、「水だけがセルを移動して同位体が置き去りになる」数値的分別アーティファクトが完全に防がれる。あわせて OSSP モードで埋め込み CRM 上端 `k_top_crm` より上空（`k >= k_top_crm`）では水分フラックス自体はゼロであるが、同位体比の厳密な保存診断に必要な状態量 `(q_n, T)` が変更されずに保持される。
 
 | 記号 | 代表値・単位 | 定数区分 | 物理的・地球化学的役割 |
 | :--- | :--- | :--- | :--- |
@@ -12270,11 +12275,11 @@ for label, t_kyr in [
 
 ### 12.1 一元 TOML パラメータ管理・ハードウェア可搬 GPU カーネル・Zarr v3 出力
 
-モデル内の全 25 セクション・564 個の固有キー（重複セクション参照を含め 565 項目）のパラメータ（物理定数、格子解像度、選択制スキームスイッチ、放射・微物理・乱流・生物圏・海洋・氷床・化学・社会経済の各係数）は単一の設定ファイル `config/aoba_default.toml` に集約され、すべての項目に日本語・英語の双方向物理ドキュメントが付与されている（下表）。あわせて全 **79 Python モジュール**・**13 プリセット**・**9 モード**・**28 実験定義**で構成され、モデルおよび本書の全文献出典は単一の書誌レジストリ `docs/references.csv` で一元管理される。
+モデル内の全 25 セクション・568 個の固有キー（重複セクション参照を含め 569 項目）のパラメータ（物理定数、格子解像度、選択制スキームスイッチ、放射・微物理・乱流・生物圏・海洋・氷床・化学・社会経済の各係数）は単一の設定ファイル `config/aoba_default.toml` に集約され、すべての項目に日本語・英語の双方向物理ドキュメントが付与されている（下表）。あわせて全 **79 Python モジュール**・**13 プリセット**・**9 モード**・**28 実験定義**で構成され、モデルおよび本書の全文献出典は単一の書誌レジストリ `docs/references.csv` で一元管理される。
 
 ![図 12.1: 一元 TOML パラメータ管理・単一ソース Metal／CUDA Graph 融合 GPU カーネル・CF/UGRID 準拠 Zarr v3 再現性証跡と AOBA Studio](figures/pb_v2_26_toml_gpu_kernel_architecture.svg)
 
-図 12.1 は 25 セクション・564 固有キー（565 項目）を一元検証する TOML 設定レジストリから、Apple Silicon（Metal）と NVIDIA GPU（CUDA C++17 ＋ CUDA Graphs）の双方で単精度 float32 保存則を満たして高速実行される単一ソース融合カーネル群、Git コミットや設定ハッシュを自動刻印する Zarr v3 出力、およびリアルタイム 3D 地球儀可視化ワークベンチ AOBA Studio までのソフトウェア基盤全体像を示したものである。
+図 12.1 は 25 セクション・568 固有キー（569 項目）を一元検証する TOML 設定レジストリから、Apple Silicon（Metal）と NVIDIA GPU（CUDA C++17 ＋ CUDA Graphs）の双方で単精度 float32 保存則を満たして高速実行される単一ソース融合カーネル群、Git コミットや設定ハッシュを自動刻印する Zarr v3 出力、およびリアルタイム 3D 地球儀可視化ワークベンチ AOBA Studio までのソフトウェア基盤全体像を示したものである。
 
 | TOML セクション | パラメータ数 | 管理対象となる物理・数値設定 |
 | :--- | ---: | :--- |
@@ -12526,7 +12531,7 @@ $1026\ \mathrm{kg\ m^{-3}}$ の全密度どうしを引き算しない偏差定�
 ### 12.3 対話型実験・3D 地球儀可視化ワークベンチ（AOBA Studio）
 
 ローカル Web ブラウザ上で動作する実験ワークベンチ `scripts/aoba_config_gui.py`（AOBA Studio）は、次の 3 つの機能を単一画面に統合している。
-1. **設定エディタと実験プリセット管理**：全 564 固有キー（565 項目）のパラメータの物理的意味と単位を参照しながら安全に値を編集し、13 種類のプリセット・9 実行モード・28 実験定義（標準地球・CMIP7 DECK/Historical・古気候グリーンサハラ・超大陸パンゲア・理想化平面実験など）を読み込み・保存できる。
+1. **設定エディタと実験プリセット管理**：全 568 固有キー（569 項目）のパラメータの物理的意味と単位を参照しながら安全に値を編集し、13 種類のプリセット・9 実行モード・28 実験定義（標準地球・CMIP7 DECK/Historical・古気候グリーンサハラ・超大陸パンゲア・理想化平面実験など）を読み込み・保存できる。
 2. **同期回転するマルチ 3D 正射図法地球儀とリアルタイム観測比較**：静止気象衛星風の合成トゥルーカラー RGB 地球儀（海・植生・砂漠・雪氷と多層雲の光学合成）と同期して回転する 6 つの 3D 地球儀上に 17 種類の主要診断場および $850\ \mathrm{hPa}$・$250\ \mathrm{hPa}$ 風・表層海流の流線を描画し、全球平均エネルギー収支や降水量を衛星・再解析観測基準範囲（ERA5, CERES EBAF, GPCP, MODIS, NSIDC）とその場で比較できる。
 3. **組版数式・構造図ビューア**：オフライン環境でも動作する数式レンダリングとモジュール結合図により、実行中の各スキームと本書の支配方程式を常時照合できる。
 
@@ -13287,7 +13292,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-brasseur-2005" class="ref-anchor" data-cite-key="brasseur|2005"></span>**Brasseur, G. P., & Solomon, S. (2005)**, *Aeronomy of the Middle Atmosphere: Chemistry and Physics of the Stratosphere and Mesosphere (3rd ed.)*, Springer, Dordrecht. [DOI: 10.1007/1-4020-3824-0](https://doi.org/10.1007/1-4020-3824-0)
 - <span id="ref-brenowitz-2018" class="ref-anchor" data-cite-key="brenowitz|2018"></span>**Brenowitz, N. D., & Bretherton, C. S. (2018)**, *Prognostic validation of a neural network unified physics parameterization*, Geophys. Res. Lett., 45(12), 6289–6298. [DOI: 10.1029/2018GL078510](https://doi.org/10.1029/2018GL078510)
 - <span id="ref-bretherton-1989" class="ref-anchor" data-cite-key="bretherton|1989"></span>**Bretherton, C. S., & Smolarkiewicz, P. K. (1989)**, *Gravity waves, compensating subsidence and detrainment around cumulus clouds*, J. Atmos. Sci., 46(6), 740–759. [DOI: 10.1175/1520-0469(1989)046&lt;0740:GWCSAD&gt;2.0.CO;2](https://doi.org/10.1175/1520-0469%281989%29046%3C0740:GWCSAD%3E2.0.CO%3B2)
-- <span id="ref-briegleb-1986" class="ref-anchor" data-cite-key="briegleb|1986"></span>**Briegleb, Minnis, Ramanathan, & Harrison (1986)**, *Comparison of Regional Clear-Sky Albedos Inferred from Satellite Observations and Model Computations*, J. Climate Appl. Meteorol., 25, 214–226025<0214:CORCSA>2.0.CO;2`). [DOI: 10.1175/1520-0450(1986](https://doi.org/10.1175/1520-0450%281986)
+- <span id="ref-briegleb-1986" class="ref-anchor" data-cite-key="briegleb|1986"></span>**Briegleb, Minnis, Ramanathan, & Harrison (1986)**, *Comparison of Regional Clear-Sky Albedos Inferred from Satellite Observations and Model Computations*, J. Climate Appl. Meteorol., 25, 214–226. [DOI: 10.1175/1520-0450(1986)025&lt;0214:CORCSA&gt;2.0.CO;2](https://doi.org/10.1175/1520-0450%281986%29025%3C0214:CORCSA%3E2.0.CO%3B2)
 - <span id="ref-bryan-1969" class="ref-anchor" data-cite-key="bryan|1969"></span>**Bryan, K. (1969)**, *A numerical method for the study of the circulation of the world ocean*, J. Comput. Phys., 4(3), 347–376. [DOI: 10.1016/0021-9991(69)90004-7](https://doi.org/10.1016/0021-9991%2869%2990004-7)
 - <span id="ref-bryan-1984" class="ref-anchor" data-cite-key="bryan|1984"></span>**Bryan, K. (1984)**, *Accelerating the convergence to equilibrium of ocean-climate models*, J. Phys. Oceanogr., 14(4), 666–673. [DOI: 10.1175/1520-0485(1984)014&lt;0666:ATCTEO&gt;2.0.CO;2](https://doi.org/10.1175/1520-0485%281984%29014%3C0666:ATCTEO%3E2.0.CO%3B2)
 - <span id="ref-budyko-1969" class="ref-anchor" data-cite-key="budyko|1969"></span>**Budyko, M. I. (1969)**, *The effect of solar radiation variations on the climate of the Earth*, Tellus, 21(5), 611–619. [DOI: 10.3402/tellusa.v21i5.10109](https://doi.org/10.3402/tellusa.v21i5.10109)
@@ -13312,6 +13317,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-chiu-1978" class="ref-anchor" data-cite-key="chiu|1978"></span>**Chiu, C.-S. (1978)**, *Numerical study of cloud electrification in an axisymmetric, time-dependent cloud model*, J. Geophys. Res. Oceans, 83(C10), 5025–5049. [DOI: 10.1029/JC083iC10p05025](https://doi.org/10.1029/JC083iC10p05025)
 - <span id="ref-choat-2012" class="ref-anchor" data-cite-key="choat|2012"></span>**Choat, B., Jansen, S., Brodribb, T. J., Cochard, H., Delzon, S., Bhaskar, R., Bucci, S. J., Feild, T. S., Gleason, S. M., Hacke, U. G., Jacobsen, A. L., Lens, F., Maherali, H., Martínez-Vilalta, J., Mayr, S., Mencuccini, M., Mitchell, P. J., Nardini, A., Pittermann, J., Pratt, R. B., Sperry, J. S., Westoby, M., Wright, I. J., & Zanne, A. E. (2012)**, *Global convergence in the vulnerability of forests to drought*, Nature, 491, 752–755. [DOI: 10.1038/nature11688](https://doi.org/10.1038/nature11688)
 - <span id="ref-chou-1999" class="ref-anchor" data-cite-key="chou|1999"></span>**Chou, M.-D., Lee, K.-T., Tsay, S.-C., & Fu, Q. (1999)**, *Parameterization for cloud longwave scattering for use in atmospheric models*, J. Clim., 12(1), 159–169. [DOI: 10.1175/1520-0442(1999)012&lt;0159:PFCLSF&gt;2.0.CO;2](https://doi.org/10.1175/1520-0442%281999%29012%3C0159:PFCLSF%3E2.0.CO%3B2)
+- <span id="ref-clapp-1978" class="ref-anchor" data-cite-key="clapp|1978"></span>**Clapp, R. B., & Hornberger, G. M. (1978)**, *Empirical equations for some soil hydraulic properties*, Water Resour. Res., 14, 601–604. [DOI: 10.1029/WR014i004p00601](https://doi.org/10.1029/WR014i004p00601)
 - <span id="ref-clark-2011" class="ref-anchor" data-cite-key="clark|2011"></span>**Clark et al. (2011)**, *The Joint UK Land Environment Simulator (JULES), model description – Part 2: Carbon fluxes and vegetation dynamics*, Geosci. Model Dev., 4, 701–722. [DOI: 10.5194/gmd-4-701-2011](https://doi.org/10.5194/gmd-4-701-2011)
 - <span id="ref-colin-2019" class="ref-anchor" data-cite-key="colin|2019"></span>**Colin, M., Sherwood, S. C., Geoffroy, O., Bony, S., & Fuchs, D. (2019)**, *Identifying the sources of convective memory in cloud-resolving simulations*, J. Atmos. Sci., 76(3), 947–962. [DOI: 10.1175/JAS-D-18-0036.1](https://doi.org/10.1175/JAS-D-18-0036.1)
 - <span id="ref-collins-2015" class="ref-anchor" data-cite-key="collins|2015"></span>**Collins, W. D., Craig, A. P., Truesdale, J. E., Di Vittorio, A. V., Jones, A. D., Bond-Lamberty, B., Calvin, K. V., Edmonds, J. A., Kim, S. H., Thomson, A. M., Patel, P., Zhou, Y., Mao, J., Shi, X., Thornton, P. E., Chini, L. P., & Hurtt, G. C. (2015)**, *The integrated Earth system model version 1: Formulation and functionality*, Geosci. Model Dev., 8, 2203–2219. [DOI: 10.5194/gmd-8-2203-2015](https://doi.org/10.5194/gmd-8-2203-2015)
@@ -13319,7 +13325,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-courtier-1994" class="ref-anchor" data-cite-key="courtier|1994"></span>**Courtier, P., Thépaut, J.-N., & Hollingsworth, A. (1994)**, *A strategy for operational implementation of 4D-Var, using an incremental approach*, Q. J. R. Meteorol. Soc., 120(519), 1367–1387. [DOI: 10.1002/qj.49712051912](https://doi.org/10.1002/qj.49712051912)
 - <span id="ref-cox-2000" class="ref-anchor" data-cite-key="cox|2000"></span>**Cox, P. M., Betts, R. A., Jones, C. D., Spall, S. A., & Totterdell, I. J. (2000)**, *Acceleration of global warming due to carbon-cycle feedbacks in a coupled climate model*, Nature, 408, 184–187. [DOI: 10.1038/35041539](https://doi.org/10.1038/35041539)
 - <span id="ref-craig-1965" class="ref-anchor" data-cite-key="craig|1965"></span>**Craig, H., & Gordon, L. I. (1965)**, *Deuterium and oxygen 18 variations in the ocean and the marine atmosphere*, in Stable Isotopes in Oceanographic Studies and Paleotemperatures (ed. E. Tongiorgi), Consiglio Nazionale delle Ricerche, Spoleto, 9–130.
-- <span id="ref-dai-2004" class="ref-anchor" data-cite-key="dai|2004"></span>**Dai, Dickinson, & Wang (2004)**, *A Two-Big-Leaf Model for Canopy Temperature, Photosynthesis, and Stomatal Conductance*, J. Climate, 17, 2281–2299017<2281:ATMFCT>2.0.CO;2`). [DOI: 10.1175/1520-0442(2004](https://doi.org/10.1175/1520-0442%282004)
+- <span id="ref-dai-2004" class="ref-anchor" data-cite-key="dai|2004"></span>**Dai, Dickinson, & Wang (2004)**, *A Two-Big-Leaf Model for Canopy Temperature, Photosynthesis, and Stomatal Conductance*, J. Climate, 17, 2281–2299. [DOI: 10.1175/1520-0442(2004)017&lt;2281:ATMFCT&gt;2.0.CO;2](https://doi.org/10.1175/1520-0442%282004%29017%3C2281:ATMFCT%3E2.0.CO%3B2)
 - <span id="ref-dai-2006" class="ref-anchor" data-cite-key="dai|2006"></span>**Dai, A. (2006)**, *Precipitation characteristics in eighteen coupled climate models*, J. Clim., 19(18), 4605–4630. [DOI: 10.1175/JCLI3884.1](https://doi.org/10.1175/JCLI3884.1)
 - <span id="ref-danilov-2017" class="ref-anchor" data-cite-key="danilov|2017"></span>**Danilov et al. (2017)**, *The Finite-volumE Sea ice–Ocean Model (FESOM2)*, Geosci. Model Dev., 10, 765–789. [DOI: 10.5194/gmd-10-765-2017](https://doi.org/10.5194/gmd-10-765-2017)
 - <span id="ref-dansgaard-1964" class="ref-anchor" data-cite-key="dansgaard|1964"></span>**Dansgaard, W. (1964)**, *Stable isotopes in precipitation*, Tellus, 16(4), 436–468. [DOI: 10.3402/tellusa.v16i4.8993](https://doi.org/10.3402/tellusa.v16i4.8993)
@@ -13374,6 +13380,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-gassmann-2018" class="ref-anchor" data-cite-key="gassmann|2018"></span>**Gassmann (2018)**, *Discretization of generalized Coriolis and friction terms on the deformed hexagonal C-grid*, Q. J. R. Meteorol. Soc., 145, 563–579. [DOI: 10.1002/qj.3294](https://doi.org/10.1002/qj.3294)
 - <span id="ref-gent-1990" class="ref-anchor" data-cite-key="gent|1990,mcwilliams|1990"></span>**Gent, P. R., & McWilliams, J. C. (1990)**, *Isopycnal mixing in ocean circulation models*, J. Phys. Oceanogr., 20(1), 150–155. [DOI: 10.1175/1520-0485(1990)020&lt;0150:IMIOCM&gt;2.0.CO;2](https://doi.org/10.1175/1520-0485%281990%29020%3C0150:IMIOCM%3E2.0.CO%3B2)
 - <span id="ref-gill-1980" class="ref-anchor" data-cite-key="gill|1980"></span>**Gill, A. E. (1980)**, *Some simple solutions for heat-induced tropical circulation*, Q. J. R. Meteorol. Soc., 106(449), 447–462. [DOI: 10.1002/qj.49710644905](https://doi.org/10.1002/qj.49710644905)
+- <span id="ref-giorgi-1986" class="ref-anchor" data-cite-key="giorgi|1986"></span>**Giorgi, F., & Chameides, W. L. (1986)**, *Rainout lifetimes of highly soluble aerosols and gases as inferred from simulations with a general circulation model*, J. Geophys. Res. Atmos., 91, 14367–14376. [DOI: 10.1029/JD091iD13p14367](https://doi.org/10.1029/JD091iD13p14367)
 - <span id="ref-givnish-2002" class="ref-anchor" data-cite-key="givnish|2002"></span>**Givnish, T. J. (2002)**, *Adaptive significance of evergreen vs. deciduous leaves: Solving the triple paradox*, Silva Fenn., 36(3), 703–743. [DOI: 10.14214/sf.535](https://doi.org/10.14214/sf.535)
 - <span id="ref-gong-2003" class="ref-anchor" data-cite-key="gong|2003"></span>**Gong (2003)**, *A parameterization of sea-salt aerosol source function for sub- and super-micron particles*, Global Biogeochem. Cycles, 17, 1097. [DOI: 10.1029/2003GB002079](https://doi.org/10.1029/2003GB002079)
 - <span id="ref-goudriaan-1977" class="ref-anchor" data-cite-key="goudriaan|1977"></span>**Goudriaan, J. (1977)**, *Crop Micrometeorology: A Simulation Study*, Simulation Monographs, Pudoc (Centre for Agricultural Publishing and Documentation), Wageningen, ISBN 978-90-220-0614-6.
@@ -13448,6 +13455,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-kloster-2006" class="ref-anchor" data-cite-key="kloster|2006"></span>**Kloster, S., Feichter, J., Maier-Reimer, E., Six, K. D., Stier, P., & Wetzel, P. (2006)**, *DMS cycle in the marine ocean-atmosphere system – a global model study*, Biogeosciences, 3(1), 29–51. [DOI: 10.5194/bg-3-29-2006](https://doi.org/10.5194/bg-3-29-2006)
 - <span id="ref-koch-2004" class="ref-anchor" data-cite-key="koch|2004"></span>**Koch, G. W., Sillett, S. C., Jennings, G. M., & Davis, S. D. (2004)**, *The limits to tree height*, Nature, 428, 851–854. [DOI: 10.1038/nature02417](https://doi.org/10.1038/nature02417)
 - <span id="ref-kochkov-2024" class="ref-anchor" data-cite-key="kochkov|2024"></span>**Kochkov, D., Yuval, J., Langmore, I., Norgaard, P., Smith, J., Mooers, G., Klöwer, M., Lottes, J., Rasp, S., Düben, P., Hatfield, S., Battaglia, P., Sanchez-Gonzalez, A., Willson, M., Brenner, M. P., & Hoyer, S. (2024)**, *Neural general circulation models for weather and climate*, Nature, 632, 1060–1066. [DOI: 10.1038/s41586-024-07744-y](https://doi.org/10.1038/s41586-024-07744-y)
+- <span id="ref-kok-2014" class="ref-anchor" data-cite-key="kok|2014"></span>**Kok, J. F., et al. (2014)**, *An improved dust emission model – Part 1: Model description and comparison against measurements*, Atmos. Chem. Phys., 14, 13023–13041. [DOI: 10.5194/acp-14-13023-2014](https://doi.org/10.5194/acp-14-13023-2014)
 - <span id="ref-kooperman-2016" class="ref-anchor" data-cite-key="kooperman|2016"></span>**Kooperman, G. J., Pritchard, M. S., Burt, M. A., Branson, M. D., & Randall, D. A. (2016)**, *Robust effects of cloud superparameterization on simulated daily rainfall intensity statistics across multiple versions of the Community Earth System Model*, J. Adv. Model. Earth Syst., 8(1), 140–165. [DOI: 10.1002/2015MS000574](https://doi.org/10.1002/2015MS000574)
 - <span id="ref-korner-2012" class="ref-anchor" data-cite-key="korner|2012"></span>**Körner, C. (2012)**, *Alpine Treelines: Functional Ecology of the Global High Elevation Tree Limits*, Springer, Basel. [DOI: 10.1007/978-3-0348-0396-0](https://doi.org/10.1007/978-3-0348-0396-0)
 - <span id="ref-kotz-2022" class="ref-anchor" data-cite-key="kotz|2022"></span>**Kotz, M., Levermann, A., & Wenz, L. (2022)**, *The effect of rainfall changes on economic production*, Nature, 601(7892), 223–227. [DOI: 10.1038/s41586-021-04283-8](https://doi.org/10.1038/s41586-021-04283-8)
@@ -13481,6 +13489,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-lott-1997" class="ref-anchor" data-cite-key="lott|1997"></span>**Lott & Miller (1997)**, *A new subgrid-scale orographic drag parametrization: Its formulation and testing*, Q. J. R. Meteorol. Soc., 123, 101–127. [DOI: 10.1002/qj.49712353704](https://doi.org/10.1002/qj.49712353704)
 - <span id="ref-lu-2016" class="ref-anchor" data-cite-key="lu|2016"></span>**Lu, Duursma, & Medlyn (2016)**, *Optimal stomatal behaviour under stochastic rainfall*, J. Theor. Biol., 394, 160–171. [DOI: 10.1016/j.jtbi.2016.01.003](https://doi.org/10.1016/j.jtbi.2016.01.003)
 - <span id="ref-lueker-2000" class="ref-anchor" data-cite-key="lueker|2000"></span>**Lueker, T. J., Dickson, A. G., & Keeling, C. D. (2000)**, *Ocean pCO2 calculated from dissolved inorganic carbon, alkalinity, and equations for K1 and K2: Validation based on laboratory measurements of CO2 in gas and seawater at equilibrium*, Mar. Chem., 70(1–3), 105–119. [DOI: 10.1016/S0304-4203(00)00022-0](https://doi.org/10.1016/S0304-4203%2800%2900022-0)
+- <span id="ref-luo-2019" class="ref-anchor" data-cite-key="luo|2019"></span>**Luo, G., Yu, F., & Schwab, J. J. (2019)**, *Revised treatment of wet scavenging processes dramatically improves GEOS-Chem 12.0.0 simulations of surface nitric acid, nitrate, and ammonium over the United States*, Geosci. Model Dev., 12, 3439–3447. [DOI: 10.5194/gmd-12-3439-2019](https://doi.org/10.5194/gmd-12-3439-2019)
 - <span id="ref-luo-2024" class="ref-anchor" data-cite-key="luo|2024"></span>**Luo et al. (2024)**, *Mapping the global distribution of C4 vegetation using observations and optimality theory*, Nat. Commun., 15, 1219. [DOI: 10.1038/s41467-024-45606-3](https://doi.org/10.1038/s41467-024-45606-3)
 - <span id="ref-luque-2009" class="ref-anchor" data-cite-key="luque|2009"></span>**Luque & Ebert (2009)**, *Emergence of sprite streamers from screening-ionization waves in the lower ionosphere*, Nature Geosci., 2, 757–760. [DOI: 10.1038/NGEO662](https://doi.org/10.1038/NGEO662)
 - <span id="ref-luque-2012" class="ref-anchor" data-cite-key="luque|2012"></span>**Luque, A., & Gordillo-Vázquez, F. J. (2012)**, *Mesospheric electric breakdown and delayed sprite ignition caused by electron detachment*, Nat. Geosci., 5(1), 22–25. [DOI: 10.1038/ngeo1314](https://doi.org/10.1038/ngeo1314)
@@ -13558,6 +13567,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-perot-2000" class="ref-anchor" data-cite-key="perot|2000"></span>**Perot (2000)**, *Conservation Properties of Unstructured Staggered Mesh Schemes*, J. Comput. Phys., 159, 58–89. [DOI: 10.1006/jcph.2000.6424](https://doi.org/10.1006/jcph.2000.6424)
 - <span id="ref-perovich-2002" class="ref-anchor" data-cite-key="perovich|2002"></span>**Perovich, D. K., Grenfell, T. C., Light, B., & Hobbs, P. V. (2002)**, *Seasonal evolution of the albedo of multiyear Arctic sea ice*, J. Geophys. Res. Oceans, 107(C10), 8044. [DOI: 10.1029/2000JC000438](https://doi.org/10.1029/2000JC000438)
 - <span id="ref-petrik-2019" class="ref-anchor" data-cite-key="petrik|2019"></span>**Petrik, C. M., Stock, C. A., Andersen, K. H., van Denderen, P. D., & Watson, J. R. (2019)**, *Bottom-up drivers of global patterns of demersal, forage, and pelagic fishes*, Prog. Oceanogr., 176, 102124
+- <span id="ref-petters-2007" class="ref-anchor" data-cite-key="petters|2007"></span>**Petters, M. D., & Kreidenweis, S. M. (2007)**, *A single parameter representation of hygroscopic growth and cloud condensation nucleus activity*, Atmos. Chem. Phys., 7, 1961–1971. [DOI: 10.5194/acp-7-1961-2007](https://doi.org/10.5194/acp-7-1961-2007)
 - <span id="ref-pfeiffer-2013" class="ref-anchor" data-cite-key="pfeiffer|2013"></span>**Pfeiffer, M., Spessa, A., & Kaplan, J. O. (2013)**, *A model for global biomass burning in preindustrial time: LPJ-LMfire (v1.0)*, Geosci. Model Dev., 6, 643–685. [DOI: 10.5194/gmd-6-643-2013](https://doi.org/10.5194/gmd-6-643-2013)
 - <span id="ref-phillips-1956" class="ref-anchor" data-cite-key="phillips|1956"></span>**Phillips, N. A. (1956)**, *The general circulation of the atmosphere: A numerical experiment*, Q. J. R. Meteorol. Soc., 82(352), 123–164. [DOI: 10.1002/qj.49708235202](https://doi.org/10.1002/qj.49708235202)
 - <span id="ref-pickering-1998" class="ref-anchor" data-cite-key="pickering|1998"></span>**Pickering, K. E., Wang, Y., Tao, W.-K., Price, C., & Müller, J.-F. (1998)**, *Vertical distributions of lightning NOx for use in regional and global chemical transport models*, J. Geophys. Res. Atmos., 103(D23), 31203–31216. [DOI: 10.1029/98JD02651](https://doi.org/10.1029/98JD02651)
@@ -13635,6 +13645,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-stenberg-1996" class="ref-anchor" data-cite-key="stenberg|1996"></span>**Stenberg, P. (1996)**, *Simulations of the effects of shoot structure and orientation on vertical light distribution in conifer canopies*, Tree Physiol., 16(1–2), 99–108 (and Agric. For. Meteorol., 79, 1–12). [DOI: 10.1016/0168-1923(95)02274-0](https://doi.org/10.1016/0168-1923%2895%2902274-0)
 - <span id="ref-stephens-1978" class="ref-anchor" data-cite-key="stephens|1978"></span>**Stephens, G. L. (1978)**, *Radiation profiles in extended water clouds. II: Parameterization schemes*, J. Atmos. Sci., 35(11), 2123–2132. [DOI: 10.1175/1520-0469(1978)035&lt;2123:RPIEWC&gt;2.0.CO;2](https://doi.org/10.1175/1520-0469%281978%29035%3C2123:RPIEWC%3E2.0.CO%3B2)
 - <span id="ref-stewart-1975" class="ref-anchor" data-cite-key="stewart|1975"></span>**Stewart, M. K. (1975)**, *Stable isotope fractionation due to evaporation and isotopic exchange of falling waterdrops: Applications to atmospheric processes and evaporation of lakes*, J. Geophys. Res., 80(9), 1133–1146. [DOI: 10.1029/JC080i009p01133](https://doi.org/10.1029/JC080i009p01133)
+- <span id="ref-stier-2005" class="ref-anchor" data-cite-key="stier|2005"></span>**Stier, P., et al. (2005)**, *The aerosol-climate model ECHAM5-HAM*, Atmos. Chem. Phys., 5, 1125–1156. [DOI: 10.5194/acp-5-1125-2005](https://doi.org/10.5194/acp-5-1125-2005)
 - <span id="ref-stocker-2020" class="ref-anchor" data-cite-key="stocker|2020"></span>**Stocker, B. D., Wang, H., Smith, N. G., Harrison, S. P., Keenan, T. F., Sandoval, D., Davis, T., & Prentice, I. C. (2020)**, *P-model v1.0: An optimality-based light use efficiency model for simulating ecosystem gross primary production*, Geosci. Model Dev., 13, 1545–1581. [DOI: 10.5194/gmd-13-1545-2020](https://doi.org/10.5194/gmd-13-1545-2020)
 - <span id="ref-stocker-2024" class="ref-anchor" data-cite-key="stocker|2024"></span>**Stocker, B. D., & Prentice, I. C. (2024)**, *CN-model: A dynamic model for the coupled carbon and nitrogen cycles in terrestrial ecosystems*, bioRxiv preprint. [DOI: 10.1101/2024.04.25.591063](https://doi.org/10.1101/2024.04.25.591063)
 - <span id="ref-stolzenburg-1998" class="ref-anchor" data-cite-key="stolzenburg|1998"></span>**Stolzenburg, M., Rust, W. D., Smull, B. F., & Marshall, T. C. (1998)**, *Electrical structure in thunderstorm convective regions: 1. Mesoscale convective systems*, J. Geophys. Res. Atmos., 103(D12), 14059–14078. [DOI: 10.1029/97JD03546](https://doi.org/10.1029/97JD03546)
@@ -13678,7 +13689,7 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-weitzman-2015" class="ref-anchor" data-cite-key="weitzman|2015"></span>**Weitzman, M. L. (2015)**, *A voting architecture for the governance of free-driver externalities, with application to geoengineering*, Scand. J. Econ., 117(4), 1049–1068. [DOI: 10.1111/sjoe.12120](https://doi.org/10.1111/sjoe.12120)
 - <span id="ref-wesely-1989" class="ref-anchor" data-cite-key="wesely|1989"></span>**Wesely, M. L. (1989)**, *Parameterization of surface resistances to gaseous dry deposition in regional-scale numerical models*, Atmos. Environ., 23(6), 1293–1304. [DOI: 10.1016/0004-6981(89)90153-4](https://doi.org/10.1016/0004-6981%2889%2990153-4)
 - <span id="ref-white-1979" class="ref-anchor" data-cite-key="white|1979"></span>**White, B. R. (1979)**, *Soil transport by winds on Mars*, J. Geophys. Res. Solid Earth, 84(B9), 4643–4651. [DOI: 10.1029/JB084iB09p04643](https://doi.org/10.1029/JB084iB09p04643)
-- <span id="ref-wicker-2002" class="ref-anchor" data-cite-key="wicker|2002"></span>**Wicker & Skamarock (2002)**, *Time-Splitting Methods for Elastic Models Using Forward Time Schemes*, Mon. Wea. Rev., 130, 2088–2097130<2088:TSMFEM>2.0.CO;2`). [DOI: 10.1175/1520-0493(2002](https://doi.org/10.1175/1520-0493%282002)
+- <span id="ref-wicker-2002" class="ref-anchor" data-cite-key="wicker|2002"></span>**Wicker & Skamarock (2002)**, *Time-Splitting Methods for Elastic Models Using Forward Time Schemes*, Mon. Wea. Rev., 130, 2088–2097. [DOI: 10.1175/1520-0493(2002)130&lt;2088:TSMFEM&gt;2.0.CO;2](https://doi.org/10.1175/1520-0493%282002%29130%3C2088:TSMFEM%3E2.0.CO%3B2)
 - <span id="ref-widger-1976" class="ref-anchor" data-cite-key="widger|1976"></span>**Widger, W. K. Jr., & Woodall, M. P. (1976)**, *Integration of the Planck blackbody radiation function*, Bull. Am. Meteorol. Soc., 57(10), 1217–1219. [DOI: 10.1175/1520-0477(1976)057&lt;1217:IOTPBR&gt;2.0.CO;2](https://doi.org/10.1175/1520-0477%281976%29057%3C1217:IOTPBR%3E2.0.CO%3B2)
 - <span id="ref-wing-2018" class="ref-anchor" data-cite-key="wing|2018"></span>**Wing et al. (2018)**, *Radiative–convective equilibrium model intercomparison project (RCEMIP)*, Geosci. Model Dev., 11, 793–813. [DOI: 10.5194/gmd-11-793-2018](https://doi.org/10.5194/gmd-11-793-2018)
 - <span id="ref-wolf-gladrow-2007" class="ref-anchor" data-cite-key="wolf-gladrow|2007"></span>**Wolf-Gladrow, D. A., Zeebe, R. E., Klaas, C., Körtzinger, A., & Dickson, A. G. (2007)**, *Total alkalinity: The explicit conservative expression and its application to biogeochemical processes*, Mar. Chem., 106(1–2), 287–300. [DOI: 10.1016/j.marchem.2007.01.006](https://doi.org/10.1016/j.marchem.2007.01.006)
@@ -13686,10 +13697,11 @@ print(f"MAML land-area simplex max residual            : {np.max(np.abs(land_sum
 - <span id="ref-wu-1994" class="ref-anchor" data-cite-key="wu|1994"></span>**Wu, X., & Yanai, M. (1994)**, *Effects of vertical wind shear on the cumulus transport of momentum: Observations and parameterization*, J. Atmos. Sci., 51(12), 1640–1660. [DOI: 10.1175/1520-0469(1994)051&lt;1640:EOVWSO&gt;2.0.CO;2](https://doi.org/10.1175/1520-0469%281994%29051%3C1640:EOVWSO%3E2.0.CO%3B2)
 - <span id="ref-wyant-2006" class="ref-anchor" data-cite-key="wyant|2006"></span>**Wyant, M. C., Khairoutdinov, M., & Bretherton, C. S. (2006)**, *Climate sensitivity and cloud response of a GCM with a superparameterization*, Geophys. Res. Lett., 33, L06714. [DOI: 10.1029/2005GL025464](https://doi.org/10.1029/2005GL025464)
 - <span id="ref-xu-2020" class="ref-anchor" data-cite-key="xu|2020"></span>**Xu, C., Kohler, T. A., Lenton, T. M., Svenning, J.-C., & Scheffer, M. (2020)**, *Future of the human climate niche*, Proc. Natl. Acad. Sci. USA, 117(21), 11350–11355. [DOI: 10.1073/pnas.1910114117](https://doi.org/10.1073/pnas.1910114117)
+- <span id="ref-xue-2000" class="ref-anchor" data-cite-key="xue|2000"></span>**Xue, M. (2000)**, *High-Order Monotonic Numerical Diffusion and Smoothing*, Mon. Wea. Rev., 128, 2853–2864. [DOI: 10.1175/1520-0493(2000)128&lt;2853:HOMNDA&gt;2.0.CO;2](https://doi.org/10.1175/1520-0493%282000%29128%3C2853:HOMNDA%3E2.0.CO%3B2)
 - <span id="ref-yamazaki-2024a" class="ref-anchor" data-cite-key="yamazaki|2024a"></span>**Yamazaki, K., & Miura, H. (2024a)**, *Reproducibility of equatorial Kelvin waves in a super-parameterized MIROC: 1. Implementation and verification of blockwise-coupled SP-MIROC*, J. Adv. Model. Earth Syst., 16(5), e2023MS003836. [DOI: 10.1029/2023MS003836](https://doi.org/10.1029/2023MS003836)
 - <span id="ref-yamazaki-2024b" class="ref-anchor" data-cite-key="yamazaki|2024b"></span>**Yamazaki, K., & Miura, H. (2024b)**, *Reproducibility of equatorial Kelvin waves in a super-parameterized MIROC: 2. Linear stability analysis of in-model Kelvin waves*, J. Adv. Model. Earth Syst., 16(5), e2023MS003837. [DOI: 10.1029/2023MS003837](https://doi.org/10.1029/2023MS003837)
 - <span id="ref-yanai-1973" class="ref-anchor" data-cite-key="yanai|1973"></span>**Yanai, M., Esbensen, S., & Chu, J.-H. (1973)**, *Determination of bulk properties of tropical cloud clusters from large-scale heat and moisture budgets*, J. Atmos. Sci., 30(4), 611–627. [DOI: 10.1175/1520-0469(1973)030&lt;0611:DOBPOT&gt;2.0.CO;2](https://doi.org/10.1175/1520-0469%281973%29030%3C0611:DOBPOT%3E2.0.CO%3B2)
-- <span id="ref-yang-1997" class="ref-anchor" data-cite-key="yang|1997"></span>**Yang, Dickinson, Robock, & Vinnikov (1997)**, *Validation of the Snow Submodel of the Biosphere–Atmosphere Transfer Scheme with Russian Snow Cover and Meteorological Observational Data*, J. Climate, 10, 353–373010<0353:VOTSSO>2.0.CO;2`). [DOI: 10.1175/1520-0442(1997](https://doi.org/10.1175/1520-0442%281997)
+- <span id="ref-yang-1997" class="ref-anchor" data-cite-key="yang|1997"></span>**Yang, Dickinson, Robock, & Vinnikov (1997)**, *Validation of the Snow Submodel of the Biosphere–Atmosphere Transfer Scheme with Russian Snow Cover and Meteorological Observational Data*, J. Climate, 10, 353–373. [DOI: 10.1175/1520-0442(1997)010&lt;0353:VOTSSO&gt;2.0.CO;2](https://doi.org/10.1175/1520-0442%281997%29010%3C0353:VOTSSO%3E2.0.CO%3B2)
 - <span id="ref-yang-2013" class="ref-anchor" data-cite-key="yang|2013"></span>**Yang, Cowan, & Abbot (2013)**, *Stabilizing Cloud Feedback Dramatically Expands the Habitable Zone of Tidally Locked Planets*, ApJL, 771, L45. [DOI: 10.1088/2041-8205/771/2/L45](https://doi.org/10.1088/2041-8205/771/2/L45)
 - <span id="ref-yi-2013" class="ref-anchor" data-cite-key="yi|2013"></span>**Yi, B., Yang, P., Baum, B. A., L'Ecuyer, T., Oreopoulos, L., Mlawer, E. J., Heymsfield, A. J., & Liou, K.-N. (2013)**, *Influence of ice particle surface roughening on the global cloud radiative effect*, J. Atmos. Sci., 70(9), 2794–2807. [DOI: 10.1175/JAS-D-13-020.1](https://doi.org/10.1175/JAS-D-13-020.1)
 - <span id="ref-yu-2023" class="ref-anchor" data-cite-key="yu|2023"></span>**Yu, S., Hannah, W., Peng, L., Lin, J., Bhouri, M. A., Gupta, R., Lütjens, B., Will, J. C., Behrens, G., Busecke, J., Loose, N., Stern, C. I., Tom, M., Wang, J., Norgaard, P., Pritchard, M. S., & Gentine, P. (2023)**, *ClimSim: A large multi-scale dataset for hybrid physics-ML climate emulation*, Adv. Neural Inf. Process. Syst. (NeurIPS), 36, 22070–22084. [DOI: 10.52202/075280-0968](https://doi.org/10.52202/075280-0968)

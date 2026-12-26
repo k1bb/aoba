@@ -1437,7 +1437,7 @@ def step_crm_physics_and_dynamics(
             crm.q_g[kl:].copy_(torch.where(need_up_sync, torch.where(has_up_p, torch.clamp(crm.q_g[kl:], min=0.0) * sc_up_p, torch.zeros_like(qp_up_tgt)), crm.q_g[kl:]))
 
         # Resolved internal gravity-wave upward pseudomomentum flux (+rho u'w', +rho v'w') below the SP lid
-        # (AOBA Formulation Eq. 8.12b; Alexander & Dunkerton, 1999: d_t u_bar = -1/rho * d_z(rho u'w'))
+        # (AOBA Formulation Eq. 8.7i; Alexander & Dunkerton, 1999: d_t u_bar = -1/rho * d_z(rho u'w'))
         gw_tx = gw_ty = None
         if (nx * ny) > 1 and kl >= 6:
             k0_gw = max(kl - 4, 1)
