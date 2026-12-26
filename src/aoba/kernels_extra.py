@@ -1911,7 +1911,7 @@ kernel void scvt_fast_edge_k8_fp16(
                 float sgn = (om_up > 0.0f) ? 1.0f : ((om_up < 0.0f) ? -1.0f : 0.0f); \
                 float th_c4 = (7.0f * (th_0 + th_p1) - (th_m1 + th_p2)) * (1.0f / 12.0f); \
                 float th_d3 = (3.0f * (th_p1 - th_0) - (th_p2 - th_m1)) * (1.0f / 12.0f); \
-                thw_up = th_c4 - 0.25f * sgn * th_d3; \
+                thw_up = th_c4 - 0.25f * sgn * th_d3 - (dt_ac * om_up / max(m_0 + m_p1, 2.0e-5f)) * (th_p1 - th_0); \
             } else { \
                 thw_up = 0.5f * (th_0 + th_p1); \
             } \
@@ -2301,7 +2301,7 @@ kernel void scvt_fast_cell_hevi_l2(
                     float sgn = (om_dn > 0.0f) ? 1.0f : ((om_dn < 0.0f) ? -1.0f : 0.0f); \
                     float th_c4 = (7.0f * (th_m1 + th_0) - (th_m2 + th_p1)) * (1.0f / 12.0f); \
                     float th_d3 = (3.0f * (th_0 - th_m1) - (th_p1 - th_m2)) * (1.0f / 12.0f); \
-                    thw_dn = th_c4 - 0.25f * sgn * th_d3; \
+                    thw_dn = th_c4 - 0.25f * sgn * th_d3 - (dt_ac * om_dn / max(m_m1 + m_0, 2.0e-5f)) * (th_0 - th_m1); \
                 } else { \
                     thw_dn = 0.5f * (th_m1 + th_0); \
                 } \
@@ -2344,7 +2344,7 @@ kernel void scvt_fast_cell_hevi_l2(
                     float sgn = (om_up > 0.0f) ? 1.0f : ((om_up < 0.0f) ? -1.0f : 0.0f); \
                     float th_c4 = (7.0f * (th_0 + th_p1) - (th_m1 + th_p2)) * (1.0f / 12.0f); \
                     float th_d3 = (3.0f * (th_p1 - th_0) - (th_p2 - th_m1)) * (1.0f / 12.0f); \
-                    thw_up = th_c4 - 0.25f * sgn * th_d3; \
+                    thw_up = th_c4 - 0.25f * sgn * th_d3 - (dt_ac * om_up / max(m_0 + m_p1, 2.0e-5f)) * (th_p1 - th_0); \
                 } else { \
                     thw_up = 0.5f * (th_0 + th_p1); \
                 } \
