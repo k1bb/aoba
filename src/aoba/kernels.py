@@ -1917,9 +1917,9 @@ kernel void crm_stage_uv_tile16x8(
     uint dz_cols = uint(u_flg.x);
     uint has_cor = uint(u_flg.y);
     uint k_sp0 = uint(u_flg.z);
-    uint cb_pack = uint(u_flg.w);
-    uint b_col = cb_pack & 0xFFFFu;
-    uint col_0 = (b_col > 0u) ? (cb_pack >> 16u) : 0u;
+    ulong cb_pack = u_flg.w;
+    uint b_col = uint(cb_pack & 0xFFFFul);
+    uint col_0 = (b_col > 0u) ? uint(cb_pack >> 16ul) : 0u;
     if (b_col == 0u) b_col = n_col;
     if (nx < 2u || ny < 2u) return;
 
@@ -5876,6 +5876,11 @@ def run_crm_rk3_hevi_metal(
                 u_fused0, f_prep0, f_fused1,
                 threads=grid_32, group_size=(32,),
             )
+            if clone_out:
+                return (
+                    rho_out.clone(), Thm_out.clone(), u_out.clone(), v_out.clone(), w_out.clone(),
+                    fx_acc.clone(), ws["fy_zero"], fz_acc.clone(),
+                )
             return rho_out, Thm_out, u_out, v_out, w_out, fx_acc, ws["fy_zero"], fz_acc
 
         # NVIDIA CUDA (A100/H100) achieves higher SM occupancy with the low-register 2-kernel
@@ -5938,7 +5943,17 @@ def run_crm_rk3_hevi_metal(
             inv_grp = 1.0 / float(n_grp)
             fx_grp.mul_(inv_grp)
             fz_grp.mul_(inv_grp)
+            if clone_out:
+                return (
+                    cur_in[0].clone(), cur_in[1].clone(), cur_in[2].clone(), cur_in[3].clone(), cur_in[4].clone(),
+                    fx_grp.clone(), ws["fy_zero"], fz_grp.clone(),
+                )
             return cur_in[0], cur_in[1], cur_in[2], cur_in[3], cur_in[4], fx_grp, ws["fy_zero"], fz_grp
+        if clone_out:
+            return (
+                cur_in[0].clone(), cur_in[1].clone(), cur_in[2].clone(), cur_in[3].clone(), cur_in[4].clone(),
+                fx_acc.clone(), ws["fy_zero"], fz_acc.clone(),
+            )
         return cur_in[0], cur_in[1], cur_in[2], cur_in[3], cur_in[4], fx_acc, ws["fy_zero"], fz_acc
 
     if q_load is not None:
@@ -6102,103 +6117,115 @@ def run_crm_rk3_hevi_metal(
         return cur_in[0], cur_in[1], cur_in[2], cur_in[3], cur_in[4], fx_acc, fy_acc, fz_acc
 
     if use_3d_tg_loop or use_2d_tg_loop:
-        rho_s, Thm_s, u_s, v_s, w_s = rho0_c, Thm0_c, u0_c, v0_c, w0_c
+        n_grp = max(int(n_sub_grp), 1)
+        inv_ngrp = 1.0 / float(n_grp)
+        cur_in = (rho0_c, Thm0_c, u0_c, v0_c, w0_c)
         fx_final = dummy
         fy_final = dummy
         fz_final = dummy
+        last_inv_nac = 1.0
 
-        for stage_idx, dtau in enumerate(rk_taus):
-            n_ac = max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
-            dt_ac = dtau / float(n_ac)
-            inv_nac = 1.0 / float(n_ac)
+        for sub_i in range(n_grp):
+            rho_in_sub, Thm_in_sub, u_in_sub, v_in_sub, w_in_sub = cur_in
+            rho_s, Thm_s, u_s, v_s, w_s = cur_in
+            dst_sub = pp0 if (sub_i % 2 == 0) else pp1
 
-            lib.crm_stage_thermo(rho_s, Thm_s, ql_c, thm_s, a_p_s, dp_dThm_s, rho_tot_s, total_pts, f_th4, Thm_ref, threads=total_pts)
-            if k_sp0 < nz:
-                n_k_sp = nz - k_sp0
-                u_mean = ws.get("uv_mean_u")
-                v_mean = ws.get("uv_mean_v")
-                if u_mean is None or v_mean is None or tuple(u_mean.shape) != (n_k_sp, n_col):
-                    u_mean = torch.empty((n_k_sp, n_col), device=dev, dtype=torch.float32)
-                    v_mean = torch.empty((n_k_sp, n_col), device=dev, dtype=torch.float32)
-                    ws["uv_mean_u"] = u_mean
-                    ws["uv_mean_v"] = v_mean
-                lib.crm_uv_col_mean_tg(
-                    u_s, v_s, u_mean, v_mean, [k_sp0, n_k_sp, n_col, ny * nx],
-                    threads=(n_k_sp * n_col * 256,), group_size=(256,),
-                )
-            else:
-                u_mean = dummy
-                v_mean = dummy
-            f_suv4_s = [float(dx), float(dy), float(dt_dyn), 0.0]
-            lib.crm_stage_uv_flux(
-                rho_s, rho_tot_s, thm_s, u_s, v_s, w_s, du_s_c, dv_s_c, u_mean, v_mean,
-                dzw_c, spc_c, fcor_c,
-                rho_x, rho_y, rtot_x_inv, rtot_y_inv, thm_x_eff, thm_y_eff, tend_u_slow, tend_v_slow,
-                u_dim4, u_suv_flg, f_suv4_s, threads=total_pts,
-            )
-            f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
-            f_w_p1 = [float(dy), float(dt_dyn), 0.0, 0.0]
-            lib.crm_stage_w_hevi(
-                rho_s, rho_tot_s, thm_s, dp_dThm_s, ql_c, u_s, v_s, w_s, dw_s_c,
-                dzc_c, dzw_c, spw_c,
-                tend_w_slow, rho_dw, rho_tot_w, thm_w, dl, diag, du,
-                u_dim4, int(dz_cols), f_hevi4, f_w_p1, threads=n_int_pts,
-            )
+            for stage_idx, dtau in enumerate(rk_taus):
+                n_ac = max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
+                dt_ac = dtau / float(n_ac)
+                inv_nac = 1.0 / float(n_ac)
+                if stage_idx == 2:
+                    last_inv_nac = inv_nac
 
-            accum = stage_idx == 2
-            lib.crm_stage_hevi_factor(dl, diag, du, int(n_int), int(M), threads=M)
-            if use_3d_tg_loop:
-                lib.crm_copy_state5(
-                    rho0_c, Thm0_c, u0_c, v0_c, w0_c,
-                    pp0[0], pp0[1], pp0[2], pp0[3], pp0[4],
-                    total_pts, n_w_pts, threads=n_w_pts,
-                )
-                accum_i = 1 if accum else 0
-                u_pack = [nz, n_col, (ny << 16) | nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i]
-                f_p1 = [float(dy), float(inv_nac), 0.0, 0.0]
-                grp = ny * nx
-                lib.crm_3d_fast_hevi_loop(
-                    st4_pp0, pp0[4], ws["fxy_buf"],
-                    ws["prep_c0"], ws["prep_c1"], ws["prep_w"],
-                    ql_c, tTh_c, dzc_c, dzw_c, spw_c,
-                    ws["fxy_acc"], fz_acc, u_pack, f_hevi4, f_p1, Thm_ref,
-                    threads=(n_col * grp * 4,), group_size=(grp * 4,),
-                )
-                rho_s, Thm_s, u_s, v_s, w_s = pp0
-                if accum:
-                    fx_final, fy_final, fz_final = fx_acc, fy_acc, fz_acc
-            else:
-                accum_i = 1 if accum else 0
-                lib.crm_copy_state5(
-                    rho0_c, Thm0_c, u0_c, v0_c, w0_c,
-                    pp0[0], pp0[1], pp0[2], pp0[3], pp0[4],
-                    total_pts, n_w_pts, threads=n_w_pts,
-                )
-                u_2d4 = [nz, n_col, nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i]
-                f_2d4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
-                if nx <= 64 and nz <= 48 and (64 % nx == 0):
-                    c_tg = 64 // nx
-                    n_tg = (n_col + c_tg - 1) // c_tg
-                    kern_2d = lib.crm_2d_fast_hevi_loop if nz <= 32 else lib.crm_2d_fast_hevi_loop_64
-                    grp = 64
+                lib.crm_stage_thermo(rho_s, Thm_s, ql_c, thm_s, a_p_s, dp_dThm_s, rho_tot_s, total_pts, f_th4, Thm_ref, threads=total_pts)
+                if k_sp0 < nz:
+                    n_k_sp = nz - k_sp0
+                    u_mean = ws.get("uv_mean_u")
+                    v_mean = ws.get("uv_mean_v")
+                    if u_mean is None or v_mean is None or tuple(u_mean.shape) != (n_k_sp, n_col):
+                        u_mean = torch.empty((n_k_sp, n_col), device=dev, dtype=torch.float32)
+                        v_mean = torch.empty((n_k_sp, n_col), device=dev, dtype=torch.float32)
+                        ws["uv_mean_u"] = u_mean
+                        ws["uv_mean_v"] = v_mean
+                    lib.crm_uv_col_mean_tg(
+                        u_s, v_s, u_mean, v_mean, [k_sp0, n_k_sp, n_col, ny * nx],
+                        threads=(n_k_sp * n_col * 256,), group_size=(256,),
+                    )
                 else:
-                    c_tg = 128 // nx
-                    n_tg = (n_col + c_tg - 1) // c_tg
-                    kern_2d = lib.crm_2d_fast_hevi_loop_tg128
-                    grp = 128
-                kern_2d(
-                    pp0[0], pp0[1], pp0[2], pp0[3], pp0[4],
-                    rho_x, rtot_x_inv, thm_x_eff, a_p_s, dp_dThm_s, ql_c,
-                    tend_u_slow, tend_v_slow, tend_w_slow, tTh_c,
-                    rho_dw, rho_tot_w, thm_w, dl, diag, du, dzc_c, dzw_c, spw_c,
-                    fx_acc, fy_acc, fz_acc, u_2d4, f_2d4, Thm_ref,
-                    threads=(n_tg * grp,), group_size=(grp,),
+                    u_mean = dummy
+                    v_mean = dummy
+                f_suv4_s = [float(dx), float(dy), float(dt_dyn), 0.0]
+                lib.crm_stage_uv_flux(
+                    rho_s, rho_tot_s, thm_s, u_s, v_s, w_s, du_s_c, dv_s_c, u_mean, v_mean,
+                    dzw_c, spc_c, fcor_c,
+                    rho_x, rho_y, rtot_x_inv, rtot_y_inv, thm_x_eff, thm_y_eff, tend_u_slow, tend_v_slow,
+                    u_dim4, u_suv_flg, f_suv4_s, threads=total_pts,
                 )
-                rho_s, Thm_s, u_s, v_s, w_s = pp0
-                if accum:
-                    fx_final = fx_acc * inv_nac
-                    fy_final = fy_acc * inv_nac
-                    fz_final = fz_acc * inv_nac
+                f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
+                f_w_p1 = [float(dy), float(dt_dyn), 0.0, 0.0]
+                lib.crm_stage_w_hevi(
+                    rho_s, rho_tot_s, thm_s, dp_dThm_s, ql_c, u_s, v_s, w_s, dw_s_c,
+                    dzc_c, dzw_c, spw_c,
+                    tend_w_slow, rho_dw, rho_tot_w, thm_w, dl, diag, du,
+                    u_dim4, int(dz_cols), f_hevi4, f_w_p1, threads=n_int_pts,
+                )
+
+                accum = stage_idx == 2
+                lib.crm_stage_hevi_factor(dl, diag, du, int(n_int), int(M), threads=M)
+                if use_3d_tg_loop:
+                    lib.crm_copy_state5(
+                        rho_in_sub, Thm_in_sub, u_in_sub, v_in_sub, w_in_sub,
+                        dst_sub[0], dst_sub[1], dst_sub[2], dst_sub[3], dst_sub[4],
+                        total_pts, n_w_pts, threads=n_w_pts,
+                    )
+                    accum_i = 1 if accum else 0
+                    u_pack = [nz, n_col, (ny << 16) | nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i]
+                    f_p1 = [float(dy), float(inv_nac * inv_ngrp), 0.0, 0.0]
+                    grp = ny * nx
+                    lib.crm_3d_fast_hevi_loop(
+                        st4_pp0, dst_sub[4], ws["fxy_buf"],
+                        ws["prep_c0"], ws["prep_c1"], ws["prep_w"],
+                        ql_c, tTh_c, dzc_c, dzw_c, spw_c,
+                        ws["fxy_acc"], fz_acc, u_pack, f_hevi4, f_p1, Thm_ref,
+                        threads=(n_col * grp * 4,), group_size=(grp * 4,),
+                    )
+                    rho_s, Thm_s, u_s, v_s, w_s = dst_sub
+                else:
+                    accum_i = 1 if accum else 0
+                    lib.crm_copy_state5(
+                        rho_in_sub, Thm_in_sub, u_in_sub, v_in_sub, w_in_sub,
+                        dst_sub[0], dst_sub[1], dst_sub[2], dst_sub[3], dst_sub[4],
+                        total_pts, n_w_pts, threads=n_w_pts,
+                    )
+                    u_2d4 = [nz, n_col, nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i]
+                    f_2d4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
+                    if nx <= 64 and nz <= 48 and (64 % nx == 0):
+                        c_tg = 64 // nx
+                        n_tg = (n_col + c_tg - 1) // c_tg
+                        kern_2d = lib.crm_2d_fast_hevi_loop if nz <= 32 else lib.crm_2d_fast_hevi_loop_64
+                        grp = 64
+                    else:
+                        c_tg = 128 // nx
+                        n_tg = (n_col + c_tg - 1) // c_tg
+                        kern_2d = lib.crm_2d_fast_hevi_loop_tg128
+                        grp = 128
+                    kern_2d(
+                        dst_sub[0], dst_sub[1], dst_sub[2], dst_sub[3], dst_sub[4],
+                        rho_x, rtot_x_inv, thm_x_eff, a_p_s, dp_dThm_s, ql_c,
+                        tend_u_slow, tend_v_slow, tend_w_slow, tTh_c,
+                        rho_dw, rho_tot_w, thm_w, dl, diag, du, dzc_c, dzw_c, spw_c,
+                        fx_acc, fy_acc, fz_acc, u_2d4, f_2d4, Thm_ref,
+                        threads=(n_tg * grp,), group_size=(grp,),
+                    )
+                    rho_s, Thm_s, u_s, v_s, w_s = dst_sub
+            cur_in = dst_sub
+        if use_3d_tg_loop:
+            fx_final, fy_final, fz_final = fx_acc, fy_acc, fz_acc
+        else:
+            fscale_2d = last_inv_nac * inv_ngrp
+            fx_final = fx_acc * fscale_2d
+            fy_final = fy_acc * fscale_2d
+            fz_final = fz_acc * fscale_2d
     elif is_3d_grid:
         sm_loop_fn = (
             getattr(lib, "crm_rk3_hevi_sm_loop", None)

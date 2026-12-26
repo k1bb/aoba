@@ -3719,6 +3719,71 @@ def test_stage4_async_teacher_crm_and_harvest_parity(device: str, tmp_path: Path
     assert ckpt_path.exists()
 
 
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("nx", [8, 64])
+def test_2d_crm_tg_loop_honors_n_sub_grp(device: str, nx: int) -> None:
+    """Verify 2D CRM curtain fused SIMD (nx=8) and TG loop (nx=64) both honor odd n_sub_grp=3."""
+    from aoba.kernels import run_crm_rk3_hevi_metal
+
+    dev = torch.device(device)
+    nz, n_col, ny = 16, 2, 1
+    shape_c = (nz, n_col, ny, nx)
+    shape_w = (nz + 1, n_col, ny, nx)
+    torch.manual_seed(17)
+    rho0 = torch.full(shape_c, 1.0, device=dev, dtype=torch.float32) + 0.01 * torch.randn(shape_c, device=dev)
+    Thm0 = torch.full(shape_c, 300.0, device=dev, dtype=torch.float32) + 0.5 * torch.randn(shape_c, device=dev)
+    u0 = 5.0 + 0.5 * torch.randn(shape_c, device=dev)
+    v0 = torch.zeros(shape_c, device=dev)
+    w0 = 0.05 * torch.randn(shape_w, device=dev)
+    w0[0].zero_()
+    w0[-1].zero_()
+    q_n = torch.full(shape_c, 0.005, device=dev)
+    q_p = torch.zeros(shape_c, device=dev)
+    z0 = torch.zeros(shape_c, device=dev)
+    zw0 = torch.zeros(shape_w, device=dev)
+    dz_c = torch.full((nz, 1), 500.0, device=dev)
+    dz_w = torch.full((nz + 1, 1), 500.0, device=dev)
+    sp_c = torch.zeros((nz,), device=dev)
+    sp_w = torch.zeros((nz + 1,), device=dev)
+    f_cor = torch.zeros((n_col,), device=dev)
+
+    dt_sub = 2.0
+    dz_w_int = torch.full((nz - 1, 1), 500.0, device=dev)
+    sp_w_int = torch.zeros((nz - 1,), device=dev)
+    common_kw = dict(
+        dt_dyn=dt_sub, beta_hevi=0.55, dt_ac_max=1.0,
+        p_ref=1.0e5, r_d=287.05, gamma_d=1.4, gravity=9.81,
+        dx=4000.0, dy=4000.0, q_load=None,
+        du_sgs=z0, dv_sgs=z0, dw_sgs=zw0, dThm_sgs=z0,
+        dz_c=dz_c, dz_w_int=dz_w_int, sponge_c=sp_c, sponge_w=sp_w_int,
+        f_cor=f_cor, q_n=q_n, q_p=q_p, clone_out=True,
+    )
+    out_3 = run_crm_rk3_hevi_metal(
+        rho0=rho0.clone(), Thm0=Thm0.clone(), u0=u0.clone(), v0=v0.clone(), w0=w0.clone(),
+        n_sub_grp=3, **common_kw,
+    )
+
+    r, t, u, v, w = rho0.clone(), Thm0.clone(), u0.clone(), v0.clone(), w0.clone()
+    fx_sum = torch.zeros(shape_c, device=dev)
+    fz_sum = torch.zeros(shape_w, device=dev)
+    for _ in range(3):
+        r, t, u, v, w, fx_i, _, fz_i = run_crm_rk3_hevi_metal(
+            rho0=r, Thm0=t, u0=u, v0=v, w0=w, n_sub_grp=1, **common_kw,
+        )
+        fx_sum = fx_sum + fx_i
+        fz_sum = fz_sum + fz_i
+    fx_ref = fx_sum / 3.0
+    fz_ref = fz_sum / 3.0
+
+    assert torch.allclose(out_3[0], r, atol=1.0e-5, rtol=1.0e-5)
+    assert torch.allclose(out_3[1], t, atol=1.0e-3, rtol=1.0e-5)
+    assert torch.allclose(out_3[2], u, atol=1.0e-4, rtol=1.0e-5)
+    assert torch.allclose(out_3[4], w, atol=1.0e-4, rtol=1.0e-5)
+    assert torch.allclose(out_3[5], fx_ref, atol=1.0e-4, rtol=1.0e-4)
+    assert torch.allclose(out_3[7], fz_ref, atol=1.0e-4, rtol=1.0e-4)
+
+
+
 
 
 

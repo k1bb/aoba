@@ -362,6 +362,37 @@ kernel void scvt_fct_cell_td_tz8(
     sm_s0[ltid] = A_loc;
     sm_s1[ltid] = B_loc;
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    float C_loc = 1.0f;
+    float D_loc = 0.0f;
+    if (active && k0 < nz && col_wet) {
+        float d_run = 0.0f;
+        for (uint p = 0u; p < lz; ++p) {
+            uint up = p * 32u + tx;
+            d_run = fma(sm_s0[up], d_run, sm_s1[up]);
+        }
+        #pragma unroll
+        for (uint s = 0u; s < 8u; ++s) {
+            if (k0 + s < k1) {
+                d_run = fma(beta_r[s], d_run, alpha_r[s]);
+                alpha_r[s] = d_run;
+            } else {
+                alpha_r[s] = 0.0f;
+            }
+        }
+
+        #pragma unroll
+        for (int si = 7; si >= 0; --si) {
+            uint s = uint(si);
+            if (k0 + s < k1) {
+                C_loc = gamma_r[s] * C_loc;
+                D_loc = fma(gamma_r[s], D_loc, alpha_r[s]);
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm_s0[ltid] = C_loc;
+    sm_s1[ltid] = D_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (!active || k0 >= nz) return;
     if (!col_wet) {
@@ -380,38 +411,6 @@ kernel void scvt_fct_cell_td_tz8(
         }
         return;
     }
-
-    float d_run = 0.0f;
-    for (uint p = 0u; p < lz; ++p) {
-        uint up = p * 32u + tx;
-        d_run = fma(sm_s0[up], d_run, sm_s1[up]);
-    }
-    #pragma unroll
-    for (uint s = 0u; s < 8u; ++s) {
-        if (k0 + s < k1) {
-            d_run = fma(beta_r[s], d_run, alpha_r[s]);
-            alpha_r[s] = d_run;
-        } else {
-            alpha_r[s] = 0.0f;
-        }
-    }
-
-    float C_loc = 1.0f;
-    float D_loc = 0.0f;
-    #pragma unroll
-    for (int si = 7; si >= 0; --si) {
-        uint s = uint(si);
-        if (k0 + s < k1) {
-            C_loc = gamma_r[s] * C_loc;
-            D_loc = fma(gamma_r[s], D_loc, alpha_r[s]);
-        }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    sm_s0[ltid] = C_loc;
-    sm_s1[ltid] = D_loc;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (!active || k0 >= nz) return;
 
     if (lz == 0u) {
         az_out[az_base + c_u] = 0.0f;

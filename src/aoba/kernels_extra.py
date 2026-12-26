@@ -2412,7 +2412,7 @@ kernel void scvt_fast_cell_hevi_l2(
     } \
     sm_s0[ltid] = p_blend_prev; \
     sm_s1[ltid] = rtot_blend_prev; \
-    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device); \
     if (active && lz > 0u && k0 < nz) { \
         uint prev_u = (lz - 1u) * 32u + tx; \
         float p_prev = sm_s0[prev_u]; \
@@ -4598,7 +4598,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
         // sub==0 & n_sub_grp==1: rho0 -> rho_s (final output in rho_s)
         // sub==0 & n_sub_grp==2: rho0 -> rho_b2 (scratch bank 2)
         // sub==1 & n_sub_grp==2: rho_b2 -> rho_s (final output in rho_s)
-        bool use_b2_as_base = ((sub & 1u) == 1u);
+        bool use_b2_as_base = (!first_sub) && (((n_sub_grp - sub) & 1u) == 1u);
         bool write_to_b2    = ((n_sub_grp - sub) & 1u) == 0u;
 
         device const float* r_base = use_b2_as_base ? rho_b2 : (first_sub ? rho0  : rho_s);
@@ -5127,7 +5127,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
     for (uint sub = 0u; sub < n_sub_grp; ++sub) { \
         bool first_sub = (sub == 0u); \
         bool last_sub  = (sub + 1u == n_sub_grp); \
-        bool use_b2_as_base = ((sub & 1u) == 1u); \
+        bool use_b2_as_base = (!first_sub) && (((n_sub_grp - sub) & 1u) == 1u); \
         bool write_to_b2    = ((n_sub_grp - sub) & 1u) == 0u; \
         device const float* r_base = use_b2_as_base ? rho_b2 : (first_sub ? rho0  : rho_s); \
         device const float* T_base = use_b2_as_base ? Thm_b2 : (first_sub ? Thm0  : Thm_s); \
@@ -10624,6 +10624,37 @@ kernel void crm_3d_fct_quad_flux_td_tz8(
     sm_s0[ltid] = A_loc;
     sm_s1[ltid] = B_loc;
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    float C_loc = 1.0f;
+    float D_loc = 0.0f;
+    if (active && k0 < nz && col_wet) {
+        float d_run = 0.0f;
+        for (uint p = 0u; p < lz; ++p) {
+            uint up = p * 32u + tx;
+            d_run = fma(sm_s0[up], d_run, sm_s1[up]);
+        }
+        #pragma unroll
+        for (uint s = 0u; s < 8u; ++s) {
+            if (k0 + s < k1) {
+                d_run = fma(beta_r[s], d_run, alpha_r[s]);
+                alpha_r[s] = d_run;
+            } else {
+                alpha_r[s] = 0.0f;
+            }
+        }
+
+        #pragma unroll
+        for (int si = 7; si >= 0; --si) {
+            uint s = uint(si);
+            if (k0 + s < k1) {
+                C_loc = gamma_r[s] * C_loc;
+                D_loc = fma(gamma_r[s], D_loc, alpha_r[s]);
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm_s0[ltid] = C_loc;
+    sm_s1[ltid] = D_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (!active || k0 >= nz) return;
     if (!col_wet) {
@@ -10642,38 +10673,6 @@ kernel void crm_3d_fct_quad_flux_td_tz8(
         }
         return;
     }
-
-    float d_run = 0.0f;
-    for (uint p = 0u; p < lz; ++p) {
-        uint up = p * 32u + tx;
-        d_run = fma(sm_s0[up], d_run, sm_s1[up]);
-    }
-    #pragma unroll
-    for (uint s = 0u; s < 8u; ++s) {
-        if (k0 + s < k1) {
-            d_run = fma(beta_r[s], d_run, alpha_r[s]);
-            alpha_r[s] = d_run;
-        } else {
-            alpha_r[s] = 0.0f;
-        }
-    }
-
-    float C_loc = 1.0f;
-    float D_loc = 0.0f;
-    #pragma unroll
-    for (int si = 7; si >= 0; --si) {
-        uint s = uint(si);
-        if (k0 + s < k1) {
-            C_loc = gamma_r[s] * C_loc;
-            D_loc = fma(gamma_r[s], D_loc, alpha_r[s]);
-        }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    sm_s0[ltid] = C_loc;
-    sm_s1[ltid] = D_loc;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (!active || k0 >= nz) return;
 
     if (lz == 0u) {
         az_out[az_base + tid_s] = 0.0f;

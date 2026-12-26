@@ -410,6 +410,7 @@ kernel void rad_rrtmgp_lw_grp(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
 
     if (g < N) {
         uint idx = g * M + col;
@@ -961,7 +962,7 @@ kernel void rad_rrtmgp_sw_grp(
         if (lane == 0u) sh_warp[warp] = w;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (g == 0u) sfc_out[4u * M + col] = sh_warp[0] + sh_warp[1] + sh_warp[2] + sh_warp[3];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
     }
 
     if (g < N) {
@@ -3784,6 +3785,7 @@ kernel void explicit_lightning_discharge_grp(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     float dom_max_ratio = sh_a[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Fast uniform early exit: non-thunderstorm cells skip touching q_chg completely!
     if (dom_max_ratio < 1.0f) {
@@ -3839,6 +3841,7 @@ kernel void explicit_lightning_discharge_grp(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     bool is_cg_dom = (sh_a[0] > 0.5f);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     sh_a[ltid] = loc_q_pos;
     sh_b[ltid] = loc_q_neg;

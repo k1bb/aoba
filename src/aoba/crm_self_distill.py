@@ -594,22 +594,6 @@ def apply_exact_conservation_closure(
     `aoba.water_isotopes.WATER_FLUX_PLANES`). It changes no other output.
     """
     del clos_params, clos_mod
-    if (
-        not raw_prof.requires_grad
-        and not raw_scal.requires_grad
-        and can_use_elem_metal(raw_prof)
-    ):
-        return dispatch_crm_distill_closure_metal(
-            raw_prof=raw_prof, raw_scal=raw_scal,
-            rho_d=rho_d, dz_c=dz_c, exner=exner, temp_sfc=temp_sfc,
-            thm_post_ls=thm_post_ls, qn_post_ls=qn_post_ls,
-            qp_pre=qp_pre, qc_pre=qc_pre, qi_pre=qi_pre,
-            u_pre=u_pre, v_pre=v_pre, shf=shf, evap=evap,
-            tau_x=tau_x, tau_y=tau_y, dt=dt, want_flux=want_flux,
-            k_top_crm=k_top_crm,
-            buoy_flux_sfc=buoy_flux_sfc, m_org=m_org,
-        )
-
     b_out = int(raw_prof.shape[0])
     b_ctx = int(rho_d.shape[1])
     if b_out != b_ctx:
@@ -630,10 +614,31 @@ def apply_exact_conservation_closure(
         qi_pre = qi_pre.repeat(1, n_heads)
         u_pre = u_pre.repeat(1, n_heads)
         v_pre = v_pre.repeat(1, n_heads)
+        temp_sfc = temp_sfc.repeat(n_heads)
         shf = shf.repeat(n_heads)
         evap = evap.repeat(n_heads)
         tau_x = tau_x.repeat(n_heads)
         tau_y = tau_y.repeat(n_heads)
+        if buoy_flux_sfc is not None:
+            buoy_flux_sfc = buoy_flux_sfc.repeat(n_heads)
+        if m_org is not None:
+            m_org = m_org.repeat(n_heads)
+
+    if (
+        not raw_prof.requires_grad
+        and not raw_scal.requires_grad
+        and can_use_elem_metal(raw_prof)
+    ):
+        return dispatch_crm_distill_closure_metal(
+            raw_prof=raw_prof, raw_scal=raw_scal,
+            rho_d=rho_d, dz_c=dz_c, exner=exner, temp_sfc=temp_sfc,
+            thm_post_ls=thm_post_ls, qn_post_ls=qn_post_ls,
+            qp_pre=qp_pre, qc_pre=qc_pre, qi_pre=qi_pre,
+            u_pre=u_pre, v_pre=v_pre, shf=shf, evap=evap,
+            tau_x=tau_x, tau_y=tau_y, dt=dt, want_flux=want_flux,
+            k_top_crm=k_top_crm,
+            buoy_flux_sfc=buoy_flux_sfc, m_org=m_org,
+        )
 
     nz_full = int(rho_d.shape[0])
     kl = nz_full if k_top_crm is None else max(1, min(int(k_top_crm), nz_full))

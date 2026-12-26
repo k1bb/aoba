@@ -2291,6 +2291,45 @@ def test_rad_replay_push_shuffles_ring_res_split() -> None:
     assert 0.06 < res_tail_frac < 0.25, f"Rad res tail fraction skewed: {res_tail_frac:.3f}"
 
 
+def test_apply_exact_conservation_closure_multihead_no_grad() -> None:
+    """Verify no-grad multi-head (`n_heads=2`) dispatch returns `[nz, 2*B]` matching single-head outputs."""
+    from aoba.crm_self_distill import apply_exact_conservation_closure
+
+    devices = [torch.device("cpu")]
+    if torch.backends.mps.is_available():
+        devices.append(torch.device("mps"))
+    nz, b = 12, 3
+    for dev in devices:
+        torch.manual_seed(11)
+        rho = torch.linspace(1.2, 0.2, nz, device=dev).unsqueeze(1).expand(nz, b).contiguous()
+        dz = torch.full((nz, b), 800.0, device=dev)
+        ex = torch.linspace(1.0, 0.55, nz, device=dev).unsqueeze(1).expand(nz, b).contiguous()
+        tsfc = torch.full((b,), 295.0, device=dev)
+        thm = torch.full((nz, b), 305.0, device=dev)
+        qn = torch.full((nz, b), 0.008, device=dev)
+        qp = torch.zeros((nz, b), device=dev)
+        qc = torch.full((nz, b), 1.0e-4, device=dev)
+        qi = torch.zeros((nz, b), device=dev)
+        u = torch.full((nz, b), 5.0, device=dev)
+        v = torch.full((nz, b), -2.0, device=dev)
+        z_b = torch.zeros((b,), device=dev)
+        rp = torch.randn((2 * b, 10, nz), device=dev)
+        rs = torch.randn((2 * b, 3), device=dev)
+        with torch.no_grad():
+            both = apply_exact_conservation_closure(
+                rp, rs, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, 720.0,
+            )
+            h0 = apply_exact_conservation_closure(
+                rp[:b], rs[:b], rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, 720.0,
+            )
+            h1 = apply_exact_conservation_closure(
+                rp[b:], rs[b:], rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, 720.0,
+            )
+        assert both["q_c"].shape == (nz, 2 * b)
+        assert torch.allclose(both["q_c"], torch.cat([h0["q_c"], h1["q_c"]], dim=1), atol=1.0e-6)
+        assert torch.allclose(both["precip_rain"], torch.cat([h0["precip_rain"], h1["precip_rain"]], dim=0), atol=1.0e-6)
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()
