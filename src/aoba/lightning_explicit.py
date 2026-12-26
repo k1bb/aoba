@@ -1596,6 +1596,7 @@ def step_ossp_distilled_lightning(
     teacher_only: bool = False,
     precomputed_teacher_out: tuple[LightningDiagnostics, ExplicitLightningState | None] | None = None,
     n_base_cohort: int | None = None,
+    strat_mask: torch.Tensor | None = None,
 ) -> tuple[LightningDiagnostics, ExplicitLightningState | None]:
     """Run genuine full-res 2 km CRM lightning on OSSP teacher cells & distill onto student cells.
 
@@ -1853,7 +1854,11 @@ def step_ossp_distilled_lightning(
         min_dwell = 2 if use_explicit else 1
         assert distill_state.slot_dwell_age is not None
         mature_f = (distill_state.slot_dwell_age >= min_dwell).to(torch.float32)
-        if n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
+        if strat_mask is not None and int(strat_mask.numel()) == n_t:
+            base_mask_f = strat_mask.to(device=dev, dtype=torch.float32)
+            all_valid_t = mature_f * base_mask_f
+            all_valid_t = torch.where(all_valid_t.sum() > 0.5, all_valid_t, mature_f)
+        elif n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
             base_mask_f = (torch.arange(n_t, device=dev) < int(n_base_cohort)).to(torch.float32)
             all_valid_t = mature_f * base_mask_f
             all_valid_t = torch.where(all_valid_t.sum() > 0.5, all_valid_t, mature_f)
@@ -2252,7 +2257,11 @@ def step_ossp_distilled_lightning(
             n_dep_lnox_cell=fl_t,
         )
 
-        if n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
+        if strat_mask is not None and int(strat_mask.numel()) == n_t:
+            base_mask_f = strat_mask.to(device=dev, dtype=torch.float32)
+            all_valid_t = mature_f * base_mask_f
+            all_valid_t = torch.where(all_valid_t.sum() > 0.5, all_valid_t, mature_f)
+        elif n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
             base_mask_f = (torch.arange(n_t, device=dev) < int(n_base_cohort)).to(torch.float32)
             all_valid_t = mature_f * base_mask_f
             all_valid_t = torch.where(all_valid_t.sum() > 0.5, all_valid_t, mature_f)
@@ -2321,7 +2330,11 @@ def step_ossp_distilled_lightning(
         # 4. Zero-sync fixed-shape push of teacher samples into all-sky & top-k active-storm Hurdle buffers
         min_dwell = 2 if use_explicit else 1
         mature_f = (distill_state.slot_dwell_age >= min_dwell).to(torch.float32)
-        if n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
+        if strat_mask is not None and int(strat_mask.numel()) == n_t:
+            base_mask_f = strat_mask.to(device=dev, dtype=torch.float32)
+            all_valid_t = mature_f * base_mask_f
+            all_valid_t = torch.where(all_valid_t.sum() > 0.5, all_valid_t, mature_f)
+        elif n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
             base_mask_f = (torch.arange(n_t, device=dev) < int(n_base_cohort)).to(torch.float32)
             all_valid_t = mature_f * base_mask_f
             all_valid_t = torch.where(all_valid_t.sum() > 0.5, all_valid_t, mature_f)

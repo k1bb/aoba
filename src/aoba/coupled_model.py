@@ -1585,7 +1585,15 @@ def _estimate_student_re_liq(
         else:
             ccn_cm3 = ccn_cm3.expand(nz, m_sub)
         ccn_m3 = ccn_cm3 * 1.0e6
-    nc_est = torch.clamp(ccn_m3, min=1.5e7, max=6.0e8) / torch.clamp(rho_c, min=0.05)
+    # Match Teacher microphysics_6class.py (32-600 cm^-3 with pressure-weighted background floor)
+    p_rat = torch.clamp(rho_c * (C.R_D * 270.0 / 101325.0), min=0.05, max=1.05)
+    is_ocn_e = is_ocean_sub.to(dtype=rho_c.dtype).view(1, m_sub)
+    ccn_bg_cm3 = 0.65 * (is_ocn_e * 42.0 + (1.0 - is_ocn_e) * 105.0) * torch.pow(p_rat, 1.8)
+    if q_dust_cell_sl is not None:
+        qd_sub_bg = _cell_to_sub(q_dust_cell_sl, n_cells, n_sub)
+        ccn_bg_cm3 = ccn_bg_cm3 + 0.35 * CCN_DUST_SCALE_CM3 * torch.clamp(qd_sub_bg * 1.0e7, 0.0, 5.0)
+    ccn_m3_eff = torch.maximum(ccn_m3, ccn_bg_cm3 * 1.0e6)
+    nc_est = torch.clamp(ccn_m3_eff, min=3.2e7, max=6.0e8) / torch.clamp(rho_c, min=0.05)
     re_l, _ = diagnose_cloud_effective_radii(
         rho_c, qc_c, qc_c, nc_est, None,
         re_liq_fallback=re_liq_fallback, re_ice_fallback=60.0,
@@ -3832,6 +3840,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
             teacher_only=True,
             precomputed_teacher_out=pend["lt_pre"],
             n_base_cohort=pend.get("n_base_lt"),
+            strat_mask=pend.get("strat_mask_lt"),
         )
 
 
@@ -7768,6 +7777,7 @@ def step_aoba_model(
         if has_aero_adv else ()
     )
     n_aero_adv = len(_aero_adv_names)
+    has_bc_phil_adv = bool(has_aero_adv and getattr(model.aerosols, "f_bc_phil", None) is not None)
     has_o3_adv = bool(str(cfg.o3_mode).strip().lower() == "prognostic" and model.ozone is not None)
     has_nox_adv = bool(model.meso_nox is not None)
     has_co2_adv = bool(
@@ -7865,7 +7875,7 @@ def step_aoba_model(
             k_eff = 1
 
     _adv_idx_key = (
-        has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv,
+        has_dust_adv, has_aero_adv, has_bc_phil_adv, has_o3_adv, has_nox_adv,
         has_co2_adv, has_iso_adv, has_iso_qp_adv, has_gcrm_6c_adv, has_gcrm_2m_adv, n_aero_adv,
     )
     _adv_part_cached = model.rad_cache.get("_adv_trop_part_cache")
@@ -7880,6 +7890,9 @@ def step_aoba_model(
         if has_aero_adv:
             _passive_s.update(range(_iq_s, _iq_s + n_aero_adv))
             _iq_s += n_aero_adv
+        if has_bc_phil_adv:
+            _passive_s.add(_iq_s)
+            _iq_s += 1
         if has_o3_adv:
             _passive_s.add(_iq_s)
             _iq_s += 1
@@ -8273,6 +8286,9 @@ def step_aoba_model(
         if has_aero_adv:
             opt_out.extend(q_adv[iq : iq + n_aero_adv])
             iq += n_aero_adv
+        if has_bc_phil_adv:
+            opt_out.append(q_adv[iq].clamp_(min=0.0))
+            iq += 1
         if has_o3_adv:
             opt_out.append(q_adv[iq] if chem_phase in (1, 2) else q_adv[iq].clamp_(min=1.0e-10, max=4.0e-5))
             iq += 1
@@ -8335,6 +8351,8 @@ def step_aoba_model(
         hdyn_in.extend([atmos.q_dust_fine, atmos.q_dust_coarse])
     if has_aero_adv:
         hdyn_in.extend([getattr(model.aerosols, n) for n in _aero_adv_names])
+    if has_bc_phil_adv:
+        hdyn_in.append(torch.clamp(model.aerosols.q_bc, min=0.0) * torch.clamp(model.aerosols.f_bc_phil, 0.0, 1.0))
     if has_o3_adv:
         hdyn_in.append(model.ozone.o3_vmr)
     if has_nox_adv:
@@ -8425,6 +8443,17 @@ def step_aoba_model(
         for j_a, n_a in enumerate(_aero_adv_names):
             setattr(model.aerosols, n_a, hdyn_out[oi + j_a])
         oi += n_aero_adv
+    if has_bc_phil_adv:
+        _qbc_post_adv = model.aerosols.q_bc
+        _qbcp_post_adv = hdyn_out[oi]
+        model.aerosols.f_bc_phil.copy_(
+            torch.where(
+                _qbc_post_adv > 1.0e-20,
+                torch.clamp(_qbcp_post_adv / torch.clamp(_qbc_post_adv, min=1.0e-20), 0.0, 1.0),
+                model.aerosols.f_bc_phil,
+            )
+        )
+        oi += 1
     if has_o3_adv:
         model.ozone.o3_vmr = hdyn_out[oi]
         oi += 1
@@ -9209,6 +9238,11 @@ def step_aoba_model(
                                 setattr(sub_c, ak, av)
                             dthm_t_ls = _shadow_ls_scale * dthm_t_i
                             dqn_t_ls = _shadow_ls_scale * dqn_t_i
+                            if k_top_crm_sp is not None and 0 < int(k_top_crm_sp) < int(dthm_t_ls.shape[0]):
+                                dthm_t_ls = dthm_t_ls.clone()
+                                dqn_t_ls = dqn_t_ls.clone()
+                                dthm_t_ls[k_top_crm_sp:] = 0.0
+                                dqn_t_ls[k_top_crm_sp:] = 0.0
                             rho_tp, thm_tp, qn_tp, qp_tp, qc_tp, qi_tp, qv_tp, qke_tp = _reanchor_and_pre_means_shadow_crm(
                                 sub_c, arho_t, athm_t, aqv_t, aqc_t, aqi_t, aqp_t, uhn_t, vhn_t,
                                 dthm_t_ls, dqn_t_ls, k_top_crm=k_top_crm_sp,
@@ -9405,7 +9439,8 @@ def step_aoba_model(
                         if _has_dust_t:
                             _async_tea_in.append(atmos.q_dust.index_select(1, t_idx).contiguous())
                         if _has_ccn_t:
-                            _async_tea_in.append(ccn_aero_cell)
+                            assert ccn_aero_cell is not None
+                            _async_tea_in.append(ccn_aero_cell.index_select(0, t_idx))
                         if _has_ccn3d_t:
                             _async_tea_in.append(ccn_aero_3d.index_select(1, t_idx).contiguous())
                         if _has_inp_bc_t:
@@ -9587,6 +9622,7 @@ def step_aoba_model(
                             "lt_pre": _lt_pre_res,
                             "cohort": (t_idx, s_idx, n_pool_act),
                             "n_base_lt": getattr(model.crm_distill, "last_n_base", None),
+                            "strat_mask_lt": _get_pool_strat_mask(pool, model.crm_distill, n_pool_act, t_idx.device),
                             "rho_h": atmos.rho_d,
                             "thm_h": atmos.theta_m,
                             "qv_h": atmos.q_v,
@@ -9713,6 +9749,11 @@ def step_aoba_model(
                         setattr(sub_c, ak, av)
                     dthm_t_ls = _shadow_ls_scale * dthm_i[:, t_idx_i]
                     dqn_t_ls = _shadow_ls_scale * dqn_i[:, t_idx_i]
+                    if k_top_crm_sp is not None and 0 < int(k_top_crm_sp) < int(dthm_t_ls.shape[0]):
+                        dthm_t_ls = dthm_t_ls.clone()
+                        dqn_t_ls = dqn_t_ls.clone()
+                        dthm_t_ls[k_top_crm_sp:] = 0.0
+                        dqn_t_ls[k_top_crm_sp:] = 0.0
                     rho_tp, thm_tp, qn_tp, qp_tp, qc_tp, qi_tp, qv_tp, qke_tp = _reanchor_and_pre_means_shadow_crm(
                         sub_c,
                         arho_i[:, t_idx_i], athm_i[:, t_idx_i],
@@ -10119,6 +10160,11 @@ def step_aoba_model(
                     if shadow_pool:
                         dthm_t_ls = _shadow_ls_scale * dthm_ls[:, t_idx]
                         dqn_t_ls = _shadow_ls_scale * dqn_ls[:, t_idx]
+                        if k_top_crm_sp is not None and 0 < int(k_top_crm_sp) < int(dthm_t_ls.shape[0]):
+                            dthm_t_ls = dthm_t_ls.clone()
+                            dqn_t_ls = dqn_t_ls.clone()
+                            dthm_t_ls[k_top_crm_sp:] = 0.0
+                            dqn_t_ls[k_top_crm_sp:] = 0.0
                         rho_t_pre, thm_t_pre, qn_t_pre, qp_t_pre, qc_t_pre, qi_t_pre, qv_t_pre, qke_t_pre = _reanchor_and_pre_means_shadow_crm(
                             sub_crm_t,
                             atmos.rho_d[:, t_idx], atmos.theta_m[:, t_idx],
@@ -12111,6 +12157,9 @@ def step_aoba_model(
                 any_slot_rotated=(bool(getattr(pool, "_rotated_last_sync", True)) if has_pool else True),
                 student_only=_use_split_lt,
                 n_base_cohort=getattr(model.crm_distill, "last_n_base", None),
+                strat_mask=_get_pool_strat_mask(
+                    pool if has_pool else None, model.crm_distill, int(lt_t_idx.numel()), lt_t_idx.device
+                ),
             )
         elif _lscheme == "explicit_bulk":
             from aoba.lightning_explicit import (
@@ -12561,7 +12610,7 @@ def step_aoba_model(
             mu0_i, mu0s_i, cn_gpu_i = inp[p : p + 3]; p += 3
             rn_s_i, sn_s_i, rn_c_i, sn_c_i = inp[p : p + 4]; p += 4
             u0_s_i, v0_s_i, r0_s_i, qv0_s_i, lai_e_i = inp[p : p + 5]; p += 5
-            ust_s_i, fsnow_s_i, z0m_s_i, ddisp_s_i = inp[p : p + 4]; p += 4
+            ust_s_i, fsnow_s_i, z0m_s_i, ddisp_s_i, buoy_s_i = inp[p : p + 5]; p += 5
             evap_s_i, shf_s_i, gpp_s_i, trad_s_i, fice_s_i = inp[p : p + 5]; p += 5
             albvd_i, albvf_i, albnd_i, albnf_i, emiss_i = inp[p : p + 5]; p += 5
             sw1d_s_i, sw1f_s_i, sw2d_s_i, sw2f_s_i, lwd_s_i = inp[p : p + 5]; p += 5
@@ -12676,7 +12725,7 @@ def step_aoba_model(
                     f_water_sub=_f_water_du,
                     soil_sand_top=sfc_sub.soil_sand[0] if sfc_sub.soil_sand is not None else None,
                     soil_clay_top=sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None,
-                    buoy_flux_sub=buoy_s_i if "buoy_s_i" in locals() else None,
+                    buoy_flux_sub=buoy_s_i,
                 )
                 f_du_ec = _sub_to_cell(f_du_s, nc, n_sub)
                 dm_du = torch.clamp(arho_i * atmos.dz_c, min=0.0)
@@ -12803,7 +12852,7 @@ def step_aoba_model(
                     q_dust_3d=(qdt_o if _do_dust else None),
                     water_flux=(flux_iso_i if bool(cfg.enable_aerosol_convective_transport) else None),
                     rainout_flux=(flux_iso_i if bool(cfg.enable_aerosol_rainout) else None),
-                    use_ccn_loft=(not bool(cfg.enable_aerosol_convective_transport)),
+                    use_ccn_loft=(not (bool(cfg.enable_aerosol_convective_transport) and flux_iso_i is not None)),
                     dust_budget_kgm2s=du_budget_o,
                 )
             if _do_snow_bc:
@@ -12908,7 +12957,7 @@ def step_aoba_model(
             mu0, mu0_sub, crossed_noon_gpu,
             rain_new_sub, snow_new_sub, rain_new, snow_new,
             u_sub_0, v_sub_0, rho_sub_0, qv_sub_0, lai_exp_sub,
-            sfc_diag_sub.u_star, sfc_diag_sub.f_snow_land, sfc_diag_sub.z0m, sfc_diag_sub.d_disp,
+            sfc_diag_sub.u_star, sfc_diag_sub.f_snow_land, sfc_diag_sub.z0m, sfc_diag_sub.d_disp, sfc_diag_sub.buoy_flux,
             sfc_diag_sub.evap, sfc_diag_sub.shf, sfc_diag_sub.gpp, sfc_diag_sub.t_rad_sfc, sfc_diag_sub.f_seaice,
             sfc_diag_sub.alb_vis_dir, sfc_diag_sub.alb_vis_dif, sfc_diag_sub.alb_nir_dir, sfc_diag_sub.alb_nir_dif, sfc_diag_sub.emiss_sfc,
             sw1_dir_sub, sw1_dif_sub, sw2_dir_sub, sw2_dif_sub, lw_dn_sub,
@@ -13652,7 +13701,7 @@ def step_aoba_model(
                 enable_mam4_aerosols=bool(getattr(cfg, "enable_mam4_aerosols", False)),
                 water_flux=(flux_iso if bool(cfg.enable_aerosol_convective_transport) else None),
                 rainout_flux=(flux_iso if bool(cfg.enable_aerosol_rainout) else None),
-                use_ccn_loft=(not bool(cfg.enable_aerosol_convective_transport)),
+                use_ccn_loft=(not (bool(cfg.enable_aerosol_convective_transport) and flux_iso is not None)),
                 dust_budget_kgm2s=dust_budget_cell,
             )
         # 8b-2. SNICAR Snow/Sea-Ice BC + Dust Albedo Darkening (Flanner et al., 2007, 2009)

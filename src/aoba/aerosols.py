@@ -957,6 +957,20 @@ def _plume_four_species(
     r_bc = PLUME_R_INSOLUBLE + (PLUME_R_SOLUBLE - PLUME_R_INSOLUBLE) * phil
     r_oc = PLUME_R_INSOLUBLE + (PLUME_R_SOLUBLE - PLUME_R_INSOLUBLE) * oc_phil
     sol = torch.full_like(like, PLUME_R_SOLUBLE)
+    if aero.f_bc_phil is not None:
+        q_bc_phil = torch.clamp(aero.q_bc, min=0.0) * torch.clamp(aero.f_bc_phil, 0.0, 1.0)
+        q_new, wet = aerosol_plume_transport(
+            torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc, q_bc_phil], dim=0),
+            rho_d, dz_c, water_flux,
+            torch.stack([sol, sol, r_bc, r_oc, r_bc], dim=0),
+        )
+        aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc, q_bc_phil_new = q_new.unbind(0)
+        aero.f_bc_phil = torch.where(
+            aero.q_bc > 1.0e-20,
+            torch.clamp(q_bc_phil_new / torch.clamp(aero.q_bc, min=1.0e-20), 0.0, 1.0),
+            aero.f_bc_phil,
+        )
+        return wet[:4]
     q_new, wet = aerosol_plume_transport(
         torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0), rho_d, dz_c, water_flux,
         torch.stack([sol, sol, r_bc, r_oc], dim=0),

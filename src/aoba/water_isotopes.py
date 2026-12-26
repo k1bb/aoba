@@ -214,7 +214,7 @@ def equilibrium_fractionation_factors(
     a_id_eq = torch.exp(16288.0 * inv_t2 - 0.0934)
 
     # Jouzel & Merlivat (1984) supersaturation kinetic factor for ice crystal deposition
-    s_ice = 1.0 + 0.0042 * torch.clamp(C.T_FREEZE - t, min=0.0, max=60.0)
+    s_ice = 1.0 + ISO_ICE_SUPERSAT_SLOPE * torch.clamp(C.T_FREEZE - t, min=0.0, max=60.0)
     a_i18 = a_i18_eq * (s_ice / (1.0 + a_i18_eq * (s_ice - 1.0) * DIFF_RATIO_18O))
     a_id = a_id_eq * (s_ice / (1.0 + a_id_eq * (s_ice - 1.0) * DIFF_RATIO_HDO))
 
@@ -1018,7 +1018,7 @@ def _step_convective_isotopes_core(
         w_a = w_o + w_s
         x_p = torch.where(w_a > 1.0e-12, (q_out * dm * x_c + a_pl + a_s) / torch.clamp(w_a, min=1.0e-12), x_v)
         ap_fall = p_fall * x_p
-        qp_iso_new = torch.clamp(q_p_new, min=0.0) * (1.0 + x_p) if q_p_new is not None and qp_iso is not None else None
+        qp_iso_new = torch.clamp(q_p_new, min=0.0) * torch.clamp(1.0 + x_p, min=0.0) if q_p_new is not None and qp_iso is not None else None
         p, ap = z0, z0
         x_new = x_v.clone()
         for k in range(nz - 1, -1, -1):
@@ -1275,12 +1275,18 @@ def step_water_isotopes(
             iso.q_p_18o, iso.q_p_hdo = out[8], out[9]
     elif has_qp:
         assert q_p_old is not None and q_p_new is not None
-        old_s, qn_s = torch.clamp(q_p_old, min=1.0e-12), torch.clamp(q_n, min=1.0e-12)
+        qp_0 = torch.clamp(q_p_old, min=0.0)
         qp_1 = torch.clamp(q_p_new, min=0.0)
-        iso.q_p_18o, iso.q_p_hdo = (
-            qp_1 * torch.where(q_p_old > 1.0e-12, qp_i / old_s, qn_i / qn_s)
-            for qp_i, qn_i in ((iso.q_p_18o, out[0]), (iso.q_p_hdo, out[1]))
-        )
+        old_s, qn_s = torch.clamp(qp_0, min=1.0e-12), torch.clamp(q_n, min=1.0e-12)
+        dq_pos = torch.clamp(qp_1 - qp_0, min=0.0)
+        new_qp_isos = []
+        for qp_i, qn_i in ((iso.q_p_18o, out[0]), (iso.q_p_hdo, out[1])):
+            r_n = torch.clamp(qn_i / qn_s, min=0.0)
+            r_p = torch.where(qp_0 > 1.0e-12, torch.clamp(qp_i / old_s, min=0.0), r_n)
+            # When q_p grows without water_flux, newly suspended precip enters at current R_n (never stale R_p);
+            # when q_p shrinks, remaining q_p retains its own ratio R_p.
+            new_qp_isos.append(torch.where(qp_1 >= qp_0, torch.clamp(qp_i, min=0.0) + dq_pos * r_n, qp_1 * r_p))
+        iso.q_p_18o, iso.q_p_hdo = new_qp_isos[0], new_qp_isos[1]
     (
         iso.q_n_18o, iso.q_n_hdo, iso.d18o_precip_permil, iso.dd_precip_permil, iso.dexcess_permil,
         iso.d18o_snow_permil, iso.dd_snow_permil, iso.snow_iso_weight,

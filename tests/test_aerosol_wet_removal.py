@@ -392,3 +392,25 @@ def test_lightning_student_act_gate_aligns_train_and_eval() -> None:
         pred = ds.net(x)
         eff = torch.log1p(gate * torch.expm1(torch.clamp(F.softplus(pred[:, 1]), max=9.0)))
     assert float((eff - y).abs().max().item()) < 0.15, eff
+
+
+def test_plume_transport_preserves_f_bc_phil_in_clean_air() -> None:
+    """Verify aged hydrophilic BC lifted by the convective plume retains f_bc_phil > 0.5 into clean air."""
+    from aoba.aerosols import _plume_four_species
+
+    dev = _DEVS[0]
+    nz, nc = 12, 2
+    dz, _, rho = _column(nz, nc, dev)
+    wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+    wf[1, 0, :] = 0.25 * rho[0] * dz[0]
+    wf[1, 1, :] = 0.25 * rho[1] * dz[1]
+    aero = init_natural_aerosol_state(nz, nc, dev)
+    aero.q_bc = torch.zeros((nz, nc), device=dev)
+    aero.q_bc[0, :] = 1.0e-9
+    aero.f_bc_phil = torch.zeros((nz, nc), device=dev)
+    aero.f_bc_phil[0, :] = 0.90
+    bc_phil_mean = torch.full((nc,), 0.90, device=dev)
+    _plume_four_species(aero, rho, dz, wf, bc_phil_mean)
+    assert float(aero.q_bc[1, 0].item()) > 1.0e-11
+    assert float(aero.f_bc_phil[1, 0].item()) > 0.85
+

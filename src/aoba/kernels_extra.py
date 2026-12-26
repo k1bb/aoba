@@ -13181,8 +13181,8 @@ kernel void crm_pool_reanchor_pre_tg(
     }
     float rho_tp = sm0[0] * inv_sc;
     float inv_rtp = 1.0f / max(rho_tp, 1.0e-8f);
-    float thm_tp = (sm1[0] * inv_sc) * inv_rtp + dt * dthm_ls[hk];
-    float qn_tp = max((sm2[0] * inv_sc) * inv_rtp + dt * dqn_ls[hk], 0.0f);
+    float thm_tp = (sm1[0] * inv_sc) * inv_rtp + (is_locked ? 0.0f : (dt * dthm_ls[hk]));
+    float qn_tp = max((sm2[0] * inv_sc) * inv_rtp + (is_locked ? 0.0f : (dt * dqn_ls[hk])), 0.0f);
     float qp_tp = max((sm3[0] * inv_sc) * inv_rtp, 0.0f);
 
     threadgroup_barrier(mem_flags::mem_threadgroup);

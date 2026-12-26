@@ -12553,7 +12553,7 @@ kernel void water_isotopes_conv_col(
             float w_c = WF(6u, k) * dmk[k];
             float w_v = max(max(q_n[k * nc + c] - max(WF(6u, k) - WF(7u, k), 0.0f), 0.0f) - WF(9u, k), 0.0f) * dmk[k];
             float den_c = w_v + (1.0f + am1) * w_c;
-            xk[k] = (den_c > 1.0e-13f * dmk[k]) ? ((a_tot[k] - am1 * w_c) / den_c) : 0.0f;
+            xk[k] = (den_c > 1.0e-13f * dmk[k]) ? max((a_tot[k] - am1 * w_c) / den_c, -1.0f) : 0.0f;
             xc_out[k] = (1.0f + am1) * xk[k] + am1;
         }
         float p = 0.0f;
@@ -12590,7 +12590,7 @@ kernel void water_isotopes_conv_col(
             }
             float w_a = w_o + w_susp;
             float x_p = (w_a > 1.0e-12f) ? ((w_s * xc_out[k] + a_pl[k] + a_susp) / w_a) : xk[k];
-            if (has_qp) qp_iso[i_qp] = max(qp_host[plane + ulong(idx)], 0.0f) * (1.0f + x_p);
+            if (has_qp) qp_iso[i_qp] = max(qp_host[plane + ulong(idx)], 0.0f) * max(1.0f + x_p, 0.0f);
             float cld = max(WF(6u, k) - WF(7u, k), 0.0f);  // cloud that stays in the layer
             float q_vn = max(q_n[idx] - cld, 0.0f);
             p += pf;
@@ -12629,7 +12629,7 @@ kernel void water_isotopes_conv_col(
             }
             // Vapor and the cloud that stays are carried on as one
             x_n = (q_vn * x_n + cld * xc_out[k]) / max(q_vn + cld, 1.0e-15f);
-            q_io[idx] = (1.0f + x_n) * max(q_n[idx], 0.0f);
+            q_io[idx] = max(1.0f + x_n, 0.0f) * max(q_n[idx], 0.0f);
         }
         x_prec[s] = ap / max(p, 1.0e-12f);
     }

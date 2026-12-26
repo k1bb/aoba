@@ -1595,3 +1595,31 @@ def test_suspended_precipitation_isotopes_are_transported_with_q_p(tmp_path, mon
     tol = 2.0e-5 * float(qp0.max())
     assert float((q18 - 0.97 * qp0).abs().max()) < tol and float((qd - 0.80 * qp0).abs().max()) < tol
     assert unexplained[0] < 1.0e-5
+
+
+def test_iso_ice_supersat_slope_and_qp_no_flux_growth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify equilibrium_fractionation_factors reads ISO_ICE_SUPERSAT_SLOPE and no-flux q_p growth uses live R_n."""
+    t = torch.tensor([240.0], dtype=torch.float64)
+    a18_base, _, _, _ = wi.equilibrium_fractionation_factors(t)
+    monkeypatch.setattr(wi, "ISO_ICE_SUPERSAT_SLOPE", 0.0)
+    a18_nosup, _, _, _ = wi.equilibrium_fractionation_factors(t)
+    assert float((a18_base - a18_nosup).abs().item()) > 1.0e-4
+
+    nz, nc = 4, 1
+    qn = torch.full((nz, nc), 5.0e-3, dtype=torch.float64)
+    iso = wi.init_water_isotope_state(qn)
+    qp0 = torch.full((nz, nc), 1.0e-5, dtype=torch.float64)
+    qp1 = torch.full((nz, nc), 5.0e-5, dtype=torch.float64)
+    iso.q_p_18o = 0.50 * qp0  # stale depleted suspended precip
+    iso.q_p_hdo = 0.50 * qp0
+    z0 = torch.zeros((nc,), dtype=torch.float64)
+    wi.step_water_isotopes(
+        iso, qn, torch.full((nz, nc), 285.0, dtype=torch.float64),
+        torch.ones((nz, nc), dtype=torch.float64), torch.full((nz, nc), 500.0, dtype=torch.float64),
+        torch.ones((nc,), dtype=torch.long), torch.full((nc,), 285.0, dtype=torch.float64),
+        z0, z0, z0, 720.0, qn_old=qn, q_p_old=qp0, q_p_new=qp1,
+    )
+    r_n18 = float((iso.q_n_18o[0, 0] / qn[0, 0]).item())
+    expected_qp18 = float(0.50 * qp0[0, 0] + (qp1[0, 0] - qp0[0, 0]) * r_n18)
+    assert abs(float(iso.q_p_18o[0, 0].item()) - expected_qp18) < 1.0e-10
+
