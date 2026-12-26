@@ -2521,6 +2521,17 @@ $$
 
 埋め込み CRM（二重周期 2D/3D Arakawa C-grid / Charney–Phillips、水平格子間隔 $\Delta x = \Delta y$ は `[grid] crm_dx` で設定・既定 $2\ \mathrm{km}$）は親格子と同一の RK3–HEVI 圧縮性 Euler 方程式を解く。水平運動量移流には 3 次 Wicker–Skamarock 上風バイアス流束差分法を、$\theta_m$ には 4 次中心＋$0.25$ 上風散逸を、全スカラー移流には 3D Zalesak FCT（水平・鉛直 4 次高次流束）を用いる。水平サブグリッド乱流には第 6.4 節の 3D Smagorinsky–Lilly SGS（軽量な背景数値粘性 $\nu_{\mathrm{bg}} = 0.001\,\Delta x\Delta y/10$ と陽的 CFL 拡散上限 $\nu_{\max} = 0.12 / [\Delta t_{\mathrm{sub}}(\Delta x^{-2} + \mathbb{I}_{N_y > 1}\Delta y^{-2})]$ を含む）を、鉛直乱流には第 6.3 節の MYNN 2.5 を適用する。
 
+既定では、トレーサーの高次流束 $\mathbf{F}_H$ をステップ初めの値 $q^n$ から作り、Zalesak (1979) の単調性の制限をかける。中心差分の流束による前進 1 段の積分は、CRM の移動座標に対する風速 $U$ について約 $U^2\Delta t/2$ の負の拡散をもち、格子を横切って運ばれる波を強める。`enable_crm_rk3_tracer_transport = true`（3D のみ、既定 false）では、$\mathbf{F}_H$ を Wicker and Skamarock (2002) の RK3 の第 3 段で評価し、制限は負値だけを防ぐ:
+
+$$
+\begin{aligned}
+\rho^{(s)} q^{(s)} &= \rho_d^{n} q^{n} - \frac{\Delta t}{4 - s}\,\nabla\!\cdot\mathbf{F}_H\big(q^{(s-1)}\big), \qquad \rho^{(s)} = \rho_d^{n} + \frac{\rho_d^{n+1} - \rho_d^{n}}{4 - s}, \qquad s = 1, 2, \quad q^{(0)} = q^{n}, \\
+\rho_d^{n+1} q^{n+1} &= \rho_d^{n+1} q^{\mathrm{td}} - \Delta t\,\nabla\!\cdot\Big[C\,\Big(\mathbf{F}_H\big(q^{(2)}\big) - \mathbf{F}_L\big(q^{n}\big)\Big)\Big], \qquad q^{\max} = \infty, \quad q^{\min} = 0
+\end{aligned} \tag{8.7j}
+$$
+
+ここで $\mathbf{F}_L$ は風上流束、$q^{\mathrm{td}}$ は風上解、$C$ は Zalesak の補正係数である。カラム質量は丸め誤差の範囲で保存される。
+
 高速平均風による水平移流 CFL 制約を緩和するため、サブサイクル前に各親カラムで厳密なガリレイ並進速度 $(\bar{u}_k, \bar{v}_k)$ を差し引き（水平 CFL が渦速度 $\mathbf{u}'_h = \mathbf{u}_h - \overline{\mathbf{u}}_h$ のみに依存するようにし）、積分後に復元する。次元整合コリオリ項は 3D のみ水平摂動風 $(u', v')$ に作用する（1D/2D では無効）。高高度上端（$z_{\mathrm{top}} > 36\ \mathrm{km}$）の SP 実行時は、CRM 力学・MYNN・雲微物理を $k_{\mathrm{top,crm}} = \min\{k : \zeta_{w,k} \ge 28\ \mathrm{km}\}$ までの `[0 : k_top_crm]`（64 層 $90\ \mathrm{km}$ 格子で $k_{\mathrm{top,crm}} = 44$, $\zeta_{w,44} = 28.011\ \mathrm{km}$）に限定し、剛体リッド $w_{k_{\mathrm{lid}}} = 0$、$z_{\mathrm{sb}} = \max(z_{\mathrm{lid}} - 7000\ \mathrm{m}, 0.72 z_{\mathrm{lid}})$ 以高の $7\ \mathrm{km}$ 2 乗型摂動限定レイリースポンジ（$\tau_{\mathrm{lid}} = 600\ \mathrm{s}$）、$k_{\mathrm{lid}}$ 以高の静穏親格子＋放射前進、およびスポンジ基底直下での解像された上向き重力波応力抽出 $\boldsymbol{\tau}_{\mathrm{lid}}$ を行う：
 
 $$

@@ -168,7 +168,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
 
     expected = [
         ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 95),
-        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 79),
+        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 81),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 18),
         ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 39),
     ]
@@ -189,6 +189,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
     assert "scvt_fast_edge_k8" in spec_names_by_mod["kernels_extra"]
     assert "crm_2d_fct_simd_11_48_shared" in spec_names_by_mod["kernels_extra"]
     assert "conv_cmt_col" in spec_names_by_mod["kernels_extra"]
+    assert {"crm_3d_fct_rk3_delta", "crm_3d_fct_rk3_flux_add"} <= set(spec_names_by_mod["kernels_extra"])
     assert "ogcm_fct_prep_qp" in spec_names_by_mod["kernels_physics"]
     assert "scvt_rk3_prep_cell_tz8" in spec_names_by_mod["kernels_physics"]
     assert "meso_mol_ke_heat_cell" in spec_names_by_mod["kernels_physics"]

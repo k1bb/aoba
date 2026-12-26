@@ -2523,6 +2523,17 @@ $$
 
 The embedded CRM (doubly periodic 2D/3D Arakawa C-grid / Charney–Phillips, configurable horizontal spacing $\Delta x = \Delta y$ via `[grid] crm_dx`, default $2\ \mathrm{km}$) integrates the same RK3–HEVI compressible Euler equations as the host. Horizontal momentum advection uses the third-order Wicker–Skamarock upwind-biased flux difference, $\theta_m$ uses fourth-order centered plus $0.25$ upwind dissipation, and all scalar tracers use 3D Zalesak FCT (fourth-order horizontal and vertical high-order fluxes). Horizontal subgrid turbulence uses the 3D Smagorinsky–Lilly SGS scheme of Section 6.4 with light background numerical viscosity $\nu_{\mathrm{bg}} = 0.001\,\Delta x\Delta y/10$ subject to the explicit CFL diffusivity cap $\nu_{\max} = 0.12 / [\Delta t_{\mathrm{sub}}(\Delta x^{-2} + \mathbb{I}_{N_y > 1}\Delta y^{-2})]$, and vertical turbulence uses the MYNN 2.5 scheme of Section 6.3.
 
+By default the high-order tracer fluxes $\mathbf{F}_H$ use the field at the start of the step, $q^n$, with the monotone limit of Zalesak (1979). One forward step with centered fluxes has a negative diffusivity of about $U^2\Delta t/2$, where $U$ is the wind relative to the moving CRM frame, so it amplifies waves carried through the grid. With `enable_crm_rk3_tracer_transport = true` (3D only; default false), $\mathbf{F}_H$ is instead evaluated at the third stage of the Wicker and Skamarock (2002) RK3 scheme, and the limiter only prevents negative values:
+
+$$
+\begin{aligned}
+\rho^{(s)} q^{(s)} &= \rho_d^{n} q^{n} - \frac{\Delta t}{4 - s}\,\nabla\!\cdot\mathbf{F}_H\big(q^{(s-1)}\big), \qquad \rho^{(s)} = \rho_d^{n} + \frac{\rho_d^{n+1} - \rho_d^{n}}{4 - s}, \qquad s = 1, 2, \quad q^{(0)} = q^{n}, \\
+\rho_d^{n+1} q^{n+1} &= \rho_d^{n+1} q^{\mathrm{td}} - \Delta t\,\nabla\!\cdot\Big[C\,\Big(\mathbf{F}_H\big(q^{(2)}\big) - \mathbf{F}_L\big(q^{n}\big)\Big)\Big], \qquad q^{\max} = \infty, \quad q^{\min} = 0
+\end{aligned} \tag{8.7j}
+$$
+
+where $\mathbf{F}_L$ is the upwind flux, $q^{\mathrm{td}}$ the upwind solution, and $C$ the Zalesak correction factor. Column mass is conserved to round-off.
+
 To relax the horizontal advective CFL constraint under strong mean winds, an exact Galilean column-mean translation $(\bar{u}_k, \bar{v}_k)$ is subtracted per host column prior to sub-cycling (so horizontal CFL depends solely on eddy velocity $\mathbf{u}'_h = \mathbf{u}_h - \overline{\mathbf{u}}_h$) and restored afterward. Dimensionally consistent Coriolis forcing acts on horizontal perturbation winds $(u', v')$ in 3D (disabled in 1D/2D). When running in superparameterized mode under a high model top ($z_{\mathrm{top}} > 36\ \mathrm{km}$), CRM dynamics, MYNN turbulence, and microphysics execute strictly over `[0 : k_top_crm]` where $k_{\mathrm{top,crm}} = \min\{k : \zeta_{w,k} \ge 28\ \mathrm{km}\}$ ($k_{\mathrm{top,crm}} = 44$, $\zeta_{w,44} = 28.011\ \mathrm{km}$ on the 64-layer $90\ \mathrm{km}$ grid) with a rigid lid $w_{k_{\mathrm{lid}}} = 0$, a $7\ \mathrm{km}$ quadratic perturbation-only Rayleigh sponge ($\tau_{\mathrm{lid}} = 600\ \mathrm{s}$) above $z_{\mathrm{sb}} = \max(z_{\mathrm{lid}} - 7000\ \mathrm{m}, 0.72 z_{\mathrm{lid}})$, quiescent host-plus-radiation advance above $k_{\mathrm{lid}}$, and resolved upward gravity-wave stress extraction $\boldsymbol{\tau}_{\mathrm{lid}}$ beneath the sponge base:
 
 $$
