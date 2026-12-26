@@ -1595,12 +1595,47 @@ def _estimate_student_re_liq(
         qd_sub_bg = _cell_to_sub(q_dust_cell_sl, n_cells, n_sub)
         ccn_bg_cm3 = ccn_bg_cm3 + 0.35 * CCN_DUST_SCALE_CM3 * torch.clamp(qd_sub_bg * 1.0e7, 0.0, 5.0)
     ccn_m3_eff = torch.maximum(ccn_m3, ccn_bg_cm3 * 1.0e6)
-    nc_est = torch.clamp(ccn_m3_eff, min=3.2e7, max=6.0e8) / torch.clamp(rho_c, min=0.05)
+    nc_est = torch.clamp(ccn_m3_eff, min=1.5e7, max=6.0e8) / torch.clamp(rho_c, min=0.05)
     re_l, _ = diagnose_cloud_effective_radii(
         rho_c, qc_c, qc_c, nc_est, None,
-        re_liq_fallback=re_liq_fallback, re_ice_fallback=60.0,
+        re_liq_fallback=re_liq_fallback, re_ice_fallback=44.0,
     )
     return re_l
+
+
+def _estimate_student_re_ice(
+    rho_c: torch.Tensor,
+    qi_c: torch.Tensor,
+    ni_sub_sl: torch.Tensor | None,
+    re_ice_fallback: float,
+) -> float | torch.Tensor:
+    """Diagnose 2-moment cloud ice effective radius `[um]` on OSSP student columns when `n_i` is available."""
+    if ni_sub_sl is None:
+        return re_ice_fallback
+    _, re_i = diagnose_cloud_effective_radii(
+        rho_c, qi_c, qi_c, None, ni_sub_sl,
+        re_liq_fallback=10.8, re_ice_fallback=re_ice_fallback,
+    )
+    return re_i
+
+
+def _get_tile_ni_for_rad(
+    ni_raw: torch.Tensor | None,
+    col_sel: slice | torch.Tensor,
+    nz: int,
+    m_target: int,
+    *,
+    n_sub: int = 0,
+) -> torch.Tensor | None:
+    """Slice/expand prognostic cloud-ice number `[nz, ...]` to align with `[nz, m_target]`."""
+    if ni_raw is None:
+        return None
+    if ni_raw.ndim == 4 and int(ni_raw.shape[2] * ni_raw.shape[3]) == 1 and m_target > int(ni_raw.shape[1]):
+        n_sub_r = n_sub if n_sub > 1 else max(m_target // max(int(ni_raw.shape[1]), 1), 1)
+        ni_flat = ni_raw.reshape(nz, int(ni_raw.shape[1]), 1).expand(nz, int(ni_raw.shape[1]), n_sub_r).reshape(nz, -1)
+    else:
+        ni_flat = ni_raw.reshape(nz, -1)
+    return ni_flat[:, col_sel]
 
 
 def _slice_rad_arg(arg: Any, sl: Any) -> Any:
@@ -4621,6 +4656,7 @@ def step_aoba_model(
                                 _has_o3_r = o3_prog_cell is not None
                                 _has_ccn3_r = use_2m_re and (ccn_3d_rad is not None)
                                 _has_ccn2_r = use_2m_re and (ccn_2d_rad is not None)
+                                _has_ni_r = use_2m_re and (getattr(crm, "n_i", None) is not None)
 
                                 _rs_in: list[torch.Tensor] = [
                                     rho_crm_flat, thm_crm_flat, qv_crm_flat, qc_crm_flat, qi_crm_flat,
@@ -4643,6 +4679,9 @@ def step_aoba_model(
                                 if _has_ccn2_r:
                                     assert ccn_2d_rad is not None
                                     _rs_in.append(ccn_2d_rad)
+                                if _has_ni_r:
+                                    assert crm.n_i is not None
+                                    _rs_in.append(crm.n_i)
 
                                 _infer_rad_net = model.rad_distill.ema_net if model.rad_distill.ema_net is not None else model.rad_distill.net
                                 _rs_key = (
@@ -4653,7 +4692,7 @@ def step_aoba_model(
                                     nz, nc, n_crm, n_sub, int(atmos.dz_c.data_ptr()),
                                     bool(has_crm_stu_r), bool(_use_crm_qs_r), bool(use_2m_re),
                                     bool(_has_qd_r), bool(_has_tau_r), bool(_has_o3_r),
-                                    bool(_has_ccn3_r), bool(_has_ccn2_r),
+                                    bool(_has_ccn3_r), bool(_has_ccn2_r), bool(_has_ni_r),
                                     round(float(cfg.re_liq_um), 4), round(float(cfg.re_ice_um), 4),
                                 )
                                 _prof_base_r = 14 * nz
@@ -4687,6 +4726,8 @@ def step_aoba_model(
                                     c3_i = inp[idx_r] if _has_ccn3_r else None
                                     if _has_ccn3_r: idx_r += 1
                                     c2_i = inp[idx_r] if _has_ccn2_r else None
+                                    if _has_ccn2_r: idx_r += 1
+                                    ni_raw_i = inp[idx_r] if _has_ni_r else None
                                     crm_rad_cp = copy.copy(crm)
                                     if _use_crm_qs_r:
                                         crm_rad_cp.q_s = qps_i
@@ -4696,7 +4737,16 @@ def step_aoba_model(
                                     qs_i = _get_tile_snow_for_rad(
                                         crm_rad_cp, temp_i, slice(0, m_sub), nz, has_crm_stu=has_crm_stu_r, n_sub=n_sub,
                                     )
-                                    qi_lw_i, re_ic_i = _combine_ice_snow_for_radiation(qi_i, qs_i, cfg.re_ice_um)
+                                    re_ic_base_i = (
+                                        _estimate_student_re_ice(
+                                            r_i, qi_i,
+                                            _get_tile_ni_for_rad(ni_raw_i, slice(0, m_sub), nz, m_sub, n_sub=n_sub),
+                                            cfg.re_ice_um,
+                                        )
+                                        if _has_ni_r
+                                        else cfg.re_ice_um
+                                    )
+                                    qi_lw_i, re_ic_i = _combine_ice_snow_for_radiation(qi_i, qs_i, re_ic_base_i)
                                     re_lc_i = (
                                         _estimate_student_re_liq(
                                             r_i, qc_i, c3_i, c2_i,
@@ -4765,7 +4815,16 @@ def step_aoba_model(
                                 qs_c_sl = _get_tile_snow_for_rad(
                                     crm, temp_c, slice(s0, s1), nz, has_crm_stu=has_crm_stu_r, n_sub=n_sub,
                                 )
-                                qi_lw_c, re_ic_eff = _combine_ice_snow_for_radiation(qi_c, qs_c_sl, cfg.re_ice_um)
+                                re_ic_base = (
+                                    _estimate_student_re_ice(
+                                        rho_c, qi_c,
+                                        _get_tile_ni_for_rad(getattr(crm, "n_i", None), slice(s0, s1), nz, int(temp_c.shape[-1]), n_sub=n_sub),
+                                        cfg.re_ice_um,
+                                    )
+                                    if use_2m_re
+                                    else cfg.re_ice_um
+                                )
+                                qi_lw_c, re_ic_eff = _combine_ice_snow_for_radiation(qi_c, qs_c_sl, re_ic_base)
                                 dz_c_sl = atmos.dz_c[:, c0:c1]
                                 qd_c_sl = q_dust_cell[:, c0:c1] if q_dust_cell is not None else None
                                 tau_c_sl = aero_opt_cell[0][:, c0:c1] if aero_opt_cell is not None else None
@@ -4846,7 +4905,16 @@ def step_aoba_model(
                         qs_sw = _get_tile_snow_for_rad(
                             crm, temp_sw, s_sfc, nz, has_crm_stu=has_crm_stu_w, n_sub=n_sub,
                         )
-                        qi_lw_sw, re_i_sw_eff = _combine_ice_snow_for_radiation(qi_sw, qs_sw, cfg.re_ice_um)
+                        re_i_sw_base = (
+                            _estimate_student_re_ice(
+                                rho_sw, qi_sw,
+                                _get_tile_ni_for_rad(getattr(crm, "n_i", None), s_sfc, nz, int(temp_sw.shape[-1]), n_sub=n_sub),
+                                cfg.re_ice_um,
+                            )
+                            if use_2m_re
+                            else cfg.re_ice_um
+                        )
+                        qi_lw_sw, re_i_sw_eff = _combine_ice_snow_for_radiation(qi_sw, qs_sw, re_i_sw_base)
                         dz_sw = _cell_to_sub(atmos.dz_c[:, s_pool_idx], n_sr, n_sub)
                         qd_sw = _cell_to_sub(q_dust_cell[:, s_pool_idx], n_sr, n_sub) if q_dust_cell is not None else None
                         ao_sw = tuple(_cell_to_sub(a[:, s_pool_idx], n_sr, n_sub) for a in aero_opt_cell) if aero_opt_cell is not None else None
@@ -4929,7 +4997,16 @@ def step_aoba_model(
                     qs_s = _get_tile_snow_for_rad(
                         crm, temp_s, s_sfc, nz, has_crm_stu=has_crm_stu_f, n_sub=n_sub,
                     )
-                    qi_lw_s, re_i_s_eff = _combine_ice_snow_for_radiation(qi_s, qs_s, cfg.re_ice_um)
+                    re_i_s_base = (
+                        _estimate_student_re_ice(
+                            rho_s, qi_s,
+                            _get_tile_ni_for_rad(getattr(crm, "n_i", None), s_sfc, nz, int(temp_s.shape[-1]), n_sub=n_sub),
+                            cfg.re_ice_um,
+                        )
+                        if use_2m_re
+                        else cfg.re_ice_um
+                    )
+                    qi_lw_s, re_i_s_eff = _combine_ice_snow_for_radiation(qi_s, qs_s, re_i_s_base)
                     dz_s = _cell_to_sub(atmos.dz_c[:, s_pool_idx], n_sr, n_sub)
                     qd_s = _cell_to_sub(q_dust_cell[:, s_pool_idx], n_sr, n_sub) if q_dust_cell is not None else None
                     ao_s = tuple(_cell_to_sub(a[:, s_pool_idx], n_sr, n_sub) for a in aero_opt_cell) if aero_opt_cell is not None else None
@@ -5159,7 +5236,11 @@ def step_aoba_model(
                                 sfc_sub.surf_type[s0:s1] == SURF_OCEAN, qd_c_sl,
                                 slice(c0, c1), n_sub, cfg.re_liq_um,
                             )
-                            re_ic = cfg.re_ice_um
+                            re_ic = _estimate_student_re_ice(
+                                rho_c, qi_c,
+                                _get_tile_ni_for_rad(getattr(crm, "n_i", None), slice(s0, s1), nz, int(temp_c.shape[-1]), n_sub=n_sub),
+                                cfg.re_ice_um,
+                            )
                         else:
                             re_lc, re_ic = cfg.re_liq_um, cfg.re_ice_um
                         qs_c_sl = _get_tile_snow_for_rad(
@@ -5242,7 +5323,16 @@ def step_aoba_model(
                     qs_s = _get_tile_snow_for_rad(
                         crm, temp_s, s_sfc, nz, has_crm_stu=has_crm_stu_s, n_sub=n_sub,
                     )
-                    qi_lw_s, re_is_stu = _combine_ice_snow_for_radiation(qi_s, qs_s, cfg.re_ice_um)
+                    re_is_base = (
+                        _estimate_student_re_ice(
+                            rho_s, qi_s,
+                            _get_tile_ni_for_rad(getattr(crm, "n_i", None), s_sfc, nz, int(temp_s.shape[-1]), n_sub=n_sub),
+                            cfg.re_ice_um,
+                        )
+                        if use_2m_re
+                        else cfg.re_ice_um
+                    )
+                    qi_lw_s, re_is_stu = _combine_ice_snow_for_radiation(qi_s, qs_s, re_is_base)
                     x_rs, cp_rs, s_inc_rs = extract_rad_distill_features(
                         pres_s, temp_s, dz_s, rho_s, qv_s, qc_s, qi_lw_s,
                         t_rad_in[s_sfc], alb_vd[s_sfc], alb_vf[s_sfc], alb_nd[s_sfc], alb_nf[s_sfc],
@@ -8807,13 +8897,15 @@ def step_aoba_model(
                     sub_crm.q_g = torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
                     sub_crm.q_p = sub_crm.q_r + sub_crm.q_s + sub_crm.q_g
                 if getattr(sub_crm, "n_c", None) is not None:
+                    from aoba.microphysics import M_MAX_DROP_KG
                     sub_crm.n_c = torch.clamp(
-                        torch.maximum(torch.nan_to_num(sub_crm.n_c, nan=0.0, posinf=1.0e15, neginf=0.0), sub_crm.q_c / 4.2e-12),
+                        torch.maximum(torch.nan_to_num(sub_crm.n_c, nan=0.0, posinf=1.0e15, neginf=0.0), sub_crm.q_c / M_MAX_DROP_KG),
                         min=0.0,
                     )
                 if getattr(sub_crm, "n_i", None) is not None:
+                    from aoba.microphysics import M_MAX_ICE_KG
                     sub_crm.n_i = torch.clamp(
-                        torch.maximum(torch.nan_to_num(sub_crm.n_i, nan=0.0, posinf=1.0e15, neginf=0.0), sub_crm.q_i / 1.6e-10),
+                        torch.maximum(torch.nan_to_num(sub_crm.n_i, nan=0.0, posinf=1.0e15, neginf=0.0), sub_crm.q_i / M_MAX_ICE_KG),
                         min=0.0,
                     )
                 if k_top_crm is not None and 0 < int(k_top_crm) < int(sub_crm.theta_m.shape[0]):
@@ -11368,13 +11460,14 @@ def step_aoba_model(
                 if (not crm.n_i.is_contiguous()) or crm.n_i._base is not None:
                     crm.n_i = crm.n_i.contiguous().clone()
                 inv_rho_sd_n = 1.0 / torch.clamp(atmos.rho_d, min=0.05)
+                from aoba.microphysics import M_MAX_DROP_KG, M_MAX_ICE_KG
                 n_act_4d = (alpha_n_sd * n_act_n * inv_rho_sd_n).unsqueeze(-1).unsqueeze(-1)
                 crm.n_c.mul_(keep_n_sd).add_(torch.where(crm.q_c > 1.0e-7, n_act_4d, 0.0))
-                torch.maximum(crm.n_c, crm.q_c * (1.0 / 4.2e-12), out=crm.n_c)
+                torch.maximum(crm.n_c, crm.q_c * (1.0 / M_MAX_DROP_KG), out=crm.n_c)
                 crm.n_c.clamp_(min=0.0, max=1.0e10)
                 n_inp_4d = (alpha_n_sd * n_inp_n * inv_rho_sd_n).unsqueeze(-1).unsqueeze(-1)
                 crm.n_i.mul_(keep_n_sd).add_(torch.where(crm.q_i > 1.0e-8, n_inp_4d, 0.0))
-                torch.maximum(crm.n_i, crm.q_i * (1.0 / 1.6e-10), out=crm.n_i)
+                torch.maximum(crm.n_i, crm.q_i * (1.0 / M_MAX_ICE_KG), out=crm.n_i)
                 crm.n_i.clamp_(min=0.0, max=1.0e9)
 
             # Commit exact genuine teacher state onto active `t_idx` columns only when NOT in

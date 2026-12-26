@@ -274,19 +274,24 @@ def _diagnose_clearsky_toa_sfc(
         def _s2c(t: torch.Tensor) -> torch.Tensor:
             return t.reshape(nc, -1).mean(dim=-1)
 
-        # Interface pressures and temperatures
+        # Interface pressures and temperatures (geometric mean matching active radiation pass)
         pres_w = torch.empty((nz + 1, nc), device=dev, dtype=dtype)
         temp_w = torch.empty((nz + 1, nc), device=dev, dtype=dtype)
-        pres_w[1:-1] = 0.5 * (pres_c[:-1] + pres_c[1:])
+        pres_w[1:-1] = torch.sqrt(torch.clamp(pres_c[:-1] * pres_c[1:], min=1.0e-6))
         pres_w[0] = pres_c[0] + C.GRAVITY * atmos.rho_d[0] * (1.0 + atmos.q_v[0]) * (atmos.z_c[0] - atmos.z_w[0])
         pres_w[-1] = torch.clamp(pres_c[-1] * 0.5, min=1.0e-3)
         temp_w[1:-1] = 0.5 * (temp_c[:-1] + temp_c[1:])
-        temp_w[0] = t_skin
+        temp_w[0] = temp_c[0]
         temp_w[-1] = temp_c[-1]
 
         s0_eff = max(float(getattr(cfg, "solar_constant", C.SOLAR_CONSTANT)), 1.0)
-        mu0 = torch.clamp(rsdt / s0_eff, 0.0, 1.0)
-        s_toa = torch.full_like(mu0, s0_eff)
+        rc_mu = getattr(model, "rad_cache", {})
+        if "sw_toa" in rc_mu and isinstance(rc_mu["sw_toa"], torch.Tensor):
+            s_toa_val = torch.clamp(rc_mu["sw_toa"].to(device=dev, dtype=dtype), min=1.0)
+            s_toa = s_toa_val if s_toa_val.ndim == 1 else torch.full_like(rsdt, float(s_toa_val.item()))
+        else:
+            s_toa = torch.full_like(rsdt, s0_eff)
+        mu0 = torch.clamp(rsdt / torch.clamp(s_toa, min=1.0), 0.0, 1.0)
 
         if sd is not None:
             alb_vd = _s2c(sd.alb_vis_dir)
@@ -583,8 +588,8 @@ def sample_cmip7_fields(
     iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
     clwvi = (lwp_sub + iwp_sub).reshape(nc, -1).mean(dim=-1)
     clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
-    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 with r_e,ice = 60 um (27.3 m^2/kg)
-    tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * (crm.rho_d * qs_4 * dz_4)
+    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 matching RAD_SNOW_OPT_FRAC
+    tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * float(C.RAD_SNOW_OPT_FRAC) * (crm.rho_d * qs_4 * dz_4)
     if tau_4.shape[2] * tau_4.shape[3] == 1 and "f_cld" in rc:
         f_cld_2 = torch.clamp(rc["f_cld"][: tau_4.shape[0]], 0.0, 1.0)
         tau_in_2 = torch.where(f_cld_2 > 1.0e-4, tau_4[:, :, 0, 0] / torch.clamp(f_cld_2, min=1.0e-4), torch.zeros_like(f_cld_2))
@@ -596,7 +601,8 @@ def sample_cmip7_fields(
             f_prev = torch.zeros_like(c_acc)
             for k_sc in range(int(f_cld_2.shape[0]) - 1, -1, -1):
                 f_k = f_cld_2[k_sc]
-                r_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                u_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                r_ind = f_prev + (1.0 - f_prev) * u_ind
                 r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
                 tau_abv = tau_abv + (r_cur < f_k).to(tas.dtype) * tau_in_2[k_sc]
                 f_prev = f_k
@@ -720,7 +726,9 @@ def sample_cmip7_fields(
         wap_m = -atmos.rho_d * (1.0 + atmos.q_n + atmos.q_p) * C.GRAVITY * w_center
         qsat_3d = torch.clamp(qsat_mixed(temp_c, pres_c)[0], min=1.0e-9)
         hur_3d = torch.clamp(100.0 * atmos.q_v / qsat_3d, 0.0, 100.0)
-        cl_3d = (((crm.q_c + crm.q_i) > 1.0e-5).to(tas.dtype).reshape(atmos.q_c.shape[0], nc, -1).mean(dim=-1)) * 100.0
+        # Use mass-content threshold (10 mg m^-3 = 1e-5 kg m^-3) matching CALIPSO sensitivity across altitudes
+        # rather than mixing ratio (which was 3x more sensitive at 250 hPa than near the surface).
+        cl_3d = (((crm.rho_d * (crm.q_c + crm.q_i)) > 1.0e-5).to(tas.dtype).reshape(atmos.q_c.shape[0], nc, -1).mean(dim=-1)) * 100.0
         for name, src in (
             ("ta", temp_c),
             ("ua", u_c),
@@ -1009,6 +1017,31 @@ def sample_cmip7_fields(
         q_r_c = getattr(crm, "q_r", None)
         q_s_c = getattr(crm, "q_s", None)
         q_g_c = getattr(crm, "q_g", None)
+        re_liq_fb = float(getattr(model.cfg, "re_liq_um", 10.8))
+        re_ice_fb = float(getattr(model.cfg, "re_ice_um", 44.0))
+        re_liq_cosp: float | torch.Tensor = re_liq_fb
+        re_ice_cosp: float | torch.Tensor = re_ice_fb
+        nc_c_m = getattr(crm, "n_c", None)
+        ni_c_m = getattr(crm, "n_i", None)
+        if nc_c_m is not None or ni_c_m is not None:
+            from aoba.microphysics import diagnose_cloud_effective_radii
+
+            def _cmean(t: torch.Tensor | None) -> torch.Tensor | None:
+                return t[:nz].reshape(nz, nc, -1).mean(dim=-1) if t is not None else None
+
+            re_l_2d, re_i_2d = diagnose_cloud_effective_radii(
+                _cmean(crm.rho_d),  # type: ignore[arg-type]
+                _cmean(crm.q_c),  # type: ignore[arg-type]
+                _cmean(crm.q_i),  # type: ignore[arg-type]
+                _cmean(nc_c_m),
+                _cmean(ni_c_m),
+                re_liq_fallback=re_liq_fb,
+                re_ice_fallback=re_ice_fb,
+            )
+            if nc_c_m is not None:
+                re_liq_cosp = re_l_2d
+            if ni_c_m is not None:
+                re_ice_cosp = re_i_2d
         cosp_fields, cosp_masks = run_aoba_cosp2(
             pres_c=pres_c[:nz],
             temp_c=temp_c[:nz],
@@ -1022,9 +1055,9 @@ def sample_cmip7_fields(
             q_s=q_s_c,
             q_g=q_g_c,
             f_cld=f_cld_host,
-            re_liq_um=float(getattr(model.cfg, "re_liq_um", 10.8)),
-            re_ice_um=float(getattr(model.cfg, "re_ice_um", 60.0)),
-            cloud_sw_inhomog=float(getattr(model.cfg, "cloud_sw_inhomog", 0.46)),
+            re_liq_um=re_liq_cosp,
+            re_ice_um=re_ice_cosp,
+            cloud_sw_inhomog=float(getattr(model.cfg, "cloud_sw_inhomog", 0.72)),
         )
         fields.update(cosp_fields)
         valid_masks.update(cosp_masks)
@@ -1448,7 +1481,7 @@ class CMIP7DailyAccumulator:
         iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
         clwvi = (lwp_4.sum(dim=0) + iwp_sub).reshape(nc, -1).mean(dim=-1)
         clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
-        tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * (crm.rho_d * qs_4 * dz_4)
+        tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * float(C.RAD_SNOW_OPT_FRAC) * (crm.rho_d * qs_4 * dz_4)
         clt = ((tau_4.sum(dim=0) > 0.30).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
         is_terr_f = (mesh.surf_type != SURF_OCEAN).to(tas.dtype)
         dz_soil = torch.tensor(SOIL_LAYER_DEPTHS, device=tas.device, dtype=tas.dtype).unsqueeze(1)

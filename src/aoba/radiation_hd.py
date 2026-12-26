@@ -627,13 +627,14 @@ def compute_ckd_hd_radiation(
     b_int = [planck_band_fraction(nu1, nu2, t_w) * eb_int for (nu1, nu2) in LW_BAND_EDGES_CM]
     b_sfc = [planck_band_fraction(nu1, nu2, t_sfc) * eb_sfc for (nu1, nu2) in LW_BAND_EDGES_CM]
 
+    chi_lw = float(C.CLOUD_LW_INHOMOG_RATIO) * min(max(chi, 0.1), 1.0)
     # Chou et al. (1999) LW cloud backscatter absorption enhancement factor (> 1.0)
     _LW_SCAT_FAC = (1.03, 1.04, 1.05, 1.05, 1.06, 1.08, 1.08, 1.07, 1.05, 1.04)
     tau_lw_base: list[torch.Tensor] = []
     for b in range(10):
         k_liq = (LW_CLD_LIQ_A[b] + LW_CLD_LIQ_B[b] / re_l) * _LW_SCAT_FAC[b]
         k_ice = (LW_CLD_ICE_A[b] + LW_CLD_ICE_B[b] / re_i) * _LW_SCAT_FAC[b]
-        tb = (LW_C_SELF[b] * e_atm * t_self + LW_C_FOR[b] * p_atm) * u_h2o + k_liq * lwp_gm2 + k_ice * iwp_gm2
+        tb = (LW_C_SELF[b] * e_atm * t_self + LW_C_FOR[b] * p_atm) * u_h2o + chi_lw * (k_liq * lwp_gm2 + k_ice * iwp_gm2)
         if dm_dust is not None:
             tb = tb + LW_DUST_K_ABS[b] * dm_dust
         if tau_a_lw is not None:

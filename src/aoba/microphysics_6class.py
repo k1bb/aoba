@@ -54,6 +54,8 @@ KK00_6C_SCALE_EXP: float = 1.60
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
 KK00_6C_ACCR_COEF: float = 1.00
 KK00_6C_ACCR_EXP: float = 0.65
+SUBGRID_DRH_6C_BASE: float = 0.034
+K_WBF_COEF: float = 2.2e-5
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
@@ -80,9 +82,9 @@ def compute_kk00_accr_enhance_6c(dx_m: float = 4000.0) -> float:
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
-    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.034 base at >=2 km CRM)."""
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, base at >=2 km CRM)."""
     f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    return 0.034 * f_gz
+    return float(SUBGRID_DRH_6C_BASE) * f_gz
 
 
 def _smith_qcond_and_deriv(
@@ -277,7 +279,8 @@ def step_microphysics_six_class_2m(
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
     accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
-    subgrid_drh = compute_subgrid_rh_halfwidth_6c(dx_m)
+    f_scale_mp = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
+    subgrid_drh = float(SUBGRID_DRH_6C_BASE) * f_scale_mp
     if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
         return dispatch_microphysics_6class_metal(
             rho_d=rho_d,
@@ -308,6 +311,9 @@ def step_microphysics_six_class_2m(
             kk00_auto_coef=kk00_coef,
             accr_enhance=accr_enhance,
             subgrid_rh_halfwidth=subgrid_drh,
+            f_scale_mp=f_scale_mp,
+            inp_min_het_m3=_mp.INP_MIN_HET_M3,
+            k_wbf_coef=K_WBF_COEF,
             inplace=inplace,
         )
 
@@ -351,7 +357,7 @@ def step_microphysics_six_class_2m(
         ccn_bg_cm3 = 0.65 * (is_ocn * 42.0 + (1.0 - is_ocn) * 105.0) * torch.pow(p_rat, 1.8)
         if q_dust_sub is not None:
             ccn_bg_cm3 = ccn_bg_cm3 + 0.35 * _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
-        ccn_m3 = torch.clamp(torch.maximum(ccn_v * w_mod, ccn_bg_cm3 * w_mod * 1.0e6), min=3.2e7, max=6.0e8)
+        ccn_m3 = torch.clamp(torch.maximum(ccn_v * w_mod, ccn_bg_cm3 * w_mod * 1.0e6), min=1.5e7, max=6.0e8)
     else:
         ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
         if u_sfc_sub is not None:
@@ -370,16 +376,18 @@ def step_microphysics_six_class_2m(
     nc_target = torch.where(qc > 1.0e-7, nc_tgt_raw, torch.zeros_like(qc))
     nc_cur = torch.where(qc > 1.0e-7, torch.clamp((1.0 - a_num_relax) * torch.clamp(n_c, min=0.0) + a_num_relax * nc_target, min=nc_min, max=nc_max), torch.zeros_like(qc))
 
-    t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=18.5)
-    inp_fac = (1.0 - 0.80 * is_ocn) + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
+    t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
+    inp_fac = 1.0 + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     if inp_bc_sub is not None:
         inp_fac = inp_fac + torch.clamp(inp_bc_sub, 0.0, 2.0)
     f_hom = torch.sigmoid((235.15 - temp) / 3.0)
     f_w_hom = torch.sigmoid((w_t - 0.65) / 0.20) if w_eff is not None else 0.15
     ni_hom = 3.0e4 * f_hom * f_w_hom * w_mod
+    ni_het = torch.clamp(5.0 * torch.exp(0.304 * t_sub) * inp_fac, min=float(_mp.INP_MIN_HET_M3), max=5.0e5)
+    ni_tgt_raw = torch.clamp(ni_het + ni_hom, min=float(_mp.INP_MIN_HET_M3), max=5.0e6) * inv_rho_safe
     ni_target = torch.where(
         qi > 1.0e-8,
-        torch.clamp((5.0 * torch.exp(0.304 * t_sub) * inp_fac + ni_hom) * inv_rho_safe, min=ni_min, max=ni_max),
+        torch.clamp(ni_tgt_raw, min=ni_min, max=ni_max),
         torch.zeros_like(qi),
     )
     ni_cur = torch.where(qi > 1.0e-8, torch.clamp((1.0 - a_num_relax) * torch.clamp(n_i, min=0.0) + a_num_relax * ni_target, min=ni_min, max=ni_max), torch.zeros_like(qi))
@@ -409,8 +417,9 @@ def step_microphysics_six_class_2m(
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
-    k_auto = (1.0 + 10.0 * w_warm_kk - 0.50 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, -1.05))
-    k_accr = (1.0 + 3.20 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
+    # Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
+    k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, -1.79))
+    k_accr = (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
     dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))
@@ -483,7 +492,12 @@ def step_microphysics_six_class_2m(
 
     # 3e-imm. INP-aware Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing (qc -> qi)
     t_imm = torch.clamp(268.15 - temp, min=0.0, max=33.0)
-    k_imm = 1.2e-5 * torch.clamp(inp_fac, min=0.05, max=5.0) * torch.expm1(0.26 * t_imm)
+    inp_fac_c = (
+        torch.clamp(inp_fac, min=0.05, max=5.0)
+        if isinstance(inp_fac, torch.Tensor)
+        else min(max(float(inp_fac), 0.05), 5.0)
+    )
+    k_imm = 1.2e-5 * inp_fac_c * torch.expm1(0.26 * t_imm)
     imm_mask = (temp < 268.15) & (qc > 1.0e-6)
     dq_imm = torch.where(
         imm_mask,
@@ -510,7 +524,7 @@ def step_microphysics_six_class_2m(
     ni_m3 = torch.clamp(ni_cur * rho_d, min=10.0, max=2.0e6)
     k_wbf = torch.where(
         (temp < C.T_FREEZE) & (qi > 1.0e-8) & (sup_i > 0.0),
-        2.2e-5 * torch.pow(ni_m3, 0.66666667) * torch.pow(torch.clamp(qi * rho_d, min=1.0e-9), 0.33333334) * (sup_i / q_sat_i),
+        float(K_WBF_COEF) * torch.pow(ni_m3, 0.66666667) * torch.pow(torch.clamp(qi * rho_d, min=1.0e-9), 0.33333334),
         torch.zeros_like(qi),
     )
     dq_wbf = (-torch.expm1(-torch.clamp(k_wbf * dt, max=5.0))) * (sup_i / wb_dep_den)
@@ -744,9 +758,12 @@ def step_microphysics_six_class_2m(
     # 6. Final mixed-phase saturation adjustment (with scale-aware lower-tropospheric Smith 1990 subgrid condensation)
     t_li_final = temp_mid - (C.L_V0 * qc + C.L_S0 * qi) / C.CP_D
     qn_final = torch.clamp(qv + qc + qi, min=0.0)
-    warm_hom = temp_mid > 235.15
+    # Smooth C^0-continuous homogeneous-freezing transition over [233.15, 237.15] K:
+    # preserves 100% prognostic supercooled liquid for T >= 237.15 K while removing the 235.15 K cliff.
+    w_liq_sa = torch.clamp((temp_mid - 233.15) / 4.0, 0.0, 1.0)
     qsat_liq_chk, _ = _qsat_liquid_only(temp_mid, pres)
-    qsat_chk = torch.where(warm_hom, qsat_liq_chk, qsat_mixed_val(temp_mid, pres))
+    qsat_mix_chk = qsat_mixed_val(temp_mid, pres)
+    qsat_chk = w_liq_sa * qsat_liq_chk + (1.0 - w_liq_sa) * qsat_mix_chk
     pi_ex0 = torch.clamp(pi_ex[0:1], min=0.005)
     dex_mp = torch.clamp(pi_ex0 - pi_ex, min=0.0)
     f_lcl_mp = torch.clamp((dex_mp - 0.0025 * pi_ex0) / (0.0055 * pi_ex0), min=0.0, max=1.0)
@@ -766,7 +783,8 @@ def step_microphysics_six_class_2m(
     f_cold_sub = torch.clamp((t_li_final - 250.15) / 20.0, 0.30, 1.0)
     f_th_sub = torch.clamp((300.0 - th_li_final) / 12.0, 0.04, 1.00) * f_cold_sub
     drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
-    f_scale_mp = min(max(float(subgrid_drh) / 0.105, 0.0), 1.5)
+    # Decouple Sc inversion grid-scale factor f_scale_mp from base subgrid RH half-width tuning.
+    f_scale_mp = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
     if nz >= 3 and f_scale_mp > 0.0:
         rh_chk = torch.clamp(qn_final / torch.clamp(qsat_chk, min=1.0e-7), min=0.0, max=1.5)
         in_mft_mp = (pi_ex <= 0.905 * pi_ex0) & (pi_ex >= 0.815 * pi_ex0)
@@ -846,8 +864,12 @@ def step_microphysics_six_class_2m(
         | ((qv - qv_pos0).abs() > 1.0e-12)
     )
     qc_pre_sa = qc
+    qi_pre_sa = qi
 
-    # Warm-regime branch (T > 235.15 K): hold prognostic qi fixed, run pure liquid adjustment on qv + qc
+    # Smooth C^0-continuous homogeneous-freezing blend over [233.15, 237.15] K:
+    # - w_liq_sa == 1 (T >= 237.15 K): pure liquid Smith (1990) adjustment on qv + qc holding prognostic qi fixed.
+    # - w_liq_sa == 0 (T <= 233.15 K): pure ice/mixed Smith (1990) adjustment on qn_final.
+    # - 0 < w_liq_sa < 1: linear blend of (qv, qc, qi) conserving qn and reconstructing temp from conserved T_li.
     t_l_final = temp_mid - (C.L_V0 * qc) / C.CP_D
     qn_liq = torch.clamp(qv + qc, min=0.0)
     temp_sa_l, qv_sa_l, qc_sa_l, _ = _saturation_adjustment_smith1990(
@@ -867,15 +889,18 @@ def step_microphysics_six_class_2m(
     qv_sa_l = qv_sa_l + dq_sub_i
     temp_sa_l = temp_sa_l - (C.L_S0 / C.CP_D) * dq_sub_i
 
-    # Cold-regime branch (T <= 235.15 K): homogeneous freezing mixed/ice adjustment
     temp_sa_m, qv_sa_m, qc_sa_m, qi_sa_m = _saturation_adjustment_smith1990(
         t_li_final, pres, qn_final, drh_4d, liquid_only=False
     )
 
-    temp_sa = torch.where(warm_hom, temp_sa_l, temp_sa_m)
-    qv_sa = torch.where(warm_hom, qv_sa_l, qv_sa_m)
-    qc_sa = torch.where(warm_hom, qc_sa_l, qc_sa_m)
-    qi_sa = torch.where(warm_hom, qi_sa_l, qi_sa_m)
+    qv_sa = torch.where(w_liq_sa >= 1.0, qv_sa_l, torch.where(w_liq_sa <= 0.0, qv_sa_m, w_liq_sa * qv_sa_l + (1.0 - w_liq_sa) * qv_sa_m))
+    qc_sa = torch.where(w_liq_sa >= 1.0, qc_sa_l, torch.where(w_liq_sa <= 0.0, qc_sa_m, w_liq_sa * qc_sa_l + (1.0 - w_liq_sa) * qc_sa_m))
+    qi_sa = torch.where(w_liq_sa >= 1.0, qi_sa_l, torch.where(w_liq_sa <= 0.0, qi_sa_m, w_liq_sa * qi_sa_l + (1.0 - w_liq_sa) * qi_sa_m))
+    temp_sa = torch.where(
+        w_liq_sa >= 1.0,
+        temp_sa_l,
+        torch.where(w_liq_sa <= 0.0, temp_sa_m, t_li_final + (C.L_V0 * qc_sa + C.L_S0 * qi_sa) / C.CP_D),
+    )
 
     temp_new = torch.clamp(torch.where(need_adj, temp_sa, temp_mid), min=120.0, max=500.0)
     qv = torch.where(need_adj, qv_sa, qv)
@@ -885,16 +910,22 @@ def step_microphysics_six_class_2m(
     theta_upd = torch.clamp((temp_new / torch.clamp(pi_ex, min=0.005)) * (1.0 + C.RV_OVER_RD * qv), min=150.0, max=50000.0)
     theta_new = torch.where(need_adj, theta_upd, theta_m)
 
-    # Activate newly condensed cloud droplets proportionally onto n_c and enforce physical number bounds
+    # Activate newly condensed cloud droplets and ice crystals proportionally onto n_c, n_i
     # AOBA Formulation Eq. (5.15a); Morrison et al. (2005)
     f_new_c = torch.clamp((qc - qc_pre_sa) / torch.clamp(qc, min=1.0e-12), 0.0, 1.0)
     nc_act = nc_cur + f_new_c * torch.clamp(nc_tgt_raw - nc_cur, min=0.0)
     nc_cur = torch.where(
         qc > 1.0e-7,
-        torch.clamp(torch.where(qc > qc_pre_sa, nc_act, nc_cur), min=nc_min, max=nc_max),
+        torch.clamp(torch.where(qc > qc_pre_sa + 1.0e-9, nc_act, nc_cur), min=nc_min, max=nc_max),
         torch.zeros_like(nc_cur),
     )
-    ni_cur = torch.where(qi > 1.0e-10, torch.clamp(ni_cur, min=ni_min, max=ni_max), torch.zeros_like(ni_cur))
+    f_new_i = torch.clamp((qi - qi_pre_sa) / torch.clamp(qi, min=1.0e-12), 0.0, 1.0)
+    ni_act = ni_cur + f_new_i * torch.clamp(ni_tgt_raw - ni_cur, min=0.0)
+    ni_cur = torch.where(
+        qi > 1.0e-10,
+        torch.clamp(torch.where(qi > qi_pre_sa + 1.0e-9, ni_act, ni_cur), min=ni_min, max=ni_max),
+        torch.zeros_like(ni_cur),
+    )
     nr_cur = torch.where(qr > 1.0e-10, torch.clamp(nr_cur, min=1.0, max=1.0e6), torch.zeros_like(nr_cur))
     ns_cur = torch.where(qs > 1.0e-10, torch.clamp(ns_cur, min=1.0, max=1.0e6), torch.zeros_like(ns_cur))
     ng_cur = torch.where(qg > 1.0e-10, torch.clamp(ng_cur, min=1.0, max=1.0e5), torch.zeros_like(ng_cur))

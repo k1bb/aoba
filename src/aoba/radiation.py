@@ -769,6 +769,9 @@ def compute_four_band_radiation(
     dtau_wv_lw2 = (0.45 * (e_vap / C.P_REF) * t_cont_fac + 0.0025 * (p_c / C.P_REF)) * qv * dm_dry
 
     tau_cld_lw1, tau_cld_lw2 = cloud_optical_lw(lwp_gm2, iwp_gm2, re_ice_um=re_ice_um)
+    chi_lw = float(C.CLOUD_LW_INHOMOG_RATIO) * min(max(float(cloud_sw_inhomog), 0.1), 1.0)
+    tau_cld_lw1 = chi_lw * tau_cld_lw1
+    tau_cld_lw2 = chi_lw * tau_cld_lw2
 
     tau_lw1 = dtau_wv_lw1 + dtau_co2_lw1 + tau_cld_lw1
     tau_lw2 = dtau_wv_lw2 + dtau_co2_lw2 + tau_cld_lw2

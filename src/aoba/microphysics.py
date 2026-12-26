@@ -522,6 +522,9 @@ RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effectiv
 RE_ICE_MIN_UM: float = 24.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]
 INP_MIN_HET_M3: float = 3000.0       # Background heterogeneous INP floor [m^-3] (DeMott et al., 2016; McCluskey et al., 2018)
+# Physical upper-bound single-particle masses derived from RE_LIQ_MAX_UM & RE_ICE_MAX_UM (SSOT for n_c, n_i floors)
+M_MAX_DROP_KG: float = (4.0 * math.pi / 3.0) * 1000.0 * LIQ_DISP_KAPPA * ((RE_LIQ_MAX_UM * 1.0e-6) ** 3)
+M_MAX_ICE_KG: float = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * (((RE_ICE_MAX_UM * 1.0e-6) / 1.15) ** 3)
 
 
 def diagnose_cloud_effective_radii(
@@ -560,7 +563,7 @@ def diagnose_cloud_effective_radii(
     else:
         has_i = (q_i > 1.0e-8) & (n_i > 1.0e1)
         denom_i = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * torch.clamp(n_i, min=1.0e1)
-        re_i_raw = 0.85 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
+        re_i_raw = 1.15 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
         re_i = torch.where(
             has_i,
             torch.clamp(re_i_raw, min=RE_ICE_MIN_UM, max=RE_ICE_MAX_UM),
@@ -866,7 +869,8 @@ def step_microphysics_two_moment(
 
     # Size-aware cloud-ice terminal velocity: larger crystals (smaller n_i/q_i) fall faster!
     _, re_i_um = diagnose_cloud_effective_radii(rho_d, q_c, q_i, nc_mid, ni_mid)
-    vt_ice_eff = torch.clamp(VT_CLOUD_ICE * (re_i_um / 48.0), min=0.04, max=0.35)
+    vt_ice_base = min(float(VT_CLOUD_ICE), 0.30)
+    vt_ice_eff = torch.clamp(vt_ice_base * (re_i_um / 48.0), min=0.04, max=0.65)
     rate_qi = rho_d * vt_ice_eff
     du_qi = torch.zeros_like(q_i)
     du_qi[:-1] = -dt * rate_qi[1:] / mass_air[:-1]

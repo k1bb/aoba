@@ -562,11 +562,12 @@ def compute_ckd_radiation(
     b_int = [planck_band_fraction(nu1, nu2, t_w) * eb_int for (nu1, nu2) in LW_BAND_EDGES_CM]
     b_sfc = [planck_band_fraction(nu1, nu2, t_sfc) * eb_sfc for (nu1, nu2) in LW_BAND_EDGES_CM]
 
+    chi_lw = float(C.CLOUD_LW_INHOMOG_RATIO) * min(max(chi, 0.1), 1.0)
     tau_lw_base: list[torch.Tensor] = []
     for b in range(N_LW_BANDS):
         k_liq = LW_CLD_LIQ_A[b] + LW_CLD_LIQ_B[b] / re_l
         k_ice = LW_CLD_ICE_A[b] + LW_CLD_ICE_B[b] / re_i
-        tb = (LW_C_SELF[b] * e_atm * t_self + LW_C_FOR[b] * p_atm) * u_h2o + k_liq * lwp_gm2 + k_ice * iwp_gm2
+        tb = (LW_C_SELF[b] * e_atm * t_self + LW_C_FOR[b] * p_atm) * u_h2o + chi_lw * (k_liq * lwp_gm2 + k_ice * iwp_gm2)
         if dm_dust is not None:
             tb = tb + LW_DUST_K_ABS[b] * dm_dust
         tau_lw_base.append(tb)

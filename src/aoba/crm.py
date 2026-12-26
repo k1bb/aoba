@@ -1457,10 +1457,19 @@ def step_crm_physics_and_dynamics(
             gw_ty = torch.clamp(torch.nan_to_num(mean_2d(rho_gs * v_gp * w_gp).mean(dim=0), nan=0.0, posinf=0.0, neginf=0.0), min=-0.25, max=0.25)
 
         inv_dt = 1.0 / max(dt_crm, 1.0e-6)
+        dthm_up = (mean_2d(thm_up) - thm_up0) * inv_dt
+        dqn_up = (mean_2d(qn_up) - qn_up0) * inv_dt
+        dqp_up = (mean_2d(crm.q_p[kl:]) - qp_up0) * inv_dt
+        if dtheta_m_ls_dt is not None:
+            dthm_up = dthm_up - dtheta_m_ls_dt[kl:]
+        if dq_n_ls_dt is not None:
+            dqn_up = dqn_up - dq_n_ls_dt[kl:]
+        if dq_p_ls_dt is not None:
+            dqp_up = dqp_up - dq_p_ls_dt[kl:]
         return SPTendencies(
-            dtheta_m_dt=torch.cat([sp_low.dtheta_m_dt, (mean_2d(thm_up) - thm_up0) * inv_dt], dim=0),
-            dq_n_dt=torch.cat([sp_low.dq_n_dt, (mean_2d(qn_up) - qn_up0) * inv_dt], dim=0),
-            dq_p_dt=torch.cat([sp_low.dq_p_dt, (mean_2d(crm.q_p[kl:]) - qp_up0) * inv_dt], dim=0),
+            dtheta_m_dt=torch.cat([sp_low.dtheta_m_dt, dthm_up], dim=0),
+            dq_n_dt=torch.cat([sp_low.dq_n_dt, dqn_up], dim=0),
+            dq_p_dt=torch.cat([sp_low.dq_p_dt, dqp_up], dim=0),
             du_dt=torch.cat([sp_low.du_dt, torch.zeros_like(u_up0)], dim=0),
             dv_dt=torch.cat([sp_low.dv_dt, torch.zeros_like(v_up0)], dim=0),
             precip_rain=sp_low.precip_rain,
@@ -2459,6 +2468,8 @@ def step_coupled_crm_rce(
     microphysics_scheme: str = "one_moment",
     fixed_sst_k: float | None = None,
     compute_max_w: bool = True,
+    re_ice_um: float = 44.0,
+    cloud_sw_inhomog: float = 0.72,
 ) -> RCEDiagnostics:
     """Advance coupled 3D CRM + Radiation + Surface + Two-Leaf Biosphere by `dt_crm` [s].
 
@@ -2558,7 +2569,7 @@ def step_coupled_crm_rce(
                 crm.n_c.reshape(nz, m_sub) if crm.n_c is not None else None,
                 crm.n_i.reshape(nz, m_sub) if crm.n_i is not None else None,
                 re_liq_fallback=10.8,
-                re_ice_fallback=60.0,
+                re_ice_fallback=float(re_ice_um),
             )
             if crm.q_s is not None:
                 qi_pos = torch.clamp(qi_sub, min=0.0)
@@ -2575,7 +2586,8 @@ def step_coupled_crm_rce(
                 qi_rad = qi_sub
                 rei_rad = re_i_3d
 
-            chi_sw = min(0.96, 0.79 + 0.21 * math.exp(-max(float(crm.dx) * 1.0e-3, 0.05) / 0.50))
+            _chi0 = min(max(float(cloud_sw_inhomog), 0.1), 1.0)
+            chi_sw = min(0.96, _chi0 + (1.0 - _chi0) * math.exp(-max(float(crm.dx) * 1.0e-3, 0.05) / 0.50))
             o3_prov = cached_rad_cache.get("_o3_prov") if cached_rad_cache is not None else None
             if o3_prov is None:
                 o3_prov = resolve_ozone_provider("rcemip")

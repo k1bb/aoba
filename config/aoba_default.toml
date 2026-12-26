@@ -352,6 +352,8 @@ re_liq_max_um = 25.0
 re_ice_min_um = 24.0
 re_ice_max_um = 120.0
 inp_min_het_m3 = 3000.0
+mp6_subgrid_drh_base = 0.034
+mp6_k_wbf_coef = 2.2e-05
 
 # --- MYNN Level 2.5 & De Ridder (2010) RSL Parameters ---
 [turbulence]

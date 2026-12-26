@@ -1206,6 +1206,7 @@ kernel void rad_four_band_col(
     float re_ice_um = f_p0.z;
     float chi_sw = f_p0.w;
     float emiss_sfc = clamp(has_emiss_buf ? emiss_buf[col] : f_p1.x, 0.0f, 1.0f);
+    float chi_lw = (f_p1.y > 0.0f) ? f_p1.y : 1.0f;
 
     float c_star[2 * RAD_MAX_NZ];
     float d_star[2 * RAD_MAX_NZ];
@@ -1591,8 +1592,8 @@ kernel void rad_four_band_col(
             k_inw_k = 0.83f * (0.00324f + 1.033f / re_ik_lw);
             k_iwin_k = 0.83f * (0.00160f + 1.166f / re_ik_lw);
         }
-        float tau_lw1 = dtau_wv1 + dtau_co2_1 + k_liq_lw * lwp + k_inw_k * iwp;
-        float tau_lw2 = dtau_wv2 + dtau_co2_2 + k_liq_lw * lwp + k_iwin_k * iwp;
+        float tau_lw1 = dtau_wv1 + dtau_co2_1 + chi_lw * (k_liq_lw * lwp + k_inw_k * iwp);
+        float tau_lw2 = dtau_wv2 + dtau_co2_2 + chi_lw * (k_liq_lw * lwp + k_iwin_k * iwp);
 
         if (o3_lw_cpl) {
             float o3_v;
@@ -1774,6 +1775,7 @@ kernel void rad_ckd_col(
     float chi_sw     = f_p0.w;
     float re_l_sc    = clamp(f_p1.x, 3.0f, 40.0f);
     float re_i_sc    = clamp(f_p1.y, 10.0f, 150.0f);
+    float chi_lw     = (f_p1.z > 0.0f) ? f_p1.z : 1.0f;
 
     float co2_mass_f = co2_ppmv * 1.0e-6f * R_CO2;
     float ch4_mass_f = ch4_ppmv * 1.0e-6f * R_CH4;
@@ -2123,11 +2125,11 @@ kernel void rad_ckd_col(
             float tb = (c_self * e_atm * t_self + c_for * p_atm) * (qvk * dm_dry);
             if (qck > 0.0f) {
                 float rel = has_re_l3d ? clamp(re_liq_c[idx], 3.0f, 40.0f) : re_l_sc;
-                tb += (cla + clb / rel) * (1000.0f * qck * dm_dry);
+                tb += chi_lw * (cla + clb / rel) * (1000.0f * qck * dm_dry);
             }
             if (qik > 0.0f) {
                 float rei = has_re_i3d ? clamp(re_ice_c[idx], 10.0f, 150.0f) : re_i_sc;
-                tb += (cia + cib / rei) * (1000.0f * qik * dm_dry);
+                tb += chi_lw * (cia + cib / rei) * (1000.0f * qik * dm_dry);
             }
             if (has_dust) {
                 float qdk = max(q_dust_c[idx], 0.0f);
@@ -7834,13 +7836,13 @@ kernel void crm_student_w_qke_nc_ni_col(
                 if (has_ccn != 0u) {
                     float ccn_v = (ccn_is_3d != 0u) ? ccn_aero[kc] : ccn_aero[c_s];
                     float ccn_a = clamp(ccn_v * 1.0e-6f, 0.0f, 5000.0f);
-                    n_act = clamp(ccn_a, 32.0f, 600.0f) * 1.0e6f;
+                    n_act = clamp(ccn_a, 15.0f, 600.0f) * 1.0e6f;
                 } else {
                     float n_ccn = n_ccn_base_c;
                     if (has_dust != 0u) {
                         n_ccn += ccn_dust_sc * sqrt(dust_ug / 10.0f + 1.0e-6f);
                     }
-                    n_act = clamp(n_ccn * 0.85f, 32.0f, 450.0f) * 1.0e6f;
+                    n_act = clamp(n_ccn * 0.85f, 15.0f, 450.0f) * 1.0e6f;
                 }
 
                 float temp_k = ex_k * thm_k / (1.0f + rv_over_rd * qv_k);
@@ -7859,10 +7861,10 @@ kernel void crm_student_w_qke_nc_ni_col(
 
                 float inv_rho_k = 1.0f / max(rho_k, 0.05f);
                 float nc_new = keep_n * crm_nc[idx] + ((qc_raw > 1.0e-7f) ? (alpha_n * n_act * inv_rho_k) : 0.0f);
-                crm_nc[idx] = clamp(max(nc_new, qc_raw * (1.0f / 4.2e-12f)), 0.0f, 1.0e10f);
+                crm_nc[idx] = clamp(max(nc_new, qc_raw * (1.0f / 4.712389e-11f)), 0.0f, 1.0e10f);
 
                 float ni_new = keep_n * crm_ni[idx] + ((qi_raw > 1.0e-8f) ? (alpha_n * n_inp * inv_rho_k) : 0.0f);
-                crm_ni[idx] = clamp(max(ni_new, qi_raw * (1.0f / 1.6e-10f)), 0.0f, 1.0e9f);
+                crm_ni[idx] = clamp(max(ni_new, qi_raw * (1.0f / 2.379249e-9f)), 0.0f, 1.0e9f);
             }
         }
         w_anom_prev = w_anom;
@@ -13846,7 +13848,7 @@ def run_rad_four_band_metal(
         rc_buf,
         [int(nz), int(M), int(dz_2d.shape[1]), int(flags)],
         [float(co2_ppmv), re_liq_s, re_ice_s, float(cloud_sw_inhomog)],
-        [emiss_scalar, 0.0, 0.0, 0.0],
+        [emiss_scalar, float(C.CLOUD_LW_INHOMOG_RATIO) * min(max(float(cloud_sw_inhomog), 0.1), 1.0), 0.0, 0.0],
         re_2_buf,
         threads=M,
     )
@@ -13996,7 +13998,7 @@ def run_rad_ckd_metal(
         tbl_buf,
         [int(nz), int(M), int(dz_2d.shape[1]), int(flags)],
         [float(co2_ppmv), float(ch4_ppmv), float(n2o_ppmv), float(cloud_sw_inhomog)],
-        [re_l_scalar, re_i_scalar, 0.0, 0.0],
+        [re_l_scalar, re_i_scalar, float(C.CLOUD_LW_INHOMOG_RATIO) * min(max(float(cloud_sw_inhomog), 0.1), 1.0), 0.0],
         **rad_launch_kw,
     )
     return (

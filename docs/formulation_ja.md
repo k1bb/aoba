@@ -13,7 +13,7 @@
 9. [海洋循環 (`ocean_mode`)・独立高解像海洋・波浪・EVP–ITD 海氷・FlexPFT 海洋 BGC](#9-海洋循環-ocean_mode独立高解像海洋波浪evpitd-海氷flexpft-海洋-bgc)
 10. [大気化学 (`o3_mode`)・自然/火山/人為エアロゾル・炭素/微量気体循環 (`co2_mode`)・水安定同位体](#10-大気化学-o3_mode自然火山人為エアロゾル炭素微量気体循環-co2_mode水安定同位体)
 11. [動的氷床モデル・ミランコビッチ軌道進化・汎用惑星プリセット](#11-動的氷床モデルミランコビッチ軌道進化汎用惑星プリセット)
-12. [一元 576 パラメータ TOML レジストリ（延べ 577 エントリ）・診断（Köppen–Geiger / CMIP7 / COSP2）・Zarr v3・AOBA Studio](#12-一元-576-パラメータ-toml-レジストリ延べ-577-エントリ診断köppengeiger--cmip7--cosp2zarr-v3aoba-studio)
+12. [一元 578 パラメータ TOML レジストリ（延べ 579 エントリ）・診断（Köppen–Geiger / CMIP7 / COSP2）・Zarr v3・AOBA Studio](#12-一元-578-パラメータ-toml-レジストリ延べ-579-エントリ診断köppengeiger--cmip7--cosp2zarr-v3aoba-studio)
 
 ---
 
@@ -23,7 +23,7 @@
 
 AOBA は、圧縮性非静力学大気力学、多波長大気放射伝達、選択制雲微物理、境界層乱流・粗度サブレイヤ (RSL)、多層凍土・リチャーズ陸面水文、自律生態進化最適性 (EEO) $\mathrm{C}_3/\mathrm{C}_4$ 陸域生態系、陸域炭素・窒素循環・永久凍土・SPITFIRE 山火事、Priority-Flood 河川流路、選択制海洋大循環 (1.5 層または 3D SCVT OGCM)、予報表面波浪、5 カテゴリ EVP–ITD 力学海氷、FlexPFT 海洋生物地球化学・溶存酸素・OMZ、大気オゾン光化学、自然・成層圏火山エアロゾル、閉ループ $\mathrm{CO}_2/\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$・ケイ酸塩風化、3D 安定水同位体 ($\mathrm{H}_2^{18}\mathrm{O}$, $\mathrm{HDO}$) および動的 SIA 氷床を単一のコードベースで結合した地球システムモデル (ESM) である。
 
-空間固定的な現代地球マップ（PFT 植生分布図、地域別ダスト発生源マップ、海洋熱フラックス補正、緯度依存非地形性重力波源テーブル）および積雲パラメタリゼーションを排し、外部地理境界条件は地表面標高・海底地形・初期氷床幾何（`Earth2014`）および選択時のオゾン気候値のみに限定される。全球親格子（既定 `glevel = 6`、セル数 $N_c = 40{,}962$、`atmos_grid_mode = "ac"`、鉛直 $N_z = 64$ 層、モデル上端 $z_{\mathrm{top}} = 90{,}000\ \mathrm{m}$、最小層厚 $\Delta z_{\min} = 60\ \mathrm{m}$、スポンジ層底面 `z_sponge_base = 64000 m`、最小減衰時定数 `tau_sponge_min = 900 s`）と埋め込み雲解像モデル (CRM; 既定 `crm_nx = 32`, `crm_ny = 1`, 水平格子間隔 `crm_dx = 2000 m`, `crm_sfc_tiles = 8` MAML 地表面タイル) は同一のフラックス形式圧縮性非静力学 Euler 方程式を共有し、`enable_superparam = true` の超パラメタリゼーション (SP) と `enable_superparam = false` の単独全球雲解像実行を同一離散化で切り替える。独立高解像 3D 海洋の既定構成は `ocean_glevel = 7`（$163{,}842$ セル）・`ocean_nz = 64` 層である。主要物理スキーム（`rad_scheme`, `microphysics_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `planet_preset`）および物理定数は [`config/aoba_default.toml`](../config/aoba_default.toml) に一元集約されており、25 セクションにわたる 577 個の TOML レジストリエントリ（576 個の固有パラメータキー）を定義する。
+空間固定的な現代地球マップ（PFT 植生分布図、地域別ダスト発生源マップ、海洋熱フラックス補正、緯度依存非地形性重力波源テーブル）および積雲パラメタリゼーションを排し、外部地理境界条件は地表面標高・海底地形・初期氷床幾何（`Earth2014`）および選択時のオゾン気候値のみに限定される。全球親格子（既定 `glevel = 6`、セル数 $N_c = 40{,}962$、`atmos_grid_mode = "ac"`、鉛直 $N_z = 64$ 層、モデル上端 $z_{\mathrm{top}} = 90{,}000\ \mathrm{m}$、最小層厚 $\Delta z_{\min} = 60\ \mathrm{m}$、スポンジ層底面 `z_sponge_base = 64000 m`、最小減衰時定数 `tau_sponge_min = 900 s`）と埋め込み雲解像モデル (CRM; 既定 `crm_nx = 32`, `crm_ny = 1`, 水平格子間隔 `crm_dx = 2000 m`, `crm_sfc_tiles = 8` MAML 地表面タイル) は同一のフラックス形式圧縮性非静力学 Euler 方程式を共有し、`enable_superparam = true` の超パラメタリゼーション (SP) と `enable_superparam = false` の単独全球雲解像実行を同一離散化で切り替える。独立高解像 3D 海洋の既定構成は `ocean_glevel = 7`（$163{,}842$ セル）・`ocean_nz = 64` 層である。主要物理スキーム（`rad_scheme`, `microphysics_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `planet_preset`）および物理定数は [`config/aoba_default.toml`](../config/aoba_default.toml) に一元集約されており、25 セクションにわたる 579 個の TOML レジストリエントリ（578 個の固有パラメータキー）を定義する。
 
 ![図 1.1: AOBA 統合地球システムモデル全体構造とマルチスケール結合](assets/fig_01_aoba_overview.svg)
 
@@ -4186,11 +4186,11 @@ $$
 
 ---
 
-## 12. 一元 576 パラメータ TOML レジストリ（延べ 577 エントリ）・診断（Köppen–Geiger / CMIP7 / COSP2）・Zarr v3・AOBA Studio
+## 12. 一元 578 パラメータ TOML レジストリ（延べ 579 エントリ）・診断（Köppen–Geiger / CMIP7 / COSP2）・Zarr v3・AOBA Studio
 
 ### 12.1 単一 TOML 設定管理・融合 GPU カーネル・ネイティブ Zarr v3 出力
 
-全 25 セクション・576 ユニークグローバルパラメータ（`[constants]` および `[output]` 上書き項目として重複登録された `days_per_year` を含む延べ 577 エントリ）が [`config/aoba_default.toml`](../config/aoba_default.toml)（`src/aoba/params.py`）に集約され、全 576 ユニークキーの日英物理解説が [`src/aoba/param_docs.py`](../src/aoba/param_docs.py) で、13 本の実験プリセットが `config/presets/`（加えて `config/modes/` の 9 モード・`config/experiments/` の 28 実験、`src/aoba/` 内全 79 モジュール）で管理されている（表 12.1）。ハードウェア可搬 `float32` 実行（`src/aoba/runtime.py` による `cuda` $\to$ `mps` $\to$ `cpu` 自動切替、および任意の非同期 2 GPU 海洋分離実行 `ocean_device` 対応）では、5 ファイル計 261 本の単一ソース融合 Metal カーネル（`kernels.py`: 28, `kernels_ac_grid.py`: 39, `kernels_esm.py`: 18, `kernels_extra.py`: 81, `kernels_physics.py`: 95）を `kernels_cuda.py` でネイティブ CUDA C++17 へ自動変換し、Super-Block CUDA Graph 記録・再生によりステップ途中 CPU–GPU 同期ゼロで実行する。モデルコアの全履歴出力（`src/aoba/io_zarr.py`）は CF-1.11 / UGRID-1.0 準拠の Zarr v3（`mesh.zarr`, `monthly.zarr`, `snapshots.zarr`, 選択時 `cmip7_monthly.zarr` / `cmip7_fx.zarr`）、日別全球診断 `daily_global.csv`、および原子的チェックポイント `restart.pt` / `restart_mid.pt`（水平・鉛直解像度間の球面・保存鉛直再補間および `--reset-ossp` 対応）を使用する。
+全 25 セクション・578 ユニークグローバルパラメータ（`[constants]` および `[output]` 上書き項目として重複登録された `days_per_year` を含む延べ 579 エントリ）が [`config/aoba_default.toml`](../config/aoba_default.toml)（`src/aoba/params.py`）に集約され、全 578 ユニークキーの日英物理解説が [`src/aoba/param_docs.py`](../src/aoba/param_docs.py) で、13 本の実験プリセットが `config/presets/`（加えて `config/modes/` の 9 モード・`config/experiments/` の 28 実験、`src/aoba/` 内全 79 モジュール）で管理されている（表 12.1）。ハードウェア可搬 `float32` 実行（`src/aoba/runtime.py` による `cuda` $\to$ `mps` $\to$ `cpu` 自動切替、および任意の非同期 2 GPU 海洋分離実行 `ocean_device` 対応）では、5 ファイル計 261 本の単一ソース融合 Metal カーネル（`kernels.py`: 28, `kernels_ac_grid.py`: 39, `kernels_esm.py`: 18, `kernels_extra.py`: 81, `kernels_physics.py`: 95）を `kernels_cuda.py` でネイティブ CUDA C++17 へ自動変換し、Super-Block CUDA Graph 記録・再生によりステップ途中 CPU–GPU 同期ゼロで実行する。モデルコアの全履歴出力（`src/aoba/io_zarr.py`）は CF-1.11 / UGRID-1.0 準拠の Zarr v3（`mesh.zarr`, `monthly.zarr`, `snapshots.zarr`, 選択時 `cmip7_monthly.zarr` / `cmip7_fx.zarr`）、日別全球診断 `daily_global.csv`、および原子的チェックポイント `restart.pt` / `restart_mid.pt`（水平・鉛直解像度間の球面・保存鉛直再補間および `--reset-ossp` 対応）を使用する。
 
 | TOML セクション | 項目数 | 管轄領域 |
 | :--- | ---: | :--- |
@@ -4312,4 +4312,4 @@ $$
 
 ### 12.3 AOBA Studio ワークベンチ (`scripts/aoba_config_gui.py`)
 
-ローカル Web アプリケーション（`python scripts/aoba_config_gui.py --port 8765`）は、全 576 ユニークパラメータ（延べ 577 エントリ）の日英解説・列挙型ドロップダウン編集と全 13 本の実験プリセット適用、合成静止気象衛星 True-Color RGB 地球儀と同期回転する 6 つの 3D 正射図法地球儀（17 種の切替可能な ESM 診断場と $850\ \mathrm{hPa}$・$250\ \mathrm{hPa}$・海流流線表示）による観測基準範囲（ERA5, CERES EBAF, GPCP, MODIS, NSIDC）との対比、および KaTeX 数式組版（オフライン時は内蔵再帰下降レンダラへ自動フォールバック）と SVG 概念図を備えたドキュメントビューアを提供する。
+ローカル Web アプリケーション（`python scripts/aoba_config_gui.py --port 8765`）は、全 578 ユニークパラメータ（延べ 579 エントリ）の日英解説・列挙型ドロップダウン編集と全 13 本の実験プリセット適用、合成静止気象衛星 True-Color RGB 地球儀と同期回転する 6 つの 3D 正射図法地球儀（17 種の切替可能な ESM 診断場と $850\ \mathrm{hPa}$・$250\ \mathrm{hPa}$・海流流線表示）による観測基準範囲（ERA5, CERES EBAF, GPCP, MODIS, NSIDC）との対比、および KaTeX 数式組版（オフライン時は内蔵再帰下降レンダラへ自動フォールバック）と SVG 概念図を備えたドキュメントビューアを提供する。

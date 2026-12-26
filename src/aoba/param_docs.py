@@ -1322,6 +1322,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "re_ice_min_um": {"ja": "氷雲有効半径の下限値 [μm]（24.0）。", "en": "Lower bound on diagnosed ice cloud effective radius [μm] (24.0)."},
     "re_ice_max_um": {"ja": "氷雲有効半径の上限値 [μm]（120.0）。", "en": "Upper bound on diagnosed ice cloud effective radius [μm] (120.0)."},
     "inp_min_het_m3": {"ja": "混合相雲における背景不均一氷晶核 (INP) 下限濃度 [m⁻³]（既定 3.0×10³、清浄海洋域の過冷却液水雲を保持; DeMott et al., 2016; McCluskey et al., 2018）。", "en": "Background heterogeneous ice-nucleating particle (INP) floor concentration [m⁻³] (default 3.0e3) in mixed-phase clouds, preserving pristine marine supercooled liquid (DeMott et al., 2016; McCluskey et al., 2018)."},
+    "mp6_subgrid_drh_base": {"ja": "6 クラス 2 モーメント微物理における Smith (1990) サブグリッド RH 半幅基準値 [-]（既定 0.034; 層積雲キャップ逆転層のスケール因子とは独立）。", "en": "Base Smith (1990) subgrid RH half-width [-] (default 0.034) in 6-class 2-moment microphysics, decoupled from the stratocumulus inversion grid-scale factor."},
+    "mp6_k_wbf_coef": {"ja": "6 クラス 2 モーメント微物理の Wegener–Bergeron–Findeisen (WBF) 氷晶昇華成長係数 [m³ kg⁻¹/³ s⁻¹]（既定 2.2×10⁻⁵; 過飽和度に線形）。", "en": "Linear-in-supersaturation Wegener–Bergeron–Findeisen (WBF) ice diffusional growth coefficient [-] (default 2.2e-5) in 6-class 2-moment microphysics."},
     "cool_skin_max_k": {"ja": "海面分子クールスキン温度低下量の上限 [K]（0.60）。", "en": "Maximum ocean molecular cool-skin temperature depression [K] (0.60)."},
     "gm_slope_max": {"ja": "Gent–McWilliams 等密度面傾斜の上限キャップ [-]（0.01）。", "en": "Danabasoglu & McWilliams (1995) maximum isopycnal slope cap [-] (0.01)."},
     "kpp_kv_max": {"ja": "KPP 境界層鉛直拡散係数の上限値 [m² s⁻¹]（0.10）。", "en": "Upper cap on KPP oceanic boundary-layer diffusivity [m² s⁻¹] (0.10)."},

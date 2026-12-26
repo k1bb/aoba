@@ -5291,9 +5291,11 @@ def sync_sparse_crm_pool(
                     setattr(pool.crm, opt_attr, dst_f)
                 exp_v = _exp4(src_f)
                 if opt_attr == "n_c":
-                    exp_v = torch.maximum(exp_v, pool.crm.q_c[:, new_slots] / 4.2e-12)
+                    from aoba.microphysics import M_MAX_DROP_KG
+                    exp_v = torch.maximum(exp_v, pool.crm.q_c[:, new_slots] / M_MAX_DROP_KG)
                 elif opt_attr == "n_i":
-                    exp_v = torch.maximum(exp_v, pool.crm.q_i[:, new_slots] / 1.6e-10)
+                    from aoba.microphysics import M_MAX_ICE_KG
+                    exp_v = torch.maximum(exp_v, pool.crm.q_i[:, new_slots] / M_MAX_ICE_KG)
                 dst_f[:, new_slots] = exp_v
 
         if tile_q_rad_4d is not None:

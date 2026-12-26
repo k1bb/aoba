@@ -13081,11 +13081,11 @@ kernel void crm_pool_reanchor_pre_tg(
             qp_v[p] = qpv;
 
             if ((flags & 2u) != 0u) {
-                float ncv = max(aoba_sane(n_c[idx], 0.0f, 0.0f, 1.0e15f), qcv / 4.2e-12f);
+                float ncv = max(aoba_sane(n_c[idx], 0.0f, 0.0f, 1.0e15f), qcv * (1.0f / 4.712389e-11f));
                 n_c[idx] = ncv;
             }
             if ((flags & 4u) != 0u) {
-                float niv = max(aoba_sane(n_i[idx], 0.0f, 0.0f, 1.0e15f), qiv / 1.6e-10f);
+                float niv = max(aoba_sane(n_i[idx], 0.0f, 0.0f, 1.0e15f), qiv * (1.0f / 2.379249e-9f));
                 n_i[idx] = niv;
             }
 
@@ -16145,7 +16145,7 @@ def run_crm_pool_sanitize_post_metal(
     if isinstance(qke_t, torch.Tensor):
         sub_crm.qke = torch.where(
             ok_4d,
-            torch.clamp(torch.nan_to_num(qke_t, nan=0.0, posinf=50.0, neginf=0.0), 0.0, 100.0),
+            torch.clamp(torch.nan_to_num(qke_t, nan=0.0, posinf=0.0, neginf=0.0), min=0.0),
             torch.zeros_like(qke_t),
         )
     qr_t = getattr(sub_crm, "q_r", None)
@@ -16155,22 +16155,22 @@ def run_crm_pool_sanitize_post_metal(
         warm_fb = (thm_fb > 273.15).to(qp_fb.dtype).unsqueeze(-1).unsqueeze(-1)
         qp_fb_4d = torch.clamp(qp_fb, min=0.0).unsqueeze(-1).unsqueeze(-1)
         sub_crm.q_r = torch.where(
-            ok_4d, torch.clamp(torch.nan_to_num(qr_t, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * warm_fb
+            ok_4d, torch.clamp(torch.nan_to_num(qr_t, nan=0.0, posinf=0.0, neginf=0.0), min=0.0), qp_fb_4d * warm_fb
         )
         sub_crm.q_s = torch.where(
-            ok_4d, torch.clamp(torch.nan_to_num(qs_t, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * (1.0 - warm_fb)
+            ok_4d, torch.clamp(torch.nan_to_num(qs_t, nan=0.0, posinf=0.0, neginf=0.0), min=0.0), qp_fb_4d * (1.0 - warm_fb)
         )
         sub_crm.q_g = torch.where(
-            ok_4d, torch.clamp(torch.nan_to_num(qg_t, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), torch.zeros_like(qg_t)
+            ok_4d, torch.clamp(torch.nan_to_num(qg_t, nan=0.0, posinf=0.0, neginf=0.0), min=0.0), torch.zeros_like(qg_t)
         )
     for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
         _nt = getattr(sub_crm, _na, None)
         if isinstance(_nt, torch.Tensor):
             _cap_n = 1.0e10 if _na == "n_c" else 1.0e9
             if _na == "n_c":
-                _n_fb = torch.clamp(qc_fb.unsqueeze(-1).unsqueeze(-1) / 4.2e-12, 0.0, _cap_n)
+                _n_fb = torch.clamp(qc_fb.unsqueeze(-1).unsqueeze(-1) / 4.712389e-11, 0.0, _cap_n)
             elif _na == "n_i":
-                _n_fb = torch.clamp(qi_fb.unsqueeze(-1).unsqueeze(-1) / 1.6e-10, 0.0, _cap_n)
+                _n_fb = torch.clamp(qi_fb.unsqueeze(-1).unsqueeze(-1) / 2.379249e-9, 0.0, _cap_n)
             else:
                 _n_fb = torch.zeros_like(_nt)
             setattr(

@@ -175,14 +175,17 @@ def build_cosp_subcolumns(
     r_cur = r_base.view(ns, 1).expand(ns, nc).clone()
     f_prev = torch.zeros(nc, device=dev, dtype=dtype)
     # Single top-down k sweep (fully vectorized across [n_sub, nc])
+    # Exact max-random SCOPS overlap: new cloud fraction draws uniformly inside [f_prev, 1)
+    # so realized subcolumn cloud fraction matches f_k without colliding with existing cloud.
     for k in range(nz - 1, -1, -1):
         fk = fc[k]
-        r_ind = torch.frac(r_cur + 0.61803399 * float(k + 1))
-        # Maximum overlap where previous layer had cloud; random overlap for new cloud growth
+        u_ind = torch.frac(r_cur + 0.61803399 * float(k + 1))
+        fp_u = f_prev.unsqueeze(0)
+        r_ind = fp_u + (1.0 - fp_u) * u_ind
         r_cur = torch.where(
-            fk.unsqueeze(0) <= f_prev.unsqueeze(0),
+            fk.unsqueeze(0) <= fp_u,
             r_cur,
-            torch.where(r_cur <= f_prev.unsqueeze(0), r_cur, r_ind),
+            torch.where(r_cur <= fp_u, r_cur, r_ind),
         )
         mask_sub[k] = (r_cur < fk.unsqueeze(0)).to(dtype)
         f_prev = fk
@@ -209,8 +212,8 @@ def _compute_extinction_and_backscatter_td(
     qc_td: torch.Tensor,
     qi_td: torch.Tensor,
     qs_td: torch.Tensor,
-    re_liq_m: float,
-    re_ice_m: float,
+    re_liq_m: float | torch.Tensor,
+    re_ice_m: float | torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute top-down optical extinction `[m^-1]` and molecular/cloud backscatter `[m^-1 sr^-1]`.
 
@@ -223,8 +226,11 @@ def _compute_extinction_and_backscatter_td(
 
     rho_3 = rho_td.unsqueeze(1)
     dz_3 = dz_td.unsqueeze(1)
-    alpha_liq = 1.5 * (rho_3 * qc_td) / (_RHO_LIQ * max(re_liq_m, 2.0e-6))
-    alpha_ice = 1.5 * (rho_3 * qi_td) / (_RHO_ICE * max(re_ice_m, 5.0e-6)) + 6.5 * (rho_3 * qs_td)
+    from aoba import constants as C
+    re_l_eff = torch.clamp(re_liq_m.unsqueeze(1), min=2.0e-6) if isinstance(re_liq_m, torch.Tensor) else max(re_liq_m, 2.0e-6)
+    re_i_eff = torch.clamp(re_ice_m.unsqueeze(1), min=5.0e-6) if isinstance(re_ice_m, torch.Tensor) else max(re_ice_m, 5.0e-6)
+    alpha_liq = 1.5 * (rho_3 * qc_td) / (_RHO_LIQ * re_l_eff)
+    alpha_ice = 1.5 * (rho_3 * qi_td) / (_RHO_ICE * re_i_eff) + 6.5 * float(C.RAD_SNOW_OPT_FRAC) * (rho_3 * qs_td)
     beta_liq = alpha_liq / _LIDAR_LR_LIQ
     beta_ice = alpha_ice / _LIDAR_LR_ICE
     tau_liq = alpha_liq * dz_3
@@ -324,6 +330,8 @@ def simulate_isccp_modis(
     qi_td: torch.Tensor,
     tau_liq_td: torch.Tensor,
     tau_ice_td: torch.Tensor,
+    *,
+    qs_td: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """Vectorized ISCCP & MODIS 7x7 (`CTP x tau`) joint histograms and cloud-top retrievals."""
     nz, ns, nc = tau_liq_td.shape
@@ -394,9 +402,11 @@ def simulate_isccp_modis(
     mod_cnt = mod_f.sum(dim=0)
     liq_m = is_modis & is_liq_top
     ice_m = is_modis & (~is_liq_top)
+    from aoba import constants as C
     rho_dz = (rho_td * dz_td).unsqueeze(1)
     lwp_col = (rho_dz * qc_td).sum(dim=0)
-    iwp_col = (rho_dz * qi_td).sum(dim=0)
+    qi_opt = qi_td + (float(C.RAD_SNOW_OPT_FRAC) * qs_td if qs_td is not None else 0.0)
+    iwp_col = (rho_dz * qi_opt).sum(dim=0)
     liq_cnt = liq_m.to(dtype).sum(dim=0)
     ice_cnt = ice_m.to(dtype).sum(dim=0)
 
@@ -427,8 +437,8 @@ def simulate_cloudsat_94ghz(
     qs_td: torch.Tensor,
     qg_td: torch.Tensor,
     *,
-    re_liq_m: float = 10.8e-6,
-    re_ice_m: float = 60.0e-6,
+    re_liq_m: float | torch.Tensor = 10.8e-6,
+    re_ice_m: float | torch.Tensor = 44.0e-6,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """CloudSat 94 GHz radar reflectivity simulator with Mie roll-off and two-way attenuation.
 
@@ -450,8 +460,8 @@ def simulate_cloudsat_94ghz(
 
     # Rayleigh Z [mm^6 m^-3] = 1e18 * (6 / (pi * rho_p)) * M_p * D_m^3 * (|K_p|^2 / |K_w|^2)
     # with 94 GHz Mie roll-off factor 1 / (1 + (D_m / D_mie)^2.5)
-    d_c = 2.0 * max(re_liq_m, 2.0e-6)
-    d_i = 2.0 * max(re_ice_m, 5.0e-6)
+    d_c = 2.0 * (torch.clamp(re_liq_m.unsqueeze(1), min=2.0e-6) if isinstance(re_liq_m, torch.Tensor) else max(re_liq_m, 2.0e-6))
+    d_i = 2.0 * (torch.clamp(re_ice_m.unsqueeze(1), min=5.0e-6) if isinstance(re_ice_m, torch.Tensor) else max(re_ice_m, 5.0e-6))
     d_r = 0.85e-3 * torch.pow(torch.clamp(rwc * 1.0e3, min=1.0e-6), 0.14)
     d_s = 0.70e-3 * torch.pow(torch.clamp(swc * 1.0e3, min=1.0e-6), 0.15)
     d_g = 1.60e-3 * torch.pow(torch.clamp(gwc * 1.0e3, min=1.0e-6), 0.15)
@@ -505,9 +515,9 @@ def run_aoba_cosp2(
     q_g: torch.Tensor | None = None,
     f_cld: torch.Tensor | None = None,
     n_sub: int = 20,
-    re_liq_um: float = 10.8,
-    re_ice_um: float = 60.0,
-    cloud_sw_inhomog: float = 0.46,
+    re_liq_um: float | torch.Tensor = 10.8,
+    re_ice_um: float | torch.Tensor = 44.0,
+    cloud_sw_inhomog: float = 0.72,
     col_chunk: int = 8192,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """Run unified vectorized AOBA-COSP2 satellite simulators chunked across host columns.
@@ -517,8 +527,10 @@ def run_aoba_cosp2(
     nz, nc = pres_c.shape
     dev = pres_c.device
     dtype = pres_c.dtype
-    re_liq_m = float(re_liq_um) * 1.0e-6
-    re_ice_m = float(re_ice_um) * 1.0e-6
+    re_liq_is_t = isinstance(re_liq_um, torch.Tensor) and re_liq_um.ndim == 2
+    re_ice_is_t = isinstance(re_ice_um, torch.Tensor) and re_ice_um.ndim == 2
+    re_liq_m_sc = 10.8e-6 if re_liq_is_t else float(re_liq_um) * 1.0e-6
+    re_ice_m_sc = 44.0e-6 if re_ice_is_t else float(re_ice_um) * 1.0e-6
     chunk = max(int(col_chunk), 1)
 
     out_fields: dict[str, torch.Tensor] = {
@@ -559,15 +571,17 @@ def run_aoba_cosp2(
             n_sub=n_sub,
             cloud_sw_inhomog=cloud_sw_inhomog,
         )
+        re_liq_m_ch: float | torch.Tensor = torch.flip(re_liq_um[:, sl], dims=[0]) * 1.0e-6 if re_liq_is_t else re_liq_m_sc  # type: ignore[index]
+        re_ice_m_ch: float | torch.Tensor = torch.flip(re_ice_um[:, sl], dims=[0]) * 1.0e-6 if re_ice_is_t else re_ice_m_sc  # type: ignore[index]
         alpha_mol, beta_mol, beta_liq, beta_ice, tau_liq, tau_ice = _compute_extinction_and_backscatter_td(
-            p_td, t_td, r_td, dz_td, qc_s, qi_s, qs_s, re_liq_m, re_ice_m
+            p_td, t_td, r_td, dz_td, qc_s, qi_s, qs_s, re_liq_m_ch, re_ice_m_ch
         )
         cal = simulate_calipso_goccp(
             p_td, z_td, alpha_mol, beta_mol, beta_liq, beta_ice, tau_liq, tau_ice, dz_td
         )
-        isc = simulate_isccp_modis(p_td, t_td, ts_c, r_td, dz_td, qc_s, qi_s, tau_liq, tau_ice)
+        isc = simulate_isccp_modis(p_td, t_td, ts_c, r_td, dz_td, qc_s, qi_s, tau_liq, tau_ice, qs_td=qs_s)
         clt_cs, cfad_ch = simulate_cloudsat_94ghz(
-            z_td, r_td, dz_td, qc_s, qi_s, qr_s, qs_s, qg_s, re_liq_m=re_liq_m, re_ice_m=re_ice_m
+            z_td, r_td, dz_td, qc_s, qi_s, qr_s, qs_s, qg_s, re_liq_m=re_liq_m_ch, re_ice_m=re_ice_m_ch
         )
 
         for k in COSP_2D_VARS:
