@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 65
+    assert CRM_DISTILL_CLOSURE_VERSION == 66
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1458,7 +1458,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 65
+    assert CRM_DISTILL_CLOSURE_VERSION == 66
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1531,7 +1531,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 65
+    assert CRM_DISTILL_CLOSURE_VERSION == 66
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1683,7 +1683,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 65
+    assert CRM_DISTILL_CLOSURE_VERSION == 66
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1870,7 +1870,7 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     _, _, _, tp_s, ts_s, _, _, _ = buf.sample(256)
     assert float(tp_s[:, 1].amax().item()) < 0.01
 
-    # 3. Upper-tropospheric dry anvil retention (RH = 25%) via f_ret=sigmoid(rp[8]) keeps sig(rp[3:disp]) << 0.5
+    # 3. Upper-tropospheric dry air (RH = 25%) produces exact zero zombie condensate even if pre-step qi_a > 0
     rho_a = torch.full((2, 1), 0.35)
     dz_a = torch.full((2, 1), 500.0)
     ex_a = torch.tensor([[0.72], [0.70]])
@@ -1885,16 +1885,16 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     rp_a[:, 0, :] = -6.0
     rp_a[:, 1, :] = -8.0
     rp_a[:, 2, :] = -8.0
-    rp_a[:, 3, :] = -4.0   # sig(-4) = 0.018 << 0.5 (never slammed into 0.5513 ceiling)
+    rp_a[:, 3, :] = 4.0    # even large dispersion logit must yield zero cloud at RH <= 50%
     rp_a[:, 4, :] = 6.0
-    rp_a[:, 8, :] = 6.0    # retain existing anvil ice
+    rp_a[:, 8, :] = 6.0    # channel 8 unused in pure-thermodynamic v66 closure
     o_a = apply_exact_conservation_closure(
         rp_a, torch.tensor([[-8.0, 0.0, 0.0]]), rho_a, dz_a, ex_a, torch.full((1,), 285.0),
         thm_a, qn_a, torch.zeros_like(qn_a), torch.zeros_like(qn_a), qi_a,
         torch.zeros_like(qn_a), torch.zeros_like(qn_a), z_b, z_b, z_b, z_b, 720.0,
     )
-    assert float(o_a["q_i"].min().item()) > 0.98 * 2.8e-6, "Existing dry-air anvil was destroyed"
-    assert float(torch.sigmoid(rp_a[:, 3, :]).max().item()) < 0.05
+    assert float(o_a["q_c"].abs().max().item()) == 0.0, f"Dry-air zombie liquid cloud detected: {o_a['q_c']}"
+    assert float(o_a["q_i"].abs().max().item()) == 0.0, f"Dry-air zombie ice cloud detected: {o_a['q_i']}"
 
     # 4. Dense lowest-layer fog (q_c=80 g/kg, q_v=0.2 g/kg, T=306 K) must not block convective ascent
     rho_f = torch.tensor([[1.1], [1.0]])
@@ -1937,12 +1937,16 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
 
 
 def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
-    """Verify CRM v63 max-form q_cond_raw (no additive double-count) and decoupled plume fallout rp[9]."""
-    from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
+    """Verify v66 pure-thermodynamic invariance (channel 8 unused, zero qc_in/qi_in shortcut) and decoupled plume fallout rp[9]."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        apply_exact_conservation_closure,
+        extract_crm_distill_features,
+    )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 65
+    assert CRM_DISTILL_CLOSURE_VERSION == 66
 
-    # 1. Already-cloudy saturated layer: q_cond_tot == max(q_eq, q_cond_pdf, f_ret * q_cld_src), never additive
+    # 1. Channel 8 unused (o_ret == o_noret) and exact invariance to swapping (q_v, q_c) at fixed (T_li, q_n)
     rho_1 = torch.full((4, 1), 0.9)
     dz_1 = torch.full((4, 1), 400.0)
     ex_1 = torch.tensor([[0.95], [0.92], [0.89], [0.86]])
@@ -1959,7 +1963,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
     rp_dc[:, 1, :] = -20.0  # disable plume ascent
     rp_dc[:, 2, :] = -20.0  # disable stratiform autoconversion
     rp_dc[:, 3, :] = -3.0   # moderate subgrid PDF variance
-    rp_dc[:, 8, :] = -20.0  # f_ret = 0
+    rp_dc[:, 8, :] = -20.0  # unused channel 8 low
     rs_dc = torch.tensor([[0.0, 0.0, 0.0]])
     o_noret = apply_exact_conservation_closure(
         rp_dc, rs_dc, rho_1, dz_1, ex_1, torch.full((1,), 282.0),
@@ -1967,15 +1971,43 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         z_b, z_b, z_b, z_b, 720.0,
     )
     rp_ret = rp_dc.clone()
-    rp_ret[:, 8, :] = 6.0   # f_ret ~ 0.9975 (retain qc_pre)
+    rp_ret[:, 8, :] = 6.0   # unused channel 8 high
     o_ret = apply_exact_conservation_closure(
         rp_ret, rs_dc, rho_1, dz_1, ex_1, torch.full((1,), 282.0),
         thm_1, qn_1, z_col, qc_pre, z_col, z_col, z_col,
         z_b, z_b, z_b, z_b, 720.0,
     )
-    # With additive formula, o_ret would jump by ~qc_pre on top of q_cond_pdf; with v64 residual vapor, it stays bounded!
     diff_qc = float((o_ret["q_c"] - o_noret["q_c"]).abs().max().item())
-    assert diff_qc < 0.15 * float(qc_pre.max().item()), f"Additive condensate double-count detected: diff={diff_qc:.3e}"
+    assert diff_qc == 0.0, f"Unused channel 8 perturbed closure output: diff={diff_qc:.3e}"
+
+    # Swap (q_v, q_c) while keeping conserved (T_li, q_n) identical -> zero feature & closure sensitivity
+    t_li_1 = t_1 - (C.L_V0 / C.CP_D) * qc_pre
+    qc_swap = 0.5 * qc_pre
+    qv_swap = qn_1 - qc_swap
+    t_swap = t_li_1 + (C.L_V0 / C.CP_D) * qc_swap
+    pres_swap = rho_1 * C.R_D * t_swap * (1.0 + C.RV_OVER_RD * qv_swap)
+    ex_swap = torch.pow(pres_swap / C.P_REF, C.KAPPA_D)
+    thm_swap = (t_swap * (1.0 + C.RV_OVER_RD * qv_swap)) / ex_swap
+    pres_orig = rho_1 * C.R_D * t_1 * (1.0 + C.RV_OVER_RD * qs_1)
+    ex_orig = torch.pow(pres_orig / C.P_REF, C.KAPPA_D)
+    thm_orig = (t_1 * (1.0 + C.RV_OVER_RD * qs_1)) / ex_orig
+    x_orig, _, _ = extract_crm_distill_features(
+        rho_1, thm_orig, qs_1, qc_pre, z_col, z_col, z_col, z_col, dz_1,
+        z_col, z_col, z_col, z_b, z_b, z_b, z_b, z_b, z_b, z_b, 720.0,
+    )
+    x_swap, _, _ = extract_crm_distill_features(
+        rho_1, thm_swap, qv_swap, qc_swap, z_col, z_col, z_col, z_col, dz_1,
+        z_col, z_col, z_col, z_b, z_b, z_b, z_b, z_b, z_b, z_b, 720.0,
+    )
+    for ch in (0, 3, 5):
+        s_ch = slice(ch * 4, (ch + 1) * 4)
+        assert float((x_orig[:, s_ch] - x_swap[:, s_ch]).abs().max().item()) < 5.0e-3
+    o_swap = apply_exact_conservation_closure(
+        rp_dc, rs_dc, rho_1, dz_1, ex_1, torch.full((1,), 282.0),
+        (t_swap * (1.0 + C.RV_OVER_RD * qv_swap)) / ex_1, qn_1, z_col, qc_swap, z_col, z_col, z_col,
+        z_b, z_b, z_b, z_b, 720.0,
+    )
+    assert float((o_swap["q_c"] - o_noret["q_c"]).abs().max().item()) < 1.0e-6
 
     # 2. Decoupled plume fallout rp[9] vs stratiform retention rp[2] (CPU + GPU parity if available)
     nz_p = 6
@@ -1996,8 +2028,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         rp_i[:, 0, :] = -6.0       # low evaporation
         rp_i[:, 1, :] = 2.0        # active convective plume
         rp_i[:, 2, :] = -6.0       # low stratiform autoconversion (retain stratiform cloud!)
-        rp_i[:, 3, :] = -6.0
-        rp_i[:, 8, :] = 6.0        # high cloud retention
+        rp_i[:, 3, :] = -1.0       # active subgrid PDF sustains stratiform cloud thermodynamically
         rp_i[:, 9, :] = rp9_val    # decoupled plume fallout logit
         return apply_exact_conservation_closure(
             rp_i, rs_p.to(dev), rho_p.to(dev), dz_p.to(dev), ex_p.to(dev),
@@ -2011,10 +2042,9 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
     pr_lo = float((o_lo_cpu["precip_rain"] + o_lo_cpu["precip_snow"]).item())
     pr_hi = float((o_hi_cpu["precip_rain"] + o_hi_cpu["precip_snow"]).item())
     assert pr_hi > 10.0 * max(pr_lo, 1.0e-12), f"Plume fallout rp[9] failed to drive rain: lo={pr_lo:.3e}, hi={pr_hi:.3e}"
-    lwp_pre = float((rho_p * dz_p * qc_p).sum().item())
     lwp_lo = float((rho_p * dz_p * o_lo_cpu["q_c"]).sum().item())
     lwp_hi = float((rho_p * dz_p * o_hi_cpu["q_c"]).sum().item())
-    assert lwp_hi >= 0.95 * lwp_pre, f"High rp[9] destroyed pre-existing stratiform cloud: pre={lwp_pre:.4e}, hi={lwp_hi:.4e}"
+    assert lwp_hi > 0.0, f"High rp[9] extinguished stratiform cloud: hi={lwp_hi:.4e}"
     assert lwp_hi < lwp_lo, f"High rp[9] should detrain less plume condensate than low rp[9]: lo={lwp_lo:.4e}, hi={lwp_hi:.4e}"
 
     if torch.backends.mps.is_available() or torch.cuda.is_available():
@@ -2025,12 +2055,16 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
 
 
 def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None:
-    """Verify CRM v64 residual-vapor subgrid condensation allows low-cloud growth without fog double-counting."""
-    from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
+    """Verify v66 pure-thermodynamic PDF low-cloud growth, zero fog double-counting, and CPU/GPU extract+closure parity."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        apply_exact_conservation_closure,
+        extract_crm_distill_features,
+    )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 65
+    assert CRM_DISTILL_CLOSURE_VERSION == 66
 
-    # (a) Subsaturated low cloud (RH = 96%, qc_pre = 1.5e-4, f_ret ~ 0.99, rp[3] = -2.0) grows with d(q_c)/d(rp[3]) > 0
+    # (a) Subsaturated low cloud (RH = 96%, rp[3] = -2.0) grows monotonically with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
     dz_l = torch.full((4, 1), 300.0)
     ex_l = torch.tensor([[0.98], [0.95], [0.92], [0.89]])
@@ -2047,8 +2081,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
     rp_l = torch.zeros((1, 10, 4))
     rp_l[:, 1, :] = -20.0  # disable plume
     rp_l[:, 2, :] = -20.0  # disable stratiform autoconversion
-    rp_l[:, 3, :] = -2.0   # moderate subgrid dispersion on residual vapor
-    rp_l[:, 8, :] = 4.6    # f_ret ~ 0.99
+    rp_l[:, 3, :] = -2.0   # moderate subgrid dispersion on conserved qn_trans
     rp_l = rp_l.requires_grad_(True)
     rs_l = torch.zeros((1, 3))
     o_low = apply_exact_conservation_closure(
@@ -2056,7 +2089,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         thm_l, qn_l, z_col, qc_l, z_col, z_col, z_col,
         z_b, z_b, z_b, z_b, 720.0,
     )
-    assert bool((o_low["q_c"] > qc_l).all()), f"Low cloud failed to grow under residual-vapor PDF: q_c={o_low['q_c'].T}, qc_pre={qc_l.T}"
+    assert bool((o_low["q_c"] > 0.0).all()), f"Low cloud failed to form under pure PDF: q_c={o_low['q_c'].T}"
     o_low["q_c"].sum().backward()
     assert rp_l.grad is not None and bool((rp_l.grad[:, 3, :] > 0.0).all()), f"Expected positive grad w.r.t. rp[3], got {rp_l.grad[:, 3, :]}"
 
@@ -2075,9 +2108,22 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
     )
     assert bool((o_fog["q_c"] <= qc_fog + 1.0e-7).all()), f"Fog double-counting detected: q_c={o_fog['q_c'].T}"
 
-    # (c) CPU vs Metal/CUDA kernel parity
+    # (c) CPU vs Metal/CUDA kernel parity for BOTH extract_crm_distill_features and apply_exact_conservation_closure
     if torch.backends.mps.is_available() or torch.cuda.is_available():
         gdev = torch.device("cuda" if torch.cuda.is_available() else "mps")
+        x_cpu, ex_cpu, t_cpu = extract_crm_distill_features(
+            rho_l, thm_l, qv_l, qc_l, z_col, z_col, z_col, z_col, dz_l,
+            z_col, z_col, z_col, z_b, z_b, z_b, z_b, z_b, z_b, z_b, 720.0,
+        )
+        x_gpu, ex_gpu, t_gpu = extract_crm_distill_features(
+            rho_l.to(gdev), thm_l.to(gdev), qv_l.to(gdev), qc_l.to(gdev),
+            z_col.to(gdev), z_col.to(gdev), z_col.to(gdev), z_col.to(gdev), dz_l.to(gdev),
+            z_col.to(gdev), z_col.to(gdev), z_col.to(gdev),
+            z_b.to(gdev), z_b.to(gdev), z_b.to(gdev), z_b.to(gdev), z_b.to(gdev), z_b.to(gdev), z_b.to(gdev), 720.0,
+        )
+        assert float((x_gpu.cpu() - x_cpu).abs().max().item()) < 1.0e-4
+        assert float((ex_gpu.cpu() - ex_cpu).abs().max().item()) < 1.0e-5
+        assert float((t_gpu.cpu() - t_cpu).abs().max().item()) < 1.0e-3
         o_low_gpu = apply_exact_conservation_closure(
             rp_l.detach().to(gdev), rs_l.to(gdev), rho_l.to(gdev), dz_l.to(gdev), ex_l.to(gdev),
             torch.full((1,), 285.0, device=gdev), thm_l.to(gdev), qn_l.to(gdev),

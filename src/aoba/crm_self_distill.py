@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 65  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 66  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -385,11 +385,13 @@ def extract_crm_distill_features(
     qc_p = torch.clamp(q_c, min=0.0)
     qi_p = torch.clamp(q_i, min=0.0)
     qn_tot = torch.clamp(torch.clamp(q_v, min=0.0) + qc_p + qi_p, min=0.0)
-    # Include (q_c, q_i) so cloud-retention gate f_ret and autoconversion f_fall observe existing condensate directly.
+    # Conserved thermodynamic invariants only: zero (q_c, q_i) shortcut dependence at fixed (T_li, q_n).
     t_li = torch.clamp(temp - (C.L_V0 * qc_p + C.L_S0 * qi_p) / C.CP_D, min=150.0, max=400.0)
     th_l = t_li / torch.clamp(exner, min=0.005)
     qs = torch.clamp(qsat_mixed_val(t_li, pres), min=1.0e-7, max=0.2)
     rh_tot = torch.clamp(qn_tot / qs, min=0.0, max=2.0)
+    q_excess = torch.log1p(torch.clamp(qn_tot - qs, min=0.0) * 1.0e3)
+    omega_liq = torch.clamp((t_li - C.T_ICE_ALL) / max(float(C.T_LIQ_ALL - C.T_ICE_ALL), 1.0), min=0.0, max=1.0)
 
     if ccn_aero_m3 is not None:
         ccn_t = ccn_aero_m3.to(device=rho_d.device, dtype=rho_d.dtype)
@@ -414,8 +416,8 @@ def extract_crm_distill_features(
         (torch.log(torch.clamp(pres, min=1.0)) - 10.0) * 0.4,
         (th_l - 320.0) * 0.0125,
         torch.log1p(qn_tot * 1.0e3),
-        torch.log1p(qc_p * 1.0e3),
-        torch.log1p(qi_p * 1.0e3),
+        q_excess,
+        omega_liq,
         torch.log1p(torch.clamp(q_p, min=0.0) * 1.0e3),
         rh_tot,
         torch.clamp(u * (1.0 / 30.0), -4.0, 4.0),
@@ -868,25 +870,18 @@ def apply_exact_conservation_closure(
     t_eq = torch.clamp(t_li_star + (l_eff0 / C.CP_D) * q_eq, min=180.0, max=340.0)
     qs_eq, _, _, gamma_eq = _qsat_cc(t_eq, p_env)
 
-    # Conserved pre-step condensate retained by neural fraction f_ret = sigmoid(rp[8]);
-    # new subgrid condensation acts strictly on remaining vapor qv_rem at retained-cloud
-    # temperature t_ret and vanishes identically for RH <= 50% (zero Sahara dry-air cloud veil).
-    q_cld_src = torch.minimum(qn_trans, qc0 + qi0)
-    f_ret = torch.sigmoid(rp[8])
-    q_ret = f_ret * q_cld_src
-    qv_rem = torch.clamp(qn_trans - q_ret, min=0.0)
-    t_ret = torch.clamp(t_li_star + (l_eff0 / C.CP_D) * q_ret, min=180.0, max=340.0)
-    qs_ret, _, _, gamma_ret = _qsat_cc(t_ret, p_env)
-    # Exact logistic non-negativity CV <= 1 bound (sqrt(3)/pi * sigmoid): zero arbitrary params
+    # Pure thermodynamic logistic subgrid condensation on conserved (qn_trans, t_li_star),
+    # gated by exact symmetric non-negativity feasibility (qn_trans > 0.5 * qs0; CV <= 1).
+    # Eliminates the q_ret = f_ret * (qc0 + qi0) autoregressive identity-copy shortcut.
     disp_k = (math.sqrt(3.0) / math.pi) * torch.sigmoid(rp[3])
-    s_q = disp_k * qv_rem
-    z_sub = torch.clamp((qv_rem - qs_ret) / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
+    s_q = disp_k * qn_trans
+    z_sub = torch.clamp((qn_trans - qs0) / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
     dq_cond_pdf = torch.where(
-        (qv_rem > 0.5 * qs_ret) & (s_q > 1.0e-15),
-        (s_q / gamma_ret) * F.softplus(z_sub),
-        torch.where(qv_rem > qs_ret, torch.clamp((qv_rem - qs_ret) / gamma_ret, min=0.0), torch.zeros_like(qn_trans)),
+        (qn_trans > 0.5 * qs0) & (s_q > 1.0e-15),
+        (s_q / gamma0) * F.softplus(z_sub),
+        torch.where(qn_trans > qs0, torch.clamp((qn_trans - qs0) / gamma0, min=0.0), torch.zeros_like(qn_trans)),
     )
-    q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, q_ret + dq_cond_pdf))
+    q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, dq_cond_pdf))
     q_cond_clean = torch.where(q_cond_raw > 1.0e-9, q_cond_raw, torch.zeros_like(q_cond_raw))
     # Straight-through sub-ULP cutoff: exact zero trace condensate in forward pass, non-zero gradient in backward pass
     q_cond_tot = q_cond_raw + (q_cond_clean - q_cond_raw).detach()
@@ -1487,10 +1482,9 @@ class CRMSelfDistillNet(nn.Module):
             with torch.no_grad():
                 head.bias[0 * self.nz : 1 * self.nz].fill_(-2.5)
                 head.bias[1 * self.nz : 2 * self.nz].fill_(-3.0)
-                head.bias[3 * self.nz : 4 * self.nz].fill_(-3.2)
+                head.bias[3 * self.nz : 4 * self.nz].fill_(-1.5)
                 head.bias[5 * self.nz : 7 * self.nz].fill_(-3.0)
                 head.bias[7 * self.nz : 8 * self.nz].fill_(-1.0)
-                head.bias[8 * self.nz : 9 * self.nz].fill_(-0.5)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         h = F.silu(self.in_proj(x))
@@ -2763,9 +2757,25 @@ def _compute_distill_loss(
         l_iwp_mean = (_smean_1d(iwp_lin_p2 - iwp_lin_t2) / 8.0).square() * 2.5
         qc_t2_lev = torch.cat([tp[3], tp[3]], dim=1)
         qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
-        l_qc_lev_mean = (_smean_2d(dm2 * (pb_loc["q_c"] - qc_t2_lev)) * 1.0e3 / 2.5).square().mean() * 1.0
-        l_qi_lev_mean = (_smean_2d(dm2 * (pb_loc["q_i"] - qi_t2_lev)) * 1.0e3 / 1.5).square().mean() * 1.0
-        loss = loss + 1.5 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean
+        l_qc_lev_mean = (_smean_2d(dm2 * (pb_loc["q_c"] - qc_t2_lev)) * 1.0e3 / 2.5).square().sum() * 0.15
+        l_qi_lev_mean = (_smean_2d(dm2 * (pb_loc["q_i"] - qi_t2_lev)) * 1.0e3 / 1.5).square().sum() * 0.15
+        if nz_loc >= 3:
+            b1_w = max(nz_loc // 3, 1)
+            b2_w = max((2 * nz_loc) // 3, b1_w + 1)
+            l_lwp_band = 1.5 * (
+                (_smean_1d((dm2[:b1_w] * (pb_loc["q_c"][:b1_w] - qc_t2_lev[:b1_w])).sum(dim=0) * 1.0e3) / 6.0).square()
+                + (_smean_1d((dm2[b1_w:b2_w] * (pb_loc["q_c"][b1_w:b2_w] - qc_t2_lev[b1_w:b2_w])).sum(dim=0) * 1.0e3) / 6.0).square()
+                + (_smean_1d((dm2[b2_w:] * (pb_loc["q_c"][b2_w:] - qc_t2_lev[b2_w:])).sum(dim=0) * 1.0e3) / 6.0).square()
+            )
+            l_iwp_band = 1.5 * (
+                (_smean_1d((dm2[:b1_w] * (pb_loc["q_i"][:b1_w] - qi_t2_lev[:b1_w])).sum(dim=0) * 1.0e3) / 5.0).square()
+                + (_smean_1d((dm2[b1_w:b2_w] * (pb_loc["q_i"][b1_w:b2_w] - qi_t2_lev[b1_w:b2_w])).sum(dim=0) * 1.0e3) / 5.0).square()
+                + (_smean_1d((dm2[b2_w:] * (pb_loc["q_i"][b2_w:] - qi_t2_lev[b2_w:])).sum(dim=0) * 1.0e3) / 5.0).square()
+            )
+        else:
+            l_lwp_band = z_sc
+            l_iwp_band = z_sc
+        loss = loss + 1.5 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean + l_lwp_band + l_iwp_band
         if t_in_loc is not None:
             t_in2_c = torch.cat([t_in_loc, t_in_loc], dim=1)
             dm_col2 = torch.clamp(dm2.sum(dim=0), min=1.0)

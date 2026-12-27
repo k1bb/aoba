@@ -8740,15 +8740,35 @@ kernel void crm_distill_extract_col(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // Group C (4 features: 4=log1p(q_c*1e3), 5=log1p(q_i*1e3), 12=q_rad scaled, 13=log(dz_c))
+        // Group C (4 features: 4=log1p(max(qn-qs,0)*1e3), 5=omega_liq(t_li), 12=q_rad scaled, 13=log(dz_c))
         if (active) {
             for (uint dk = 0u; dk < klen; ++dk) {
                 ulong idx = ulong(k0 + dk) * N_u + c_u;
+                float r = rho_d[idx];
+                float thm = theta_m[idx];
+                float qv = q_v[idx];
+                float arg = max(r * thm * inv_pref_rd, 1.0e-7f);
+                float log2_arg = log2(arg);
+                float pres = p_ref * exp2(gamma_d * log2_arg);
+                float ex = exp2(gk * log2_arg);
+                float temp = ex * thm / (1.0f + rv_rd * qv);
+                float qc_p = max(q_c[idx], 0.0f);
+                float qi_p = max(q_i[idx], 0.0f);
+                float qn_tot = max(max(qv, 0.0f) + qc_p + qi_p, 0.0f);
+                float t_li = clamp(temp - (lv_cp * qc_p + ls_cp * qi_p), 150.0f, 400.0f);
+                float omega = clamp((t_li - t_ice) * inv_t_span, 0.0f, 1.0f);
+                float tc = max(t_li, 160.0f) - t_frz;
+                float ti = max(t_li, 120.0f);
+                float ew = e_tr * exp(17.67f * tc / (tc + 243.50f));
+                float ei = e_tr * exp(21.8745584f * (ti - t_frz) / (ti - 7.66f));
+                float qsw = eps_w * ew / max(pres - ew, 0.05f * pres);
+                float qsi = eps_w * ei / max(pres - ei, 0.05f * pres);
+                float qs = clamp(omega * qsw + (1.0f - omega) * qsi, 1.0e-7f, 0.2f);
                 uint s_off = lane * 33u + dk;
                 sm_t[0u * s_str + s_off] = log(max(dz_c[idx], 10.0f) * 2.0e-3f);
                 sm_t[1u * s_str + s_off] = clamp(q_rad[idx] * 86400.0f, -30.0f, 30.0f) * 0.1f;
-                sm_t[2u * s_str + s_off] = aoba_log1p(max(q_c[idx], 0.0f) * 1.0e3f);
-                sm_t[3u * s_str + s_off] = aoba_log1p(max(q_i[idx], 0.0f) * 1.0e3f);
+                sm_t[2u * s_str + s_off] = aoba_log1p(max(qn_tot - qs, 0.0f) * 1.0e3f);
+                sm_t[3u * s_str + s_off] = omega;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -9084,23 +9104,15 @@ kernel void crm_distill_closure_col(
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
-        // Residual-vapor logistic subgrid condensation gated by exact symmetric non-negativity
-        // feasibility (qv_rem > 0.5 * qs_ret => exact zero dry-air cloud veil for RH <= 50%).
-        float q_cld_src = min(qn_tr, qc0 + qi0);
-        float f_ret_k = aoba_sigmoid(RP_LOAD(8u, k));
-        float q_ret_k = f_ret_k * q_cld_src;
-        float qv_rem_k = max(qn_tr - q_ret_k, 0.0f);
-        float t_ret_k = clamp(t_li_star + (le0 / cp_d) * q_ret_k, 180.0f, 340.0f);
-        float qs_ret, om_ret, le_ret, gam_ret;
-        aoba_qsat_cc_step(t_ret_k, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
-                          qs_ret, om_ret, le_ret, gam_ret);
+        // Pure thermodynamic logistic subgrid condensation on conserved (qn_tr, t_li_star),
+        // gated by exact symmetric non-negativity feasibility (qn_tr > 0.5 * qs0; CV <= 1).
         float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
-        float s_q = disp_k * qv_rem_k;
-        float z_sub = clamp((qv_rem_k - qs_ret) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
-        float dq_cond_pdf = (qv_rem_k > 0.5f * qs_ret && s_q > 1.0e-15f)
-            ? ((s_q / gam_ret) * aoba_softplus(z_sub))
-            : ((qv_rem_k > qs_ret) ? max((qv_rem_k - qs_ret) / gam_ret, 0.0f) : 0.0f);
-        float q_cond_tot = min(qn_tr, max(q_eq, q_ret_k + dq_cond_pdf));
+        float s_q = disp_k * qn_tr;
+        float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
+        float dq_cond_pdf = (qn_tr > 0.5f * qs0 && s_q > 1.0e-15f)
+            ? ((s_q / gam0) * aoba_softplus(z_sub))
+            : ((qn_tr > qs0) ? max((qn_tr - qs0) / gam0, 0.0f) : 0.0f);
+        float q_cond_tot = min(qn_tr, max(q_eq, dq_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);
 
