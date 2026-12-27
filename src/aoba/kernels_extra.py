@@ -2923,9 +2923,9 @@ kernel void crm_mynn_col(
             // Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.13d)
             float dthl_inv = theta_l - thl_p;
             float dqn_inv = qn - qn_p;
-            if (z_int <= 2600.0f && dthl_inv > 1.5f && dqn_inv < -4.0e-4f) {
+            if (z_int <= 2600.0f && dthl_inv > 2.5f && dqn_inv < -1.0e-3f) {
                 float dz_excess = max(dz_int * (1.0f / 35.0f) - 1.0f, 0.0f);
-                float inv_str = clamp((dthl_inv - 1.5f) * (1.0f / 3.5f), 0.0f, 1.0f);
+                float inv_str = clamp((dthl_inv - 2.5f) * (1.0f / 4.0f), 0.0f, 1.0f);
                 float f_inv = 1.0f / (1.0f + 0.55f * dz_excess * inv_str);
                 kh *= f_inv;
                 km *= (0.5f + 0.5f * f_inv);
@@ -9707,9 +9707,9 @@ kernel void crm_mynn_col_128(
             // Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.13d)
             float dthl_inv = theta_l - thl_p;
             float dqn_inv = qn - qn_p;
-            if (z_int <= 2600.0f && dthl_inv > 1.5f && dqn_inv < -4.0e-4f) {
+            if (z_int <= 2600.0f && dthl_inv > 2.5f && dqn_inv < -1.0e-3f) {
                 float dz_excess = max(dz_int * (1.0f / 35.0f) - 1.0f, 0.0f);
-                float inv_str = clamp((dthl_inv - 1.5f) * (1.0f / 3.5f), 0.0f, 1.0f);
+                float inv_str = clamp((dthl_inv - 2.5f) * (1.0f / 4.0f), 0.0f, 1.0f);
                 float f_inv = 1.0f / (1.0f + 0.55f * dz_excess * inv_str);
                 kh *= f_inv;
                 km *= (0.5f + 0.5f * f_inv);

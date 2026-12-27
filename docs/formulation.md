@@ -819,7 +819,7 @@ $$
 ### 5.3 Option 1: `microphysics_scheme = "one_moment"` (SAM 1-Moment)
 
 1. Performs an initial $T_{li}$-conserving mixed-phase saturation adjustment for $(T, q_v, q_c, q_i)$ using the lowered homogeneous freezing bound $T_{00n} = 240.15\ \mathrm{K}$ (retaining supercooled liquid water relative to KR03 $253.15\ \mathrm{K}$).
-2. Warm-rain autoconversion uses Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) when $N_d > 0$ (default $60\ \mathrm{cm^{-3}}$; falling back to the KR03 threshold $\alpha\max(q_c - q_{co}, 0)$ if $N_d = 0$), and ice aggregation follows KR03 Eq. A31 ($\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$, $q_{io} = 1.4\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$):
+2. Warm-rain autoconversion uses Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) when $N_d > 0$ (default $60\ \mathrm{cm^{-3}}$; falling back to the KR03 threshold $\alpha\max(q_c - q_{co}, 0)$ if $N_d = 0$), and ice aggregation follows KR03 Eq. A31 ($\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$, $q_{io} = 3.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$):
 
 $$
 \begin{aligned}
@@ -936,11 +936,11 @@ $$
 
 ### 5.5 Option 3: `microphysics_scheme = "six_class_2m"` (6-Class 2-Moment, `src/aoba/microphysics_6class.py`)
 
-Independently prognoses all 6 classes (11 variables) including rain $(q_r, n_r)$, snow $(q_s, n_s)$, and graupel $(q_g, n_g)$ inside the fused GPU kernel `microphysics_6class_col`, integrating all conversions via bounded exponential factors $1 - e^{-k\Delta t} = -\operatorname{expm1}(-k\Delta t)$ (Morrison et al., 2005; Seifert & Beheng, 2006). Scale-aware warm autoconversion $k_{\mathrm{auto}}$ incorporates the Liu–Daum mean-volume radius threshold gate $f_{r6}$ and weak-updraft/stratocumulus gate $f_{\mathrm{up,KK}}$ on top of the Boutle et al. (2014) exponent $1.60$, while accretion enhancement $E_{\mathrm{accr}}(\Delta x)$ uses overlap coefficient $1.00$ and the fused GPU kernel multiplies $k_{\mathrm{accr}} = (1 + 3.20\,w_{\mathrm{warm,kk}})\,67\,E_{\mathrm{rc}}E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15} q_c^{0.15}$, alongside snow/graupel riming below $273.15\ \mathrm{K}$ ($k_{\mathrm{rime}}$), heavy-riming snow-to-graupel conversion $k_{s\to g}$, and supercooled rain freezing below $T_{00p} = 268.16\ \mathrm{K}$ ($k_{\mathrm{frz}}$):
+Independently prognoses all 6 classes (11 variables) including rain $(q_r, n_r)$, snow $(q_s, n_s)$, and graupel $(q_g, n_g)$ inside the fused GPU kernel `microphysics_6class_col`, integrating all conversions via bounded exponential factors $1 - e^{-k\Delta t} = -\operatorname{expm1}(-k\Delta t)$ (Morrison et al., 2005; Seifert & Beheng, 2006). Scale-aware warm autoconversion $k_{\mathrm{auto}}$ incorporates the Liu–Daum mean-volume radius threshold gate $f_{r6}$ and weak-updraft/stratocumulus gate $f_{\mathrm{up,KK}}$ on top of the Boutle et al. (2014) exponent $1.48$, while accretion enhancement $E_{\mathrm{accr}}(\Delta x)$ uses overlap coefficient $1.00$ and the fused GPU kernel multiplies $k_{\mathrm{accr}} = (1 + 3.20\,w_{\mathrm{warm,kk}})\,67\,E_{\mathrm{rc}}E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15} q_c^{0.15}$, alongside snow/graupel riming below $273.15\ \mathrm{K}$ ($k_{\mathrm{rime}}$), heavy-riming snow-to-graupel conversion $k_{s\to g}$, and supercooled rain freezing below $T_{00p} = 268.16\ \mathrm{K}$ ($k_{\mathrm{frz}}$):
 
 $$
 \begin{aligned}
-C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(900\left(\frac{\max(\Delta x,\,50)}{50}\right)^{1.60},\ 900,\ 1.6\times 10^5\right), \\
+C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(900\left(\frac{\max(\Delta x,\,50)}{50}\right)^{1.48},\ 900,\ 1.6\times 10^5\right), \\
 f_{\mathrm{up,KK}} &= \begin{cases} 0.35 + 0.65\,\sigma\!\left(\dfrac{w_{\mathrm{eff}} - 0.35}{0.15}\right), & w_{\mathrm{eff}}\ \text{provided}, \\ 0.75, & \text{otherwise}, \end{cases} \qquad C_{\mathrm{KK,eff}} = 900 + \big(C_{\mathrm{KK00,6c}}(\Delta x) - 900\big)f_{\mathrm{up,KK}}, \\
 r_v &= 620.35\left(\frac{\rho_d q_c}{N_{c,\mathrm{cm^{-3}}}}\right)^{1/3}\ [\mu\mathrm{m}], \qquad f_{r6} = 0.50 + 0.50\,\sigma(r_v - 5.5), \\
 E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + 1.00\left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 5.5\right), \\
@@ -958,7 +958,7 @@ q_i &\leftarrow q_i - \Delta q_{\mathrm{sub},i}, \qquad q_v \leftarrow q_{v,\mat
 \end{aligned} \tag{5.13a}
 $$
 
-Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.8\times 10^{-5})\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$), capacitance-aware two-moment Wegener–Bergeron–Findeisen (WBF) vapor deposition transfers supersaturated vapor above ice saturation onto cloud ice crystals ($n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$, with wet-bulb denominator $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$):
+Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$ with default $q_{io} = 3.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$), capacitance-aware two-moment Wegener–Bergeron–Findeisen (WBF) vapor deposition transfers supersaturated vapor above ice saturation onto cloud ice crystals ($n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$, with wet-bulb denominator $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$):
 
 $$
 \begin{aligned}
@@ -967,7 +967,7 @@ k_{\mathrm{WBF}} &= 2.2\times 10^{-5}\,n_{i,\mathrm{m^{-3}}}^{2/3}\,(q_i\rho_d)^
 \end{aligned} \tag{5.13b}
 $$
 
-Species-specific terminal fall speeds $(v_i, v_r, v_s, v_g)$ evaluate incoming-flux-supported effective mixing ratios $q_{x,\mathrm{eff},k}$ with reference cloud-ice fall speed $V_{TI} = 1.15\ \mathrm{m\ s^{-1}}$, air-density scaling $f_\rho$, crystal-habit scaling $f_{\mathrm{habit}}(T)$ representing smaller pristine crystals in cold upper-tropospheric anvils relative to larger warm-cloud aggregates (Heymsfield & Iaquinta, 2000; Hong et al., 2004), and species fall-speed scale factors $(s_r, s_s, s_g)$ derived from $(a_m, \rho_m)$:
+Species-specific terminal fall speeds $(v_i, v_r, v_s, v_g)$ evaluate incoming-flux-supported effective mixing ratios $q_{x,\mathrm{eff},k}$ with reference cloud-ice fall speed $V_{TI} = 0.35\ \mathrm{m\ s^{-1}}$, air-density scaling $f_\rho$, crystal-habit scaling $f_{\mathrm{habit}}(T)$ representing smaller pristine crystals in cold upper-tropospheric anvils relative to larger warm-cloud aggregates (Heymsfield & Iaquinta, 2000; Hong et al., 2004), and species fall-speed scale factors $(s_r, s_s, s_g)$ derived from $(a_m, \rho_m)$:
 
 $$
 \begin{aligned}
@@ -1125,7 +1125,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{IC and }\rho_q < 0
 \end{aligned} \tag{5.22}
 $$
 
-When a triggered discharge channel extends below $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL or induces surface vertical field $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$, its cloud-to-ground (CG) fraction $f_{\mathrm{CG}}$ is determined continuously from the ratio of lower-column ($z \le z_{\mathrm{cg,max}}$) to full-column breakdown-normalized electrostatic field energy. Subcolumn total flash-rate density $\mathcal{F}_{\mathrm{tot}}$ follows from the neutralized bipolar charge magnitude ($Q_{\mathrm{flash}} = 3.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003), feeding the same Schumann & Huntrieser (2007) mass-conserving $\mathrm{LNO}_x$ deposition flux:
+When a triggered discharge channel extends below $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL or induces surface vertical field $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$, its cloud-to-ground (CG) fraction $f_{\mathrm{CG}}$ is determined continuously from the ratio of lower-column ($z \le z_{\mathrm{cg,max}}$) to full-column breakdown-normalized electrostatic field energy. Subcolumn total flash-rate density $\mathcal{F}_{\mathrm{tot}}$ follows from the neutralized bipolar charge magnitude ($Q_{\mathrm{flash}} = 2.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003), feeding the same Schumann & Huntrieser (2007) mass-conserving $\mathrm{LNO}_x$ deposition flux:
 
 $$
 \begin{aligned}
@@ -2744,12 +2744,12 @@ $$
 
 where $\gamma_{\mathrm{ret},k} = 1 + (L_{\mathrm{eff},\mathrm{ret}}/c_{pd})(L_{\mathrm{eff},\mathrm{ret}} q_{\mathrm{sat},\mathrm{ret}} / (R_v T_{\mathrm{ret}}^2))$ and $q_{\mathrm{sat},\mathrm{ret},k}$ are evaluated at $T_{\mathrm{ret},k}$.
 
-On the host and teacher MYNN Level 2.5 vertical mixing solver (`step_mynn_level25`, `src/aoba/turbulence.py`), interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever liquid or ice condensate sits beneath a warm, dry inversion interface below $2600\ \mathrm{m}$ AGL, vanishing identically when $\Delta z_{k+1/2} \le 35\ \mathrm{m}$:
+On the host and teacher MYNN Level 2.5 vertical mixing solver (`step_mynn_level25`, `src/aoba/turbulence.py`), interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever a strong, dry capping inversion sits below $2600\ \mathrm{m}$ AGL, vanishing identically when $\Delta z_{k+1/2} \le 35\ \mathrm{m}$:
 
 $$
 \begin{aligned}
 f_{\mathrm{inv},k+1/2} &= \begin{cases}
-\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 1.2}{3.5},\ 0,\ 1\right)\right]^{-1}, & z_{w,k+1/2} \le 2600\ \mathrm{m},\ q_{c,k}+q_{i,k} > 10^{-5},\ \Delta\theta_l > 1.2\ \mathrm{K},\ \Delta q_n < -3\times 10^{-4}, \\
+\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 2.5}{4.0},\ 0,\ 1\right)\right]^{-1}, & z_{w,k+1/2} \le 2600\ \mathrm{m},\ \Delta\theta_l > 2.5\ \mathrm{K},\ \Delta q_n < -1.0\times 10^{-3}, \\
 1, & \text{otherwise},
 \end{cases} \\
 K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}

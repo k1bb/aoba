@@ -328,10 +328,10 @@ e_ri = 1.0
 e_si = 0.1
 e_gi = 0.1
 qc_autoconv_thresh = 0.001
-qi_aggreg_thresh = 8.0e-06
+qi_aggreg_thresh = 3.0e-05
 rate_autoconv = 0.001
-rate_ice_aggreg = 0.003
-vt_cloud_ice = 0.45
+rate_ice_aggreg = 0.0012
+vt_cloud_ice = 0.35
 cloud_droplet_conc_cm3 = 60.0
 ccn_ocean_base_cm3 = 45.0
 ccn_land_base_cm3 = 140.0
@@ -343,7 +343,7 @@ t0_graupel = 283.16
 t00_graupel = 223.16
 kk00_auto_coef_les = 900.0
 kk00_scale_exp = 0.784486
-kk00_6c_scale_exp = 0.95
+kk00_6c_scale_exp = 1.48
 kk00_6c_accr_coef = 1.0
 kk00_6c_accr_exp = 0.65
 liq_disp_kappa = 0.72
@@ -352,7 +352,7 @@ re_liq_max_um = 25.0
 re_ice_min_um = 24.0
 re_ice_max_um = 120.0
 inp_min_het_m3 = 3000.0
-mp6_subgrid_drh_base = 0.055
+mp6_subgrid_drh_base = 0.040
 mp6_k_wbf_coef = 2.2e-05
 
 # --- MYNN Level 2.5 & De Ridder (2010) RSL Parameters ---
@@ -619,7 +619,7 @@ lightning_t_charge_k = 258.15
 lightning_t_sigma_k = 7.0
 lnox_kg_n_per_flash = 3.5
 lnox_local_dep_frac = 0.5
-lgt_e_crit_sl = 175000.0
+lgt_e_crit_sl = 140000.0
 lgt_extent_frac = 0.3
 lgt_neut_frac = 0.3
 lgt_dq_max_c = 2.8e-13
@@ -631,7 +631,7 @@ lgt_q_safety_clamp = 0.001
 lgt_rar_half = 1.6
 lgt_w_charge_half_ref = 1.2
 lgt_nc_charge_half = 160000000.0
-lgt_q_per_flash = 3.5
+lgt_q_per_flash = 2.5
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
 [mesosphere]

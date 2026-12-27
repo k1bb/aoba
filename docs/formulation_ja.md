@@ -819,7 +819,7 @@ $$
 ### 5.3 選択肢 1：`microphysics_scheme = "one_moment"`（SAM 1 モーメント）
 
 1. 過冷却液水を保持するため均質凍結下限を $T_{00n} = 240.15\ \mathrm{K}$ へ引き下げた混相飽和調節（KR03 $253.15\ \mathrm{K}$ の拡張）により $T_{li}$ を保存しつつ $(T, q_v, q_c, q_i)$ を得る。
-2. 暖雲自動変換は、雲粒数濃度 $N_d > 0$（既定 $60\ \mathrm{cm^{-3}}$）時に Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) の分散幅 $D_d$ を用いた変換率を適用し（$N_d = 0$ 時は KR03 閾値則 $\alpha\max(q_c - q_{co}, 0)$）、雲氷凝集は KR03 Eq. A31（$\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$, 閾値 $q_{io} = 1.4\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$）を用いる：
+2. 暖雲自動変換は、雲粒数濃度 $N_d > 0$（既定 $60\ \mathrm{cm^{-3}}$）時に Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) の分散幅 $D_d$ を用いた変換率を適用し（$N_d = 0$ 時は KR03 閾値則 $\alpha\max(q_c - q_{co}, 0)$）、雲氷凝集は KR03 Eq. A31（$\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$, 閾値 $q_{io} = 3.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$）を用いる：
 
 $$
 \begin{aligned}
@@ -936,11 +936,11 @@ $$
 
 ### 5.5 選択肢 3：`microphysics_scheme = "six_class_2m"`（6 種 2 モーメント、`src/aoba/microphysics_6class.py`）
 
-雨 $(q_r, n_r)$・雪 $(q_s, n_s)$・霰 $(q_g, n_g)$ を含む全 6 種 11 変数を独立予報し、融合 GPU カーネル `microphysics_6class_col` 内で全変換過程を厳密有界な指数変換因子 $1 - e^{-k\Delta t} = -\operatorname{expm1}(-k\Delta t)$ で積分する（Morrison et al., 2005; Seifert & Beheng, 2006）。スケール対応型暖雲自動変換速度 $k_{\mathrm{auto}}$ は Boutle et al. (2014) 指数 $1.60$ に加えて Liu–Daum 平均体積半径閾値ゲート $f_{r6}$ および弱上昇流・層積雲ゲート $f_{\mathrm{up,KK}}$ を組み込み、雨滴捕捉強化係数 $E_{\mathrm{accr}}(\Delta x)$ は重複係数 $1.00$ を用いる（融合 GPU カーネル内では $k_{\mathrm{accr}} = (1 + 3.20\,w_{\mathrm{warm,kk}})\,67\,E_{\mathrm{rc}}E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15} q_c^{0.15}$ を評価する）。さらに $T < 273.15\ \mathrm{K}$ での雪・霰ライミング速度 $k_{\mathrm{rime}}$、重ライミングによる雪 $\to$ 霰変換速度 $k_{s\to g}$、および $T < T_{00p} = 268.16\ \mathrm{K}$ での過冷却雨滴凍結速度 $k_{\mathrm{frz}}$ を計算する：
+雨 $(q_r, n_r)$・雪 $(q_s, n_s)$・霰 $(q_g, n_g)$ を含む全 6 種 11 変数を独立予報し、融合 GPU カーネル `microphysics_6class_col` 内で全変換過程を厳密有界な指数変換因子 $1 - e^{-k\Delta t} = -\operatorname{expm1}(-k\Delta t)$ で積分する（Morrison et al., 2005; Seifert & Beheng, 2006）。スケール対応型暖雲自動変換速度 $k_{\mathrm{auto}}$ は Boutle et al. (2014) 指数 $1.48$ に加えて Liu–Daum 平均体積半径閾値ゲート $f_{r6}$ および弱上昇流・層積雲ゲート $f_{\mathrm{up,KK}}$ を組み込み、雨滴捕捉強化係数 $E_{\mathrm{accr}}(\Delta x)$ は重複係数 $1.00$ を用いる（融合 GPU カーネル内では $k_{\mathrm{accr}} = (1 + 3.20\,w_{\mathrm{warm,kk}})\,67\,E_{\mathrm{rc}}E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15} q_c^{0.15}$ を評価する）。さらに $T < 273.15\ \mathrm{K}$ での雪・霰ライミング速度 $k_{\mathrm{rime}}$、重ライミングによる雪 $\to$ 霰変換速度 $k_{s\to g}$、および $T < T_{00p} = 268.16\ \mathrm{K}$ での過冷却雨滴凍結速度 $k_{\mathrm{frz}}$ を計算する：
 
 $$
 \begin{aligned}
-C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(900\left(\frac{\max(\Delta x,\,50)}{50}\right)^{1.60},\ 900,\ 1.6\times 10^5\right), \\
+C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(900\left(\frac{\max(\Delta x,\,50)}{50}\right)^{1.48},\ 900,\ 1.6\times 10^5\right), \\
 f_{\mathrm{up,KK}} &= \begin{cases} 0.35 + 0.65\,\sigma\!\left(\dfrac{w_{\mathrm{eff}} - 0.35}{0.15}\right), & w_{\mathrm{eff}}\ \text{指定時}, \\ 0.75, & \text{それ以外}, \end{cases} \qquad C_{\mathrm{KK,eff}} = 900 + \big(C_{\mathrm{KK00,6c}}(\Delta x) - 900\big)f_{\mathrm{up,KK}}, \\
 r_v &= 620.35\left(\frac{\rho_d q_c}{N_{c,\mathrm{cm^{-3}}}}\right)^{1/3}\ [\mu\mathrm{m}], \qquad f_{r6} = 0.50 + 0.50\,\sigma(r_v - 5.5), \\
 E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + 1.00\left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 5.5\right), \\
@@ -958,7 +958,7 @@ q_i &\leftarrow q_i - \Delta q_{\mathrm{sub},i}, \qquad q_v \leftarrow q_{v,\mat
 \end{aligned} \tag{5.13a}
 $$
 
-雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.8\times 10^{-5})\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
+雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 3.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
 
 $$
 \begin{aligned}
@@ -967,7 +967,7 @@ k_{\mathrm{WBF}} &= 2.2\times 10^{-5}\,n_{i,\mathrm{m^{-3}}}^{2/3}\,(q_i\rho_d)^
 \end{aligned} \tag{5.13b}
 $$
 
-種別終端落下速度 $(v_i, v_r, v_s, v_g)$ は、上層からの流入沈降フラックスを考慮した実効混合比 $q_{x,\mathrm{eff},k}$、代表雲氷落下速度 $V_{TI} = 1.15\ \mathrm{m\ s^{-1}}$、空気密度補正 $f_\rho$、結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と高温凝集氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）、および $(a_m, \rho_m)$ 由来の種別スケール係数 $(s_r, s_s, s_g)$ から算出する：
+種別終端落下速度 $(v_i, v_r, v_s, v_g)$ は、上層からの流入沈降フラックスを考慮した実効混合比 $q_{x,\mathrm{eff},k}$、代表雲氷落下速度 $V_{TI} = 0.35\ \mathrm{m\ s^{-1}}$、空気密度補正 $f_\rho$、結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と高温凝集氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）、および $(a_m, \rho_m)$ 由来の種別スケール係数 $(s_r, s_s, s_g)$ から算出する：
 
 $$
 \begin{aligned}
@@ -1125,7 +1125,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 3.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
+放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 2.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
 
 $$
 \begin{aligned}
@@ -2742,12 +2742,12 @@ $$
 
 ここで $\gamma_{\mathrm{ret},k} = 1 + (L_{\mathrm{eff},\mathrm{ret}}/c_{pd})(L_{\mathrm{eff},\mathrm{ret}} q_{\mathrm{sat},\mathrm{ret}} / (R_v T_{\mathrm{ret}}^2))$ および $q_{\mathrm{sat},\mathrm{ret},k}$ は $T_{\mathrm{ret},k}$ で評価する。
 
-親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $2600\ \mathrm{m}$ AGL 以下で雲凝結物が温暖・乾燥した逆転界面直下に存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
+親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $2600\ \mathrm{m}$ AGL 以下で強い乾燥蓋逆転界面が存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
 
 $$
 \begin{aligned}
 f_{\mathrm{inv},k+1/2} &= \begin{cases}
-\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 1.2}{3.5},\ 0,\ 1\right)\right]^{-1}, & z_{w,k+1/2} \le 2600\ \mathrm{m},\ q_{c,k}+q_{i,k} > 10^{-5},\ \Delta\theta_l > 1.2\ \mathrm{K},\ \Delta q_n < -3\times 10^{-4}, \\
+\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 2.5}{4.0},\ 0,\ 1\right)\right]^{-1}, & z_{w,k+1/2} \le 2600\ \mathrm{m},\ \Delta\theta_l > 2.5\ \mathrm{K},\ \Delta q_n < -1.0\times 10^{-3}, \\
 1, & \text{その他},
 \end{cases} \\
 K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}

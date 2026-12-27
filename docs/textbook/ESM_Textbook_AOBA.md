@@ -2501,7 +2501,7 @@ $$
 
 `one_moment` スキームでは、第 3.3 節の混合相飽和調節によって得られた雲水 $q_c$ と雲氷 $q_i$ から、以下の 4 段階で降水 $q_p$ の生成・成長・蒸発・落下を計算する。
 
-第 1 は**自動変換（Autoconversion）**と**氷晶凝集（Aggregation）**である。まだ雨滴が存在しない雲の中で、雲粒同士がランダムな乱流・重力差で衝突合体して最初の小雨滴を生み出す過程が自動変換であり、規定の雲粒数濃度 $N_d$（標準 $60\ \mathrm{cm^{-3}}$）と粒径相対分散 $D_d$ を用いた Berry (1968) / Tomita (2008) の式で評価する。同様に、雲氷の混合比 $q_i$ が臨界値 $q_{io} = 1.4\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ を超えると、氷晶同士が絡み合って雪片へ成長する凝集（式 5.10）が始まる。
+第 1 は**自動変換（Autoconversion）**と**氷晶凝集（Aggregation）**である。まだ雨滴が存在しない雲の中で、雲粒同士がランダムな乱流・重力差で衝突合体して最初の小雨滴を生み出す過程が自動変換であり、規定の雲粒数濃度 $N_d$（標準 $60\ \mathrm{cm^{-3}}$）と粒径相対分散 $D_d$ を用いた Berry (1968) / Tomita (2008) の式で評価する。同様に、雲氷の混合比 $q_i$ が臨界値 $q_{io} = 3.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ を超えると、氷晶同士が絡み合って雪片へ成長する凝集（式 5.10）が始まる。
 
 1 モーメント法の自動変換（Berry, 1968; Tomita, 2008）では、まず固定雲粒数濃度 $N_d$ $[\mathrm{cm^{-3}}]$（標準値 $60\ \mathrm{cm^{-3}}$）のもとでの雲粒サイズ分布の無次元**相対分散** $D_d$ を次式で評価する。
 
@@ -2523,7 +2523,7 @@ $$
 \left(\frac{\partial q_p}{\partial t}\right)_{\mathrm{aggr}} = \beta\,e^{0.025(T - T_0)}\max(q_i - q_{io},\ 0) \tag{5.10}
 $$
 
-> **式の構造と記号（式 5.10）**：$\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$ は三重点 $T_0 = 273.16\ \mathrm{K}$ における基準凝集速度定数である。氷晶表面の擬似液体層は $0\,^\circ\mathrm{C}$ に近いほど付着しやすいため、低温になるほど $e^{0.025(T - T_0)}$ に従って凝集効率が低下する。
+> **式の構造と記号（式 5.10）**：$\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$ は三重点 $T_0 = 273.16\ \mathrm{K}$ における基準凝集速度定数である。氷晶表面の擬似液体層は $0\,^\circ\mathrm{C}$ に近いほど付着しやすいため、低温になるほど $e^{0.025(T - T_0)}$ に従って凝集効率が低下する。
 
 第 2 は**捕捉成長（Accretion）**である。いったん生まれた雨・雪・霰が雲層を落下する際、自分の落下円柱内にある小さな雲水 $q_c$ や雲氷 $q_i$ を傘のように掃き集めて急成長する。式 (5.1)〜(5.2) の粒径分布と落下速度を全粒径 $D \in [0, \infty)$ にわたって積分すると、ガンマ関数 $\Gamma(3 + b_m)$ を含む連続捕捉成長式が得られる。
 
@@ -3403,9 +3403,9 @@ $$
 
 IC 放電時に正電荷域へ $Q_{\mathrm{pair}}/Q_+$、負電荷域へ $Q_{\mathrm{pair}}/Q_-$ を掛けることで、$\int_{\mathrm{chan}} \sum_s \Delta\rho_{q,s}^{\mathrm{neut}}\,dV = f_{\mathrm{neut}}(Q_{\mathrm{pair}} - Q_{\mathrm{pair}}) \equiv 0$ となり、孤立した雲内での総電荷保存が厳密に守られる。
 
-中和された双極子電荷量を 1 フラッシュあたりの標準中和電荷 $Q_{\mathrm{flash}} = 3.5\ \mathrm{C}$ で割ることで全発雷頻度 $\mathcal{F}_{\mathrm{tot}}$ が求まり、放電路が下層（地上高 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下）に達している場合の静電エネルギー比から対地雷割合 $f_{\mathrm{CG}}$ と $\mathrm{LNO}_x$ 生成フラックス $D_{\mathrm{N,LNOx}}$ が決定される。
+中和された双極子電荷量を 1 フラッシュあたりの標準中和電荷 $Q_{\mathrm{flash}} = 2.5\ \mathrm{C}$ で割ることで全発雷頻度 $\mathcal{F}_{\mathrm{tot}}$ が求まり、放電路が下層（地上高 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下）に達している場合の静電エネルギー比から対地雷割合 $f_{\mathrm{CG}}$ と $\mathrm{LNO}_x$ 生成フラックス $D_{\mathrm{N,LNOx}}$ が決定される。
 
-放電によって気柱内で中和された空間電荷の絶対値鉛直積分を、1 フラッシュあたりの標準中和電荷量 $Q_{\mathrm{flash}} = 3.5\ \mathrm{C}$（Fierro et al., 2013; Rakov and Uman, 2003）の 2 倍（正負両極の和 $2 Q_{\mathrm{flash}}$）と時間刻み $\Delta t$ で割ることで、陽的帯電モードの**全発雷頻度** $\mathcal{F}_{\mathrm{tot}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ が求まる。
+放電によって気柱内で中和された空間電荷の絶対値鉛直積分を、1 フラッシュあたりの標準中和電荷量 $Q_{\mathrm{flash}} = 2.5\ \mathrm{C}$（Fierro et al., 2013; Rakov and Uman, 2003）の 2 倍（正負両極の和 $2 Q_{\mathrm{flash}}$）と時間刻み $\Delta t$ で割ることで、陽的帯電モードの**全発雷頻度** $\mathcal{F}_{\mathrm{tot}}$ $[\mathrm{flashes\ m^{-2}\ s^{-1}}]$ が求まる。
 
 $$
 \mathcal{F}_{\mathrm{tot}} = \frac{1}{2\,Q_{\mathrm{flash}}\,\Delta t}\int_0^{z_{\mathrm{top}}} \left|\sum_s \Delta\rho_{q,s}^{\mathrm{neut}}\right|\,dz \tag{5.137}

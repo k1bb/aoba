@@ -110,3 +110,50 @@ def test_hibler_linear_seaice_fraction_and_meltpond_cap() -> None:
         dt=1800.0, f_pond=torch.full((1,), 0.25), return_f_pond=True,
     )
     assert float(res[-1][0]) <= 0.26 + 1.0e-6
+
+
+def test_prescribed_ocean_cmip7_linear_siconc() -> None:
+    """Verify step_prescribed_ocean and CMIP7MonthlyAccumulator report linear siconc == 50.0% for sic = 0.50."""
+    import numpy as np
+    from aoba.cmip7_diag import CMIP7MonthlyAccumulator
+    from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
+    from aoba.ocean_prescribed import PrescribedOceanState, step_prescribed_ocean
+    from aoba.surface import MC_SEAICE_CRIT, SURF_OCEAN
+
+    cfg = AOBAConfig(
+        glevel=1,
+        nz=8,
+        dt_host=600.0,
+        enable_superparam=True,
+        crm_ny=1,
+        crm_nx=4,
+        crm_sfc_tiles=4,
+        rad_scheme="four_band",
+        microphysics_scheme="two_moment",
+        ocean_mode="prescribed_sst",
+        enable_seaice_evp_itd=False,
+    )
+    m = init_aoba_model(cfg, device="cpu")
+    step_aoba_model(m)
+    ocn_mask = m.mesh.surf_type == SURF_OCEAN
+    assert bool(ocn_mask.any())
+    nc = m.mesh.n_cells
+    p_state = PrescribedOceanState(
+        time_yr=np.array([1850.0 + 0.5 / 12.0], dtype=np.float64),
+        sst_k=np.full((1, nc), 271.35, dtype=np.float32),
+        sic=np.full((1, nc), 0.50, dtype=np.float32),
+        lat_rad=m.mesh.lat_cell,
+        is_ocean=ocn_mask,
+        source_desc="unit_test_linear_sic",
+        is_climatology=False,
+    )
+    step_prescribed_ocean(p_state, m.sfc, decimal_year=1850.0 + 0.5 / 12.0)
+    assert torch.allclose(m.sfc.m_seaice[ocn_mask], torch.full((int(ocn_mask.sum()),), 0.50 * float(MC_SEAICE_CRIT)), atol=1e-4)
+
+    acc = CMIP7MonthlyAccumulator(include_plev19=False, include_ocean_3d=False)
+    acc.sample(m)
+    ds = acc.to_xarray(m, reset_shadow_maps=False)
+    siconc_vals = torch.as_tensor(ds["siconc"].values)[0, ocn_mask]
+    assert torch.allclose(siconc_vals, torch.full_like(siconc_vals, 50.0), atol=1e-3), (
+        f"Expected linear siconc=50.0%, got mean={float(siconc_vals.mean()):.3f}%"
+    )

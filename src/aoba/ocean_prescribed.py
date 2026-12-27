@@ -1,7 +1,7 @@
 """AMIP Prescribed-SST & Sea-Ice Ocean Boundary Mode (`ocean_mode = "prescribed_sst"`).
 
 Provides calendar-driven monthly sea-surface temperature (`t_ocean_ml [K]`) and sea-ice
-concentration (`sic in [0, 1]` -> `m_seaice = MC_SEAICE_CRIT * sic^2`) on AOBA's SCVT
+concentration (`sic in [0, 1]` -> `m_seaice = MC_SEAICE_CRIT * sic`) on AOBA's SCVT
 atmosphere mesh for CMIP DECK `amip` and atmosphere-only diagnostic experiments.
 
 Supported boundary sources (`amip_sst_path`):

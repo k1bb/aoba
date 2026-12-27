@@ -1013,20 +1013,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] (1e-3) for one_moment (KR03) autoconversion only; two_moment/six_class_2m use kk00_* parameters.",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（8.0×10⁻⁶）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (8.0e-6).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（3.0×10⁻⁵）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (3.0e-5).",
     },
     "rate_autoconv": {
         "ja": "1M (KR03) スキーム専用の雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。標準の six_class_2m / two_moment では kk00_* を使用。",
         "en": "Cloud-to-rain autoconversion rate constant [s⁻¹] (1e-3) for one_moment (KR03) only; two_moment/six_class_2m use kk00_* parameters.",
     },
     "rate_ice_aggreg": {
-        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（3.0×10⁻³）。",
-        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (3.0e-3).",
+        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（1.2×10⁻³）。",
+        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (1.2e-3).",
     },
     "vt_cloud_ice": {
-        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.45; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
-        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.45; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
+        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.35; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
+        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.35; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
     },
     "cloud_droplet_conc_cm3": {
         "ja": "1M/参照雲粒数濃度 N_c [cm⁻³]（既定 60）。2M ではエアロゾルから動的予報される。",
@@ -1313,7 +1313,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "rad_re_snow_um": {"ja": "放射計算に用いる雪片の有効半径 [μm]（150.0）。", "en": "Effective radius [μm] (150.0) of radiatively active snow."},
     "kk00_auto_coef_les": {"ja": "50 m LES 基準の KK00 暖かい雨自動変換係数 [-]（既定 900.0；2M/six_class_2m 用）。", "en": "Baseline 50 m LES KK00 warm-rain autoconversion prefactor [-] (default 900.0) for two_moment/six_class_2m."},
     "kk00_scale_exp": {"ja": "2M スキームの KK00 解像度スケール指数 [-]（0.784486）。", "en": "Scale-aware KK00 grid-spacing exponent [-] (0.784486) for two_moment microphysics."},
-    "kk00_6c_scale_exp": {"ja": "six_class_2m の KK00 解像度スケール指数 [-]（0.95）。", "en": "Scale-aware KK00 grid-spacing exponent [-] (0.95) for six_class_2m microphysics."},
+    "kk00_6c_scale_exp": {"ja": "six_class_2m の KK00 解像度スケール指数 [-]（1.48）。", "en": "Scale-aware KK00 grid-spacing exponent [-] (1.48) for six_class_2m microphysics."},
     "kk00_6c_accr_coef": {"ja": "six_class_2m の雲・雨サブグリッド重なり捕捉強化係数 [-]（既定 1.00）。", "en": "Subgrid cloud–rain overlap accretion enhancement coefficient [-] (default 1.00) for six_class_2m."},
     "kk00_6c_accr_exp": {"ja": "six_class_2m の雲・雨重なり捕捉強化スケール指数 [-]（0.65）。", "en": "Grid-spacing exponent [-] (0.65) for six_class_2m accretion overlap enhancement."},
     "liq_disp_kappa": {"ja": "Martin et al. (1994) 雲粒スペクトル分散比 κ = (r_v/r_e)³ [-]（0.72）。", "en": "Martin et al. (1994) cloud droplet spectral dispersion ratio κ = (r_v/r_e)³ [-] (0.72)."},
@@ -1322,7 +1322,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "re_ice_min_um": {"ja": "氷雲有効半径の下限値 [μm]（24.0）。", "en": "Lower bound on diagnosed ice cloud effective radius [μm] (24.0)."},
     "re_ice_max_um": {"ja": "氷雲有効半径の上限値 [μm]（120.0）。", "en": "Upper bound on diagnosed ice cloud effective radius [μm] (120.0)."},
     "inp_min_het_m3": {"ja": "混合相雲における背景不均一氷晶核 (INP) 下限濃度 [m⁻³]（既定 3.0×10³、清浄海洋域の過冷却液水雲を保持; DeMott et al., 2016; McCluskey et al., 2018）。", "en": "Background heterogeneous ice-nucleating particle (INP) floor concentration [m⁻³] (default 3.0e3) in mixed-phase clouds, preserving pristine marine supercooled liquid (DeMott et al., 2016; McCluskey et al., 2018)."},
-    "mp6_subgrid_drh_base": {"ja": "6 クラス 2 モーメント微物理における Smith (1990) サブグリッド RH 半幅基準値 [-]（既定 0.055; 層積雲キャップ逆転層のスケール因子とは独立）。", "en": "Base Smith (1990) subgrid RH half-width [-] (default 0.055) in 6-class 2-moment microphysics, decoupled from the stratocumulus inversion grid-scale factor."},
+    "mp6_subgrid_drh_base": {"ja": "6 クラス 2 モーメント微物理における Smith (1990) サブグリッド RH 半幅基準値 [-]（既定 0.040; 層積雲キャップ逆転層のスケール因子とは独立）。", "en": "Base Smith (1990) subgrid RH half-width [-] (default 0.040) in 6-class 2-moment microphysics, decoupled from the stratocumulus inversion grid-scale factor."},
     "mp6_k_wbf_coef": {"ja": "6 クラス 2 モーメント微物理の Wegener–Bergeron–Findeisen (WBF) 氷晶昇華成長係数 [m³ kg⁻¹/³ s⁻¹]（既定 2.2×10⁻⁵; 過飽和度に線形）。", "en": "Linear-in-supersaturation Wegener–Bergeron–Findeisen (WBF) ice diffusional growth coefficient [-] (default 2.2e-5) in 6-class 2-moment microphysics."},
     "cool_skin_max_k": {"ja": "海面分子クールスキン温度低下量の上限 [K]（0.60）。", "en": "Maximum ocean molecular cool-skin temperature depression [K] (0.60)."},
     "gm_slope_max": {"ja": "Gent–McWilliams 等密度面傾斜の上限キャップ [-]（0.01）。", "en": "Danabasoglu & McWilliams (1995) maximum isopycnal slope cap [-] (0.01)."},
@@ -1374,7 +1374,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "psc_loss_tau_days": {"ja": "基準塩素濃度での極成層圏雲 (PSC) 触媒オゾン破壊時定数 [d]（12.0）。", "en": "Sunlit PSC catalytic ozone-loss timescale [d] (12.0) at reference eCl = 3.5 ppbv."},
     "vd_o3_bare_snow": {"ja": "裸地・積雪面におけるオゾン乾性沈着速度 [m s⁻¹]（0.0008）。", "en": "Ozone dry deposition velocity [m s⁻¹] (0.0008) over bare soil and snow."},
     "vd_o3_canopy_cutic": {"ja": "植生キャノピー内クチクラ・土壌面のオゾン沈着速度 [m s⁻¹]（0.0018）。", "en": "Cuticular and under-canopy soil ozone deposition velocity [m s⁻¹] (0.0018)."},
-    "lgt_e_crit_sl": {"ja": "海面基準の放電絶縁破壊臨界電場 E_crit [V m⁻¹]（1.75×10⁵）。", "en": "Sea-level breakeven dielectric breakdown threshold electric field [V m⁻¹] (1.75e5)."},
+    "lgt_e_crit_sl": {"ja": "海面基準の放電絶縁破壊臨界電場 E_crit [V m⁻¹]（1.40×10⁵）。", "en": "Sea-level breakeven dielectric breakdown threshold electric field [V m⁻¹] (1.40e5)."},
     "lgt_extent_frac": {"ja": "放電路が伸展する絶縁破壊臨界電場比 [-]（0.30; Fierro et al., 2013）。", "en": "Channel propagation electric-field threshold fraction of E_crit [-] (0.30; Fierro et al., 2013)."},
     "lgt_neut_frac": {"ja": "1 回の放電パスで中和される過剰電荷割合 [-]（0.30）。", "en": "Fraction of excess space charge neutralized per lightning discharge pass [-] (0.30)."},
     "lgt_dq_max_c": {"ja": "霰–氷晶/雪の反発衝突 1 回あたりの最大分離電荷量 δq_max [C]（2.8×10⁻¹³ = 280 fC; Takahashi, 1978; Mansell et al., 2005）。", "en": "Peak charge separated per rebounding graupel–ice/snow collision [C] (2.8e-13 = 280 fC; Takahashi, 1978; Mansell et al., 2005)."},
@@ -1386,7 +1386,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "lgt_rar_half": {"ja": "Saunders & Peck (1998) 着氷速度 RAR 半飽和尺度 [g m⁻² s⁻¹]（1.6）。", "en": "Saunders & Peck (1998) rime accretion rate (LWC × v_tg) half-saturation scale [g m⁻² s⁻¹] (1.6)."},
     "lgt_w_charge_half_ref": {"ja": "水平 2 km 格子基準の対流上昇流荷電半飽和速度 w₀,ref [m s⁻¹]（1.2）。", "en": "Reference convective updraft charging half-saturation speed at 2 km spacing [m s⁻¹] (1.2)."},
     "lgt_nc_charge_half": {"ja": "STP 換算雲粒数濃度の荷電半飽和尺度 N_c,0 [m⁻³]（1.6×10⁸ = 160 cm⁻³）。", "en": "STP-normalized cloud-droplet concentration charging half-saturation scale [m⁻³] (1.6e8 = 160 cm⁻³)."},
-    "lgt_q_per_flash": {"ja": "1 発雷あたりの双極子中和電荷量 Q_flash [C flash⁻¹]（3.5）。", "en": "Fleet-average IC+CG bipolar charge neutralized per lightning flash [C flash⁻¹] (3.5)."},
+    "lgt_q_per_flash": {"ja": "1 発雷あたりの双極子中和電荷量 Q_flash [C flash⁻¹]（2.5）。", "en": "Fleet-average IC+CG bipolar charge neutralized per lightning flash [C flash⁻¹] (2.5)."},
     "nlc_s_ice_crit": {"ja": "夜光雲 (NLC) 雲量シグモイドの氷過飽和比臨界値 [-]（1.15）。", "en": "Ice-frost saturation ratio midpoint [-] (1.15) for noctilucent cloud fraction."},
 
     # =========================================================================

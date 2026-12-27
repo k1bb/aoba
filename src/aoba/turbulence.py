@@ -596,9 +596,9 @@ def step_mynn_level25(
     q_ci_lo = q_c[:-1] + q_i[:-1]
     dthl_inv = theta_l[1:] - theta_l[:-1]
     dqn_inv = q_n[1:] - q_n[:-1]
-    is_sc_inv = (z_int_rel <= 2600.0) & (dthl_inv > 1.5) & (dqn_inv < -4.0e-4)
+    is_sc_inv = (z_int_rel <= 2600.0) & (dthl_inv > 2.5) & (dqn_inv < -1.0e-3)
     dz_excess = torch.clamp(dz_int / 35.0 - 1.0, min=0.0)
-    inv_str = torch.clamp((dthl_inv - 1.5) / 3.5, min=0.0, max=1.0)
+    inv_str = torch.clamp((dthl_inv - 2.5) / 4.0, min=0.0, max=1.0)
     f_inv = torch.where(is_sc_inv, 1.0 / (1.0 + 0.55 * dz_excess * inv_str), torch.ones_like(k_h_int))
     k_h_int = k_h_int * f_inv
     k_m_int = k_m_int * (0.5 + 0.5 * f_inv)

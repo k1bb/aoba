@@ -201,17 +201,33 @@ def test_3d_crm_coupled_cpu_mps_parity() -> None:
     """Verify full-ESM Glevel-1 3D CRM (2x2) runs cleanly on both CPU and MPS with tight parity."""
     def _run(dev: str) -> dict[str, torch.Tensor]:
         torch.manual_seed(0)
-        cfg = AOBAConfig(
-            glevel=1, nz=24, z_top=24000.0, z_sponge_base=18000.0,
-            crm_ny=2, crm_nx=2, dt_host=600.0, n_crm_dyn_substeps=6, rad_stride=2,
-            use_earth2014=False,
-            ocean_mode="ogcm_3d", enable_ocean_bgc=True, enable_land_carbon=True,
-            enable_land_nitrogen=True, enable_lightning=True, enable_fire_veg_feedback=True,
-            enable_natural_aerosols=True, enable_dust=True,
-        )
-        m = init_aoba_model(cfg, device=dev)
-        for _ in range(4):
-            step_aoba_model(m)
+        # Synchronize CPU/MPS stochastic PBL thermal seeding (`crm.py:torch.randn`) so this test
+        # measures deterministic cross-device physics parity rather than RNG stream divergence.
+        _orig_randn = torch.randn
+        _cpu_gen = torch.Generator(device="cpu").manual_seed(0)
+
+        def _det_randn(size, *args, **kwargs):
+            target_dev = kwargs.pop("device", None)
+            target_dtype = kwargs.pop("dtype", None)
+            kwargs.pop("generator", None)
+            out = _orig_randn(size, *args, generator=_cpu_gen, dtype=target_dtype, **kwargs)
+            return out.to(target_dev) if target_dev is not None else out
+
+        torch.randn = _det_randn  # type: ignore[assignment]
+        try:
+            cfg = AOBAConfig(
+                glevel=1, nz=24, z_top=24000.0, z_sponge_base=18000.0,
+                crm_ny=2, crm_nx=2, dt_host=600.0, n_crm_dyn_substeps=6, rad_stride=2,
+                use_earth2014=False,
+                ocean_mode="ogcm_3d", enable_ocean_bgc=True, enable_land_carbon=True,
+                enable_land_nitrogen=True, enable_lightning=True, enable_fire_veg_feedback=True,
+                enable_natural_aerosols=True, enable_dust=True,
+            )
+            m = init_aoba_model(cfg, device=dev)
+            for _ in range(4):
+                step_aoba_model(m)
+        finally:
+            torch.randn = _orig_randn  # type: ignore[assignment]
         assert m.last_lightning is not None
         assert m.land_carbon is not None and m.land_carbon.n_min is not None
         return {
@@ -232,7 +248,7 @@ def test_3d_crm_coupled_cpu_mps_parity() -> None:
             rel = abs_err / max(c[k].abs().max().item(), 1.0e-12)
             print(f"  3D CRM Full-ESM CPU vs MPS {k:10s}: rel={rel:.3e} abs={abs_err:.3e}")
             if k == "crm_u":
-                assert abs_err < 0.10, f"CPU vs MPS stochastic CRM spread exceeded in {k}: abs={abs_err:.3e}"
+                assert abs_err < 0.02, f"CPU vs MPS CRM parity exceeded in {k}: abs={abs_err:.3e}"
             else:
                 assert rel < 5.0e-3, f"CPU vs MPS mismatch in {k}: rel={rel:.3e}"
     print("[PASS] 3D CRM Full-ESM coupled step (CPU + MPS)")

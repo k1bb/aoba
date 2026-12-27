@@ -7273,7 +7273,7 @@ def step_aoba_model(
                         fb_fields.append(
                             sfc.f_ice_prog
                             if getattr(sfc, "f_ice_prog", None) is not None and sfc.f_ice_prog is not None
-                            else torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
+                            else torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0)
                         )
                     with _device_ctx(ocn_dev):
                         atm_mapped = ocn_to_atm_mean_batch(
@@ -7738,8 +7738,8 @@ def step_aoba_model(
                 torch.zeros_like(sfc_sub.f_pond),
                 sfc_sub.f_pond,
             )
-        f_sub_prev = torch.sqrt(torch.clamp(torch.clamp(m_sub_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0))
-        f_sub_new = torch.sqrt(torch.clamp(torch.clamp(m_sub_new, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0))
+        f_sub_prev = torch.clamp(torch.clamp(m_sub_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
+        f_sub_new = torch.clamp(torch.clamp(m_sub_new, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
         swe_sub_keep = sfc_sub.swe_seaice * torch.clamp(f_sub_new / torch.clamp(f_sub_prev, min=1.0e-4), max=1.0)
         swe_sub_init = _cell_to_sub(sfc.swe_seaice, nc, n_sub)
         sfc_sub.swe_seaice = torch.where(

@@ -674,7 +674,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     f_ice_fine = (
         torch.clamp(f_prog.to(device=c_dev, dtype=t_prov.dtype), 0.0, 1.0)
         if f_prog is not None
-        else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / float(_sfc.MC_SEAICE_CRIT)), 0.0, 1.0)
+        else torch.clamp(torch.clamp(m_after_atm, min=0.0) / float(_sfc.MC_SEAICE_CRIT), 0.0, 1.0)
     )
     t_eff_pos = torch.clamp(t_eff, min=0.0)
     if tau_mag_atm is not None:
