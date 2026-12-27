@@ -9637,7 +9637,9 @@ kernel void rad_distill_closure_col(
         float sa_v = _rad_fin_val(raw_scal[rs + ulong(j)]);
         if (has_ens) {
             float sb_v = _rad_fin_val(raw_sb[rs + ulong(j)]);
-            rsc[j] = 0.5f * (sa_v + sb_v);
+            // Exact train-inference parity: evaluate nonlinear closure on head_a while keeping
+            // |head_a - head_b| for epistemic uncertainty (avoiding Jensen logit-averaging bias).
+            rsc[j] = sa_v;
             u_scal += fabs(sa_v - sb_v);
         } else {
             rsc[j] = sa_v;
@@ -9700,7 +9702,7 @@ kernel void rad_distill_closure_col(
         float q_m;
         if (has_ens) {
             float qb_v = _rad_fin_val(raw_qb[rq + ulong(k)]);
-            q_m = 0.5f * (qa_v + qb_v);
+            q_m = qa_v;
             u_qr += fabs(qa_v - qb_v);
         } else {
             q_m = qa_v;
@@ -10909,7 +10911,9 @@ kernel void crm_ens_mean_unc_transpose(
                     float b = pb[src_i];
                     a = (isnan(a) || isinf(a)) ? 0.0f : a;
                     b = (isnan(b) || isinf(b)) ? 0.0f : b;
-                    mv = 0.5f * (a + b);
+                    // Exact train-inference parity: pass head_a into the nonlinear closure to avoid
+                    // convex Jensen contraction from raw logit averaging before sigmoid/softplus.
+                    mv = a;
                     dv = fabs(a - b);
                 }
                 wm[r * 33u + l] = mv;
@@ -10938,7 +10942,7 @@ kernel void crm_ens_mean_unc_transpose(
             float b = sb[src_s + j];
             a = (isnan(a) || isinf(a)) ? 0.0f : a;
             b = (isnan(b) || isinf(b)) ? 0.0f : b;
-            s_mean[dst_s + j] = 0.5f * (a + b);
+            s_mean[dst_s + j] = a;
             u_scal += fabs(a - b);
         }
         unc_out[col_g] = u_prof_sum / (10.0f * float(nz)) + u_scal * (1.0f / 3.0f);

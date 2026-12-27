@@ -901,13 +901,11 @@ def apply_exact_conservation_closure(
     qc_new = q_cld * (1.0 - f_ice)
     qi_new = q_cld * f_ice
 
-    # Exact Markov upper bound of Teacher's clamp((q_sub - 2e-7)/2.8e-6, 0, 1) cloud-fraction ramp
-    q_cld_det = q_cld.detach()
-    f_cld_cap = torch.where(
-        q_cld_det > (2.0e-7 / 32.0),
-        torch.clamp(q_cld_det / 3.0e-6, min=0.0, max=1.0),
-        torch.zeros_like(q_cld_det),
-    )
+    # Exact Markov upper bound of Teacher's clamp((q_sub - 2e-7)/2.8e-6, 0, 1) ramp with
+    # straight-through gradient flow so thin clouds supervise disp_k without relaxing forward zero guard.
+    f_cap_soft = torch.clamp(q_cld / 3.0e-6, min=0.0, max=1.0)
+    f_cap_hard = torch.where(q_cld > (2.0e-7 / 32.0), f_cap_soft, torch.zeros_like(f_cap_soft))
+    f_cld_cap = f_cap_soft + (f_cap_hard - f_cap_soft).detach()
     f_cld_pred = f_cld_cap * torch.sigmoid(rp[7])
 
     qp_avail = qp0 + q_out_strat + q_out_plume
@@ -2621,19 +2619,29 @@ def _compute_distill_loss(
         [t_p2, qn_p2 * 1.0e3, pb_loc["q_p"] * 2.0e3, pb_loc["q_c"] * 5.0e3, pb_loc["q_i"] * 5.0e3, pb_loc["u"] * 0.2, pb_loc["v"] * 0.2, pb_loc["f_cld"] * 5.0],
         dim=0,
     )
+    b_h = int(t_tgt.shape[1])
     if strat_mask is not None:
-        w_s = torch.cat([strat_mask, strat_mask], dim=0).to(device=tp.device, dtype=tp.dtype)
-        w_sum = w_s.sum()
-        use_w = w_sum >= 1.0
-        inv_w = 1.0 / torch.clamp(w_sum, min=1.0)
+        w_s1 = strat_mask.to(device=tp.device, dtype=tp.dtype)
+        w_sum1 = w_s1.sum()
+        use_w1 = w_sum1 >= 1.0
+        inv_w1 = 1.0 / torch.clamp(w_sum1, min=1.0)
+        w_s = torch.cat([w_s1, w_s1], dim=0)
         # Downweight OOD active-learning slots in pointwise MSE so extreme events adapt rapidly
         # without skewing unconditional cloud/precip expectations (OSSP Invariant 1).
         w_pt = 0.20 + 0.80 * w_s
         inv_wpt = 1.0 / torch.clamp(w_pt.sum(), min=1.0)
-        def _smean_1d(v: torch.Tensor) -> torch.Tensor:
-            return torch.where(use_w, (v * w_s).sum() * inv_w, v.mean())
-        def _smean_2d(v: torch.Tensor) -> torch.Tensor:
-            return torch.where(use_w, (v * w_s.unsqueeze(0)).sum(dim=1) * inv_w, v.mean(dim=1))
+        # Per-head mean-squared-bias helpers prevent head_a and head_b from anti-correlating.
+        def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
+            va, vb = v[:b_h], v[b_h:]
+            ma = torch.where(use_w1, (va * w_s1).sum() * inv_w1, va.mean())
+            mb = torch.where(use_w1, (vb * w_s1).sum() * inv_w1, vb.mean())
+            return 0.5 * ((ma * scale).square() + (mb * scale).square())
+        def _smean_2d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
+            va, vb = v[:, :b_h], v[:, b_h:]
+            w_row = w_s1.unsqueeze(0)
+            ma = torch.where(use_w1, (va * w_row).sum(dim=1) * inv_w1, va.mean(dim=1))
+            mb = torch.where(use_w1, (vb * w_row).sum(dim=1) * inv_w1, vb.mean(dim=1))
+            return 0.5 * ((ma * scale).square() + (mb * scale).square())
         def _ptmean_1d(v: torch.Tensor) -> torch.Tensor:
             return (v * w_pt).sum() * inv_wpt
         def _ptmean_2d(v: torch.Tensor) -> torch.Tensor:
@@ -2641,10 +2649,10 @@ def _compute_distill_loss(
         def _ptmean_3d(v: torch.Tensor) -> torch.Tensor:
             return (v * w_pt.view(1, 1, -1)).sum(dim=(1, 2)) * (inv_wpt / float(max(int(v.shape[1]), 1)))
     else:
-        def _smean_1d(v: torch.Tensor) -> torch.Tensor:
-            return v.mean()
-        def _smean_2d(v: torch.Tensor) -> torch.Tensor:
-            return v.mean(dim=1)
+        def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
+            return 0.5 * ((v[:b_h].mean() * scale).square() + (v[b_h:].mean() * scale).square())
+        def _smean_2d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
+            return 0.5 * ((v[:, :b_h].mean(dim=1) * scale).square() + (v[:, b_h:].mean(dim=1) * scale).square())
         def _ptmean_1d(v: torch.Tensor) -> torch.Tensor:
             return v.mean()
         def _ptmean_2d(v: torch.Tensor) -> torch.Tensor:
@@ -2699,20 +2707,20 @@ def _compute_distill_loss(
     p_tot_t2 = torch.cat([p_tot_t_mmd, p_tot_t_mmd], dim=0)
     p_tot_p2 = torch.clamp((pb_loc["precip_rain"] + pb_loc["precip_snow"]) * 86400.0, min=0.0)
 
-    l_p_mean = (_smean_1d(p_tot_p2 - p_tot_t2) * 0.5).square() * 4.0
+    l_p_mean = _smean_1d_sq(p_tot_p2 - p_tot_t2, 0.5) * 8.0
     loss = loss + 1.20 * _ptmean_1d(((p_tot_p2 - p_tot_t2) * 0.1).square()) + l_p_mean
 
     f_cld_t2 = torch.cat([tp[7], tp[7]], dim=1)
-    l_t_mean = _smean_2d(t_p2 - t_t2).square().mean() * 6.0
-    l_qn_mean = (_smean_2d(qn_p2 - qn_t2) * 1.0e3).square().mean() * 6.0
-    l_fcld_mean = (_smean_2d(pb_loc["f_cld"] - f_cld_t2) * 5.0).square().mean() * 4.0
+    l_t_mean = _smean_2d_sq(t_p2 - t_t2).mean() * 6.0
+    l_qn_mean = _smean_2d_sq(qn_p2 - qn_t2, 1.0e3).mean() * 6.0
+    l_fcld_mean = _smean_2d_sq(pb_loc["f_cld"] - f_cld_t2, 5.0).mean() * 4.0
     if nz_loc >= 3:
         b1 = max(nz_loc // 3, 1)
         b2 = max((2 * nz_loc) // 3, b1 + 1)
         l_fcld_band = 2.0 * (
-            (_smean_2d(pb_loc["f_cld"][:b1] - f_cld_t2[:b1]) * 5.0).square().mean()
-            + (_smean_2d(pb_loc["f_cld"][b1:b2] - f_cld_t2[b1:b2]) * 5.0).square().mean()
-            + (_smean_2d(pb_loc["f_cld"][b2:] - f_cld_t2[b2:]) * 5.0).square().mean()
+            _smean_2d_sq(pb_loc["f_cld"][:b1] - f_cld_t2[:b1], 5.0).mean()
+            + _smean_2d_sq(pb_loc["f_cld"][b1:b2] - f_cld_t2[b1:b2], 5.0).mean()
+            + _smean_2d_sq(pb_loc["f_cld"][b2:] - f_cld_t2[b2:], 5.0).mean()
         )
     else:
         l_fcld_band = z_sc
@@ -2731,7 +2739,7 @@ def _compute_distill_loss(
         s_conv2 = torch.clamp((ex2 - 0.50) / 0.14, min=0.0, max=1.0).square()
         rh_err = (qn_p2 - qn_t2) / qsat2
         l_rh = _ptmean_2d(s_conv2 * rh_err.square())
-        l_rh_mean = _smean_2d(s_conv2 * rh_err).square().mean() * 20.0
+        l_rh_mean = _smean_2d_sq(s_conv2 * rh_err).mean() * 20.0
         loss = loss + 6.0 * l_rh + l_rh_mean
 
     if dm_loc is not None:
@@ -2751,43 +2759,70 @@ def _compute_distill_loss(
         )
         l_rwp_lin = (
             _ptmean_1d(((rwp_lin_p2 - rwp_lin_t2) / 100.0).square())
-            + (_smean_1d(rwp_lin_p2 - rwp_lin_t2) / 50.0).square()
+            + _smean_1d_sq(rwp_lin_p2 - rwp_lin_t2, 1.0 / 50.0)
         )
-        l_lwp_mean = (_smean_1d(lwp_lin_p2 - lwp_lin_t2) / 10.0).square() * 2.5
-        l_iwp_mean = (_smean_1d(iwp_lin_p2 - iwp_lin_t2) / 8.0).square() * 2.5
+        l_lwp_mean = _smean_1d_sq(lwp_lin_p2 - lwp_lin_t2, 1.0 / 10.0) * 2.5
+        l_iwp_mean = _smean_1d_sq(iwp_lin_p2 - iwp_lin_t2, 1.0 / 8.0) * 2.5
         qc_t2_lev = torch.cat([tp[3], tp[3]], dim=1)
         qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
-        l_qc_lev_mean = (_smean_2d(dm2 * (pb_loc["q_c"] - qc_t2_lev)) * 1.0e3 / 2.5).square().sum() * 0.15
-        l_qi_lev_mean = (_smean_2d(dm2 * (pb_loc["q_i"] - qi_t2_lev)) * 1.0e3 / 1.5).square().sum() * 0.15
+        l_qc_lev_mean = _smean_2d_sq(dm2 * (pb_loc["q_c"] - qc_t2_lev), 1.0e3 / 2.5).sum() * 0.15
+        l_qi_lev_mean = _smean_2d_sq(dm2 * (pb_loc["q_i"] - qi_t2_lev), 1.0e3 / 1.5).sum() * 0.15
         if nz_loc >= 3:
             b1_w = max(nz_loc // 3, 1)
             b2_w = max((2 * nz_loc) // 3, b1_w + 1)
             l_lwp_band = 1.5 * (
-                (_smean_1d((dm2[:b1_w] * (pb_loc["q_c"][:b1_w] - qc_t2_lev[:b1_w])).sum(dim=0) * 1.0e3) / 6.0).square()
-                + (_smean_1d((dm2[b1_w:b2_w] * (pb_loc["q_c"][b1_w:b2_w] - qc_t2_lev[b1_w:b2_w])).sum(dim=0) * 1.0e3) / 6.0).square()
-                + (_smean_1d((dm2[b2_w:] * (pb_loc["q_c"][b2_w:] - qc_t2_lev[b2_w:])).sum(dim=0) * 1.0e3) / 6.0).square()
+                _smean_1d_sq((dm2[:b1_w] * (pb_loc["q_c"][:b1_w] - qc_t2_lev[:b1_w])).sum(dim=0), 1.0e3 / 6.0)
+                + _smean_1d_sq((dm2[b1_w:b2_w] * (pb_loc["q_c"][b1_w:b2_w] - qc_t2_lev[b1_w:b2_w])).sum(dim=0), 1.0e3 / 6.0)
+                + _smean_1d_sq((dm2[b2_w:] * (pb_loc["q_c"][b2_w:] - qc_t2_lev[b2_w:])).sum(dim=0), 1.0e3 / 6.0)
             )
             l_iwp_band = 1.5 * (
-                (_smean_1d((dm2[:b1_w] * (pb_loc["q_i"][:b1_w] - qi_t2_lev[:b1_w])).sum(dim=0) * 1.0e3) / 5.0).square()
-                + (_smean_1d((dm2[b1_w:b2_w] * (pb_loc["q_i"][b1_w:b2_w] - qi_t2_lev[b1_w:b2_w])).sum(dim=0) * 1.0e3) / 5.0).square()
-                + (_smean_1d((dm2[b2_w:] * (pb_loc["q_i"][b2_w:] - qi_t2_lev[b2_w:])).sum(dim=0) * 1.0e3) / 5.0).square()
+                _smean_1d_sq((dm2[:b1_w] * (pb_loc["q_i"][:b1_w] - qi_t2_lev[:b1_w])).sum(dim=0), 1.0e3 / 5.0)
+                + _smean_1d_sq((dm2[b1_w:b2_w] * (pb_loc["q_i"][b1_w:b2_w] - qi_t2_lev[b1_w:b2_w])).sum(dim=0), 1.0e3 / 5.0)
+                + _smean_1d_sq((dm2[b2_w:] * (pb_loc["q_i"][b2_w:] - qi_t2_lev[b2_w:])).sum(dim=0), 1.0e3 / 5.0)
             )
         else:
             l_lwp_band = z_sc
             l_iwp_band = z_sc
-        loss = loss + 1.5 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean + l_lwp_band + l_iwp_band
+        # Mass-integrated per-level and 4-band zero-sum vertical dQn redistribution bias
+        # (orthogonal to column integral / l_p_mean) plus band dT bias suppresses moisture pumping.
+        dm_col2_q = torch.clamp(dm2.sum(dim=0, keepdim=True), min=1.0)
+        dqn_m2_raw = dm2 * (qn_p2 - qn_t2) * 1.0e3
+        dqn_m2 = dqn_m2_raw - (dm2 / dm_col2_q) * dqn_m2_raw.sum(dim=0, keepdim=True)
+        l_dqn_lev = _smean_2d_sq(dqn_m2, 1.0).sum() * 0.06
+        if nz_loc >= 4:
+            q0 = max(nz_loc // 7, 1)
+            q1 = max((3 * nz_loc) // 10, q0 + 1)
+            q2 = min(max(nz_loc // 2, q1 + 1), nz_loc - 1)
+            qn_bands = (slice(0, q0), slice(q0, q1), slice(q1, q2), slice(q2, nz_loc))
+            l_dqn_band = 1.0 * sum(
+                _smean_1d_sq(dqn_m2[sl].sum(dim=0), 1.0 / 4.0) for sl in qn_bands
+            )
+            dt_m2 = dm2 * (t_p2 - t_t2)
+            l_dt_band = 0.5 * sum(
+                _smean_1d_sq(
+                    dt_m2[sl].sum(dim=0),
+                    1.0 / (torch.clamp(dm_loc[sl].sum(dim=0).mean(), min=1.0) * 0.02),
+                )
+                for sl in qn_bands
+            )
+        else:
+            l_dqn_band = z_sc
+            l_dt_band = z_sc
+        loss = (
+            loss + 1.5 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean
+            + l_qc_lev_mean + l_qi_lev_mean + l_lwp_band + l_iwp_band
+            + l_dqn_lev + l_dqn_band + l_dt_band
+        )
         if t_in_loc is not None:
             t_in2_c = torch.cat([t_in_loc, t_in_loc], dim=1)
             dm_col2 = torch.clamp(dm2.sum(dim=0), min=1.0)
             cdT_t = ((dm2 * (t_t2 - t_in2_c)).sum(dim=0) / dm_col2) * (86400.0 / dt)
             cdT_p = ((dm2 * (t_p2 - t_in2_c)).sum(dim=0) / dm_col2) * (86400.0 / dt)
-            loss = loss + 0.5 * _ptmean_1d((cdT_p - cdT_t).square()) + 0.8 * _smean_1d(cdT_p - cdT_t).square()
+            loss = loss + 0.5 * _ptmean_1d((cdT_p - cdT_t).square()) + 0.8 * _smean_1d_sq(cdT_p - cdT_t)
 
     with torch.no_grad():
-        b_loc = int(t_tgt.shape[1])
-        t_m = 0.5 * (t_p2[:, :b_loc] + t_p2[:, b_loc:])
-        rmse_t = torch.sqrt(F.mse_loss(t_m, t_tgt))
-        rmse_qn = torch.sqrt(F.mse_loss(0.5 * (qn_p2[:, :b_loc] + qn_p2[:, b_loc:]), tp[1]))
+        rmse_t = torch.sqrt(F.mse_loss(t_p2[:, :b_h], t_tgt))
+        rmse_qn = torch.sqrt(F.mse_loss(qn_p2[:, :b_h], tp[1]))
     return loss, rmse_t, rmse_qn
 
 def _compute_spatial_placement_loss(
@@ -3255,10 +3290,10 @@ def predict_student_columns(
             )
         else:
             assert pa_all is not None and sa_all is not None and pb_all is not None and sb_all is not None
-            p_mean = 0.5 * (pa_all + pb_all)
-            s_mean = 0.5 * (sa_all + sb_all)
+            # Exact train-inference parity: evaluate nonlinear closure on head_a while keeping
+            # |head_a - head_b| for epistemic uncertainty (avoiding Jensen logit-averaging bias).
             out_d = apply_exact_conservation_closure(
-                p_mean, s_mean, rho_i, dz_i, ex_i, ts_i, thm_i, qn_i,
+                pa_all, sa_all, rho_i, dz_i, ex_i, ts_i, thm_i, qn_i,
                 qp_i, qc_i, qi_i, u_i, v_i, shf_i, evap_i, tx_i, ty_i, dt, want_flux=want_flux,
                 k_top_crm=state.k_top_crm,
                 buoy_flux_sfc=buoy_i, m_org=morg_i,
@@ -4740,11 +4775,20 @@ def _compute_rad_distill_loss(
     cp_w2 = torch.cat([cp_w, cp_w], dim=1)
     # Strictly proper MSE scoring (eliminates Huber conditional-median bias on extreme clouds/heating)
     # balanced between mass-weighted column heating and TOA/surface fluxes.
+    b_loc = int(tgt_s.shape[0])
+    qr_err = qr_p2 - qr_t2
     l_qr_unif = F.mse_loss(qr_p2, qr_t2)
-    l_qr_mass = (cp_w2 * (qr_p2 - qr_t2).square()).sum(dim=0).mean()
+    l_qr_mass = (cp_w2 * qr_err.square()).sum(dim=0).mean()
+    # Per-head mean-squared-bias terms prevent head_a and head_b from anti-correlating.
     l_qr_mean = (
-        (cp_w2 * (qr_p2 - qr_t2)).sum(dim=0).mean().square() * 4.0
-        + (qr_p2 - qr_t2).mean(dim=1).square().mean() * 0.2
+        0.5 * (
+            (cp_w2[:, :b_loc] * qr_err[:, :b_loc]).sum(dim=0).mean().square()
+            + (cp_w2[:, b_loc:] * qr_err[:, b_loc:]).sum(dim=0).mean().square()
+        ) * 4.0
+        + 0.5 * (
+            qr_err[:, :b_loc].mean(dim=1).square().mean()
+            + qr_err[:, b_loc:].mean(dim=1).square().mean()
+        ) * 0.2
     )
 
     sp2 = torch.stack(
@@ -4753,16 +4797,19 @@ def _compute_rad_distill_loss(
     ) * s_scale
     st2 = torch.cat([tgt_s, tgt_s], dim=0) * s_scale
     w_s = _cached_loss_weights("rad_scal_v7", (2.0, 2.0, 2.0, 2.0, 16.0, 6.0, 6.0), (1, 7), tgt_s.device, tgt_s.dtype)
-    l_scal = ((sp2 - st2).square() * w_s).mean(dim=0).sum() * 100.0
-    l_scal_mean = ((sp2 - st2).mean(dim=0).square() * w_s.squeeze(0)).sum() * 200.0
+    sp_err = sp2 - st2
+    l_scal = (sp_err.square() * w_s).mean(dim=0).sum() * 100.0
+    l_scal_mean = (
+        0.5 * (
+            (sp_err[:b_loc].mean(dim=0).square() + sp_err[b_loc:].mean(dim=0).square())
+            * w_s.squeeze(0)
+        ).sum() * 200.0
+    )
 
     loss = 0.05 * l_qr_unif + 2.0 * l_qr_mass + l_qr_mean + l_scal + l_scal_mean
     with torch.no_grad():
-        b_loc = int(tgt_s.shape[0])
-        olr_m = 0.5 * (pb["olr"][:b_loc] + pb["olr"][b_loc:])
-        asr_m = 0.5 * (pb["asr"][:b_loc] + pb["asr"][b_loc:])
-        rmse_olr = torch.sqrt(F.mse_loss(olr_m, tgt_s[:, 5]))
-        rmse_asr = torch.sqrt(F.mse_loss(asr_m, tgt_s[:, 6]))
+        rmse_olr = torch.sqrt(F.mse_loss(pb["olr"][:b_loc], tgt_s[:, 5]))
+        rmse_asr = torch.sqrt(F.mse_loss(pb["asr"][:b_loc], tgt_s[:, 6]))
     return loss, rmse_olr, rmse_asr
 
 
@@ -4824,8 +4871,8 @@ def train_rad_student_online(
     is_rad_steady = (
         state.steps_seen >= max(state.warmup_steps + 40, 40)
         and state.grad_updates >= 2400
-        and state.ema_val_rmse_olr < 2.5
-        and state.ema_val_rmse_asr < 4.5
+        and state.ema_val_rmse_olr < 6.0
+        and state.ema_val_rmse_asr < 8.0
     )
     high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
     allow_ood_burst = (state.steps_seen < state.warmup_steps) or (state.replay.ring_size >= 512)
@@ -4858,7 +4905,7 @@ def train_rad_student_online(
         n_steps = min(max(n_steps, 2), 2)
         eff_batch = int(batch_size)
         fresh_target = max(eff_batch // 4, 1)
-        target_lr = 0.07 * state.base_lr
+        target_lr = 0.10 * state.base_lr
         rad_ema_d = float(state.ema_decay)
     else:
         n_steps = 4
@@ -5019,8 +5066,10 @@ def predict_rad_student_columns(
                 torch.nan_to_num_(sa_f, nan=0.0, posinf=0.0, neginf=0.0)
                 torch.nan_to_num_(qb_f, nan=0.0, posinf=0.0, neginf=0.0)
                 torch.nan_to_num_(sb_f, nan=0.0, posinf=0.0, neginf=0.0)
+                # Exact train-inference parity: evaluate nonlinear closure on head_a while keeping
+                # |head_a - head_b| for epistemic uncertainty.
                 out_c = apply_exact_rad_conservation_closure(
-                    0.5 * (qa_f + qb_f), 0.5 * (sa_f + sb_f),
+                    qa_f, sa_f,
                     cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i, mu0=mu0_i,
                     t_col_max=t_max_i,
                 )
@@ -5063,10 +5112,8 @@ def predict_rad_student_columns(
                 torch.nan_to_num_(sa_f, nan=0.0, posinf=0.0, neginf=0.0)
                 torch.nan_to_num_(qb_f, nan=0.0, posinf=0.0, neginf=0.0)
                 torch.nan_to_num_(sb_f, nan=0.0, posinf=0.0, neginf=0.0)
-                q_mean_c = 0.5 * (qa_f + qb_f)
-                s_mean_c = 0.5 * (sa_f + sb_f)
                 out_c = apply_exact_rad_conservation_closure(
-                    q_mean_c, s_mean_c,
+                    qa_f, sa_f,
                     cp_i[:, i0:i1], si_i[i0:i1],
                     avd_i[i0:i1], avf_i[i0:i1], and_i[i0:i1], anf_i[i0:i1],
                     em_i[i0:i1], ts_i[i0:i1], mu0=mu0_i[i0:i1],

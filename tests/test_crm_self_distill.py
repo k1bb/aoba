@@ -1398,24 +1398,36 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
     z_b = torch.zeros((b,))
     tsfc = torch.full((b,), 298.0)
 
-    # Stochastic teacher: 25% of realizations convect & rain ~14 mm/d (E[P] ~ 3.5 mm/d)
+    # Bimodal water- and enthalpy-conserving stochastic teacher at RH = 0.78:
+    # 25% of realizations convect & rain while 75% remain cloud-free.
     is_conv = torch.rand((b,)) < 0.25
-    tgt_p = torch.zeros((b, 8, nz))
-    tgt_p[:, 0, :] = thm.T
-    tgt_p[:, 1, :] = qn.T
-    qc_t = torch.zeros((b, nz))
-    qc_t[is_conv, 2] = 3.5e-4
-    qi_t = torch.zeros((b, nz))
-    qi_t[is_conv, 7] = 2.0e-4
-    fcld_t = torch.zeros((b, nz))
-    fcld_t[is_conv, 2] = 0.65
-    fcld_t[is_conv, 7] = 0.55
-    tgt_p[:, 3, :] = qc_t
-    tgt_p[:, 4, :] = qi_t
-    tgt_p[:, 7, :] = fcld_t
-    tgt_s = torch.zeros((b, 3))
-    tgt_s[is_conv, 0] = 14.0 / 86400.0
-    tgt_s[is_conv, 2] = 0.30
+    dm = rho * dz
+    with torch.no_grad():
+        rp_tea = torch.zeros((b, 10, nz))
+        rp_tea[:, 0, :] = -10.0  # minimal subcloud evaporation in convecting cores
+        rp_tea[:, 1, :] = -20.0
+        rp_tea[:, 2, :] = -0.5
+        rp_tea[:, 3, :] = -20.0
+        rp_tea[:, 7, :] = -20.0
+        rp_tea[is_conv, 1, :] = -1.5
+        rp_tea[is_conv, 3, :] = 0.5
+        rp_tea[is_conv, 7, :] = 1.0
+        rs_tea = torch.zeros((b, 3))
+        rs_tea[is_conv, 0] = 2.0   # brisk sedimentation
+        rs_tea[is_conv, 2] = -0.8  # partial rainy area fraction
+        out_tea = apply_exact_conservation_closure(
+            rp_tea, rs_tea, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+        )
+        tgt_p = torch.stack(
+            [
+                out_tea["theta_m"], out_tea["q_n"], out_tea["q_p"], out_tea["q_c"],
+                out_tea["q_i"], out_tea["u"], out_tea["v"], out_tea["f_cld"],
+            ],
+            dim=0,
+        ).permute(2, 0, 1).contiguous()
+        tgt_s = torch.stack([out_tea["precip_rain"], out_tea["precip_snow"], out_tea["f_prec"]], dim=1).contiguous()
+    assert float((tgt_s[:, 0] * 86400.0).mean()) > 2.0
+    assert float(((dm * tgt_p[:, 3, :].T).sum(dim=0) * 1.0e3).mean()) > 30.0
 
     # Optimize raw logits directly through v58 closure + strictly proper MSE loss
     rp = torch.zeros((1, 10, nz), requires_grad=False)
@@ -1425,7 +1437,6 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
     rp_p = rp_p.requires_grad_(True)
     rs_p = torch.zeros((1, 3), requires_grad=True)
     opt = torch.optim.Adam([rp_p, rs_p], lr=0.15)
-    dm = rho * dz
     for _ in range(180):
         out = apply_exact_conservation_closure(
             rp_p.expand(b, -1, -1), rs_p.expand(b, -1),
@@ -2531,6 +2542,187 @@ def test_rad_online_post2400_high_err_lr_boost() -> None:
     train_rad_student_online(st, x, cp, cs, tq, ts, n_grad_steps=2, batch_size=32)
     assert abs(float(st._last_lr) - 0.75 * float(st.base_lr)) < 1.0e-7
     assert int(st.grad_updates) == 2608
+
+
+def test_ossp_heada_inference_parity_and_nonzero_epistemic_unc() -> None:
+    """Verify CRM and Radiation student inference use head_a (not raw logit mean) while keeping |A-B| unc."""
+    from aoba.crm_self_distill import (
+        _get_ossp_amp_dtype,
+        apply_exact_conservation_closure,
+        apply_exact_rad_conservation_closure,
+        init_crm_self_distill_state,
+        init_rad_self_distill_state,
+        predict_rad_student_columns,
+        predict_student_columns,
+    )
+
+    nz, n_s = 8, 6
+    devs = [torch.device("cpu")]
+    if torch.backends.mps.is_available():
+        devs.append(torch.device("mps"))
+    if torch.cuda.is_available():
+        devs.append(torch.device("cuda"))
+
+    for dev in devs:
+        # --- CRM ---
+        st = init_crm_self_distill_state(n_cells=n_s, nz=nz, device=dev, replay_size=1024)
+        st.steps_seen = st.warmup_steps + 10
+        with torch.no_grad():
+            st.net.head_a.bias.fill_(-1.5)
+            st.net.head_b.bias.fill_(+1.5)
+            st.ema_net.load_state_dict(st.net.state_dict())
+        x = torch.randn((n_s, st.net.d_in), device=dev) * 0.1
+        rho = torch.linspace(1.1, 0.3, nz, device=dev).unsqueeze(1).expand(nz, n_s).contiguous()
+        dz = torch.full((nz, n_s), 1000.0, device=dev)
+        ex = torch.linspace(0.99, 0.60, nz, device=dev).unsqueeze(1).expand(nz, n_s).contiguous()
+        tsfc = torch.full((n_s,), 290.0, device=dev)
+        thm = torch.linspace(292.0, 340.0, nz, device=dev).unsqueeze(1).expand(nz, n_s).contiguous()
+        qn = torch.linspace(0.012, 0.001, nz, device=dev).unsqueeze(1).expand(nz, n_s).contiguous()
+        z2 = torch.zeros((nz, n_s), device=dev)
+        z1 = torch.zeros((n_s,), device=dev)
+        pred, unc = predict_student_columns(
+            st, x, rho, dz, ex, tsfc, thm, qn, z2, z2, z2, z2, z2, z1, z1, z1, z1, 720.0,
+            use_cuda_graph=False,
+        )
+        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
+        with torch.no_grad():
+            if amp_dtype is not None:
+                with torch.amp.autocast(dev.type, dtype=amp_dtype):
+                    pa, sa, pb, sb = st.ema_net(x)
+                pa, sa, pb, sb = pa.float(), sa.float(), pb.float(), sb.float()
+            else:
+                pa, sa, pb, sb = st.ema_net(x)
+            ref_a = apply_exact_conservation_closure(
+                pa, sa, rho, dz, ex, tsfc, thm, qn, z2, z2, z2, z2, z2, z1, z1, z1, z1, 720.0,
+            )
+            ref_m = apply_exact_conservation_closure(
+                0.5 * (pa + pb), 0.5 * (sa + sb), rho, dz, ex, tsfc, thm, qn, z2, z2, z2, z2, z2, z1, z1, z1, z1, 720.0,
+            )
+        assert float((pred["q_c"] - ref_a["q_c"]).abs().max().item()) < 1.0e-5
+        assert float((pred["f_cld"] - ref_a["f_cld"]).abs().max().item()) < 1.0e-5
+        assert float((pred["q_c"] - ref_m["q_c"]).abs().max().item()) > 1.0e-5
+        assert float(unc.min().item()) > 0.5
+
+        # --- Radiation ---
+        rst = init_rad_self_distill_state(n_cells=n_s, nz=nz, device=dev, replay_size=1024)
+        rst.steps_seen = rst.warmup_steps + 10
+        with torch.no_grad():
+            rst.net.head_a.bias.fill_(-1.5)
+            rst.net.head_b.bias.fill_(+1.5)
+            rst.ema_net.load_state_dict(rst.net.state_dict())
+        rx = torch.randn((n_s, rst.net.d_in), device=dev) * 0.1
+        cp = torch.full((nz, n_s), 1.0e6, device=dev)
+        s_inc = torch.full((n_s,), 800.0, device=dev)
+        alb = torch.full((n_s,), 0.2, device=dev)
+        em = torch.full((n_s,), 0.98, device=dev)
+        t_sfc = torch.full((n_s,), 290.0, device=dev)
+        mu0 = torch.full((n_s,), 0.6, device=dev)
+        rpred, runc = predict_rad_student_columns(
+            rst, rx, cp, s_inc, alb, alb, alb, alb, em, t_sfc, mu0=mu0, use_cuda_graph=False,
+        )
+        t_max = torch.maximum(t_sfc, 250.0 + 50.0 * rx[:, :nz].float().amax(dim=1))
+        with torch.no_grad():
+            if amp_dtype is not None:
+                with torch.amp.autocast(dev.type, dtype=amp_dtype):
+                    qa, sa_r, qb, sb_r = rst.ema_net(rx)
+                qa, sa_r, qb, sb_r = qa.float(), sa_r.float(), qb.float(), sb_r.float()
+            else:
+                qa, sa_r, qb, sb_r = rst.ema_net(rx)
+            rref_a = apply_exact_rad_conservation_closure(
+                qa, sa_r, cp, s_inc, alb, alb, alb, alb, em, t_sfc, mu0=mu0, t_col_max=t_max,
+            )
+            rref_m = apply_exact_rad_conservation_closure(
+                0.5 * (qa + qb), 0.5 * (sa_r + sb_r), cp, s_inc, alb, alb, alb, alb, em, t_sfc, mu0=mu0, t_col_max=t_max,
+            )
+        assert float((rpred["olr"] - rref_a["olr"]).abs().max().item()) < 1.0e-3
+        assert float((rpred["asr"] - rref_a["asr"]).abs().max().item()) < 1.0e-3
+        assert float((rpred["olr"] - rref_m["olr"]).abs().max().item()) > 10.0
+        assert float(runc.min().item()) > 0.5
+
+
+def test_fcld_cap_straight_through_grad_and_zero_dry_guard() -> None:
+    """Verify straight-through f_cld_cap flows grad to disp_k on thin clouds while zeroing dry air."""
+    from aoba.crm_self_distill import apply_exact_conservation_closure
+
+    nz = 4
+    rho = torch.tensor([[1.1], [0.9], [0.7], [0.5]])
+    dz = torch.full((nz, 1), 500.0)
+    ex = torch.tensor([[0.99], [0.92], [0.85], [0.78]])
+    t_col = torch.full((nz, 1), 280.0)
+    # Layer 0: dry; Layers 1..3: near-saturated thin cloud (0 < q_cld < 3e-6)
+    rh_col = torch.tensor([[0.30], [0.985], [0.985], [0.985]])
+    p_col = C.P_REF * torch.pow(ex, 3.5)
+    es = C.E_TRIPLE * torch.exp(17.67 * (t_col - C.T_FREEZE) / (t_col - 29.65))
+    qs = C.EPS_WATER * es / (p_col - es)
+    qn = rh_col * qs
+    thm = (t_col * (1.0 + C.RV_OVER_RD * qn)) / ex
+    z2 = torch.zeros((nz, 1))
+    z1 = torch.zeros((1,))
+    rp = torch.zeros((1, 10, nz))
+    rp[:, 1, :] = -20.0
+    rp[:, 2, :] = -20.0
+    rp[:, 3, :] = -5.5  # thin cloud condensate 0 < q_cld < 3e-6
+    rp[:, 7, :] = 0.0
+    rp.requires_grad_(True)
+    rs = torch.zeros((1, 3))
+    out = apply_exact_conservation_closure(
+        rp, rs, rho, dz, ex, torch.full((1,), 280.0), thm, qn,
+        z2, z2, z2, z2, z2, z1, z1, z1, z1, 720.0,
+    )
+    q_cld = out["q_c"] + out["q_i"]
+    assert float(q_cld[0, 0].item()) == 0.0 and float(out["f_cld"][0, 0].item()) == 0.0
+    thin = (q_cld[1:, 0] > (2.0e-7 / 32.0)) & (q_cld[1:, 0] < 3.0e-6)
+    assert bool(thin.any()), f"Expected thin cloud in layers 1..3, got q_cld={q_cld.T}"
+    out["f_cld"].sum().backward()
+    assert rp.grad is not None and torch.isfinite(rp.grad).all()
+    assert float(rp.grad[0, 3, 1:][thin].min().item()) > 0.0
+
+
+def test_perhead_mean_and_dqn_band_loss() -> None:
+    """Verify per-head mean losses penalize anti-correlated heads and vertical dQn dipole errors."""
+    from aoba.crm_self_distill import _compute_distill_loss
+
+    nz, b = 12, 4
+    ex = torch.linspace(0.98, 0.45, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dm = torch.full((nz, b), 600.0)
+    thm_t = torch.linspace(295.0, 345.0, nz).unsqueeze(1).expand(nz, b).contiguous()
+    qn_t = torch.linspace(0.014, 0.001, nz).unsqueeze(1).expand(nz, b).contiguous()
+    z2 = torch.zeros((nz, b))
+    z1 = torch.zeros((b,))
+    tgt_p = torch.stack([thm_t, qn_t, z2, z2, z2, z2, z2, z2], dim=0).permute(2, 0, 1).contiguous()
+    tgt_s = torch.zeros((b, 3))
+
+    def _mk_pred(d_qn_a: torch.Tensor, d_qn_b: torch.Tensor, dp_a: float = 0.0, dp_b: float = 0.0) -> dict[str, torch.Tensor]:
+        qn_a = qn_t + d_qn_a
+        qn_b = qn_t + d_qn_b
+        p_a = torch.full((b,), dp_a / 86400.0)
+        p_b = torch.full((b,), dp_b / 86400.0)
+        return {
+            "theta_m": torch.cat([thm_t, thm_t], dim=1),
+            "q_n": torch.cat([qn_a, qn_b], dim=1),
+            "q_p": torch.zeros((nz, 2 * b)),
+            "q_v": torch.cat([qn_a, qn_b], dim=1),
+            "q_c": torch.zeros((nz, 2 * b)),
+            "q_i": torch.zeros((nz, 2 * b)),
+            "u": torch.zeros((nz, 2 * b)),
+            "v": torch.zeros((nz, 2 * b)),
+            "f_cld": torch.zeros((nz, 2 * b)),
+            "precip_rain": torch.cat([p_a, p_b], dim=0),
+            "precip_snow": torch.zeros((2 * b,)),
+            "f_prec": torch.zeros((2 * b,)),
+        }
+
+    # Anti-correlated head precipitation bias (+4 vs -4 mm/d) must exceed zero-bias baseline
+    l0, _, _ = _compute_distill_loss(None, None, tgt_p, tgt_s, ex, 720.0, dm=dm, pred_both=_mk_pred(z2, z2, 0.0, 0.0))
+    la, _, _ = _compute_distill_loss(None, None, tgt_p, tgt_s, ex, 720.0, dm=dm, pred_both=_mk_pred(z2, z2, 4.0, -4.0))
+    assert float(la.item()) > float(l0.item()) + 1.0
+
+    # Vertical moisture dipole (-1e-4 low, +1e-4 high) must be strongly penalized by band dQn loss
+    dip = torch.zeros((nz, b))
+    dip[: nz // 2] = -1.0e-4
+    dip[nz // 2 :] = +1.0e-4
+    ld, _, _ = _compute_distill_loss(None, None, tgt_p, tgt_s, ex, 720.0, dm=dm, pred_both=_mk_pred(dip, dip))
+    assert float(ld.item()) > float(l0.item()) + 50.0
 
 
 if __name__ == "__main__":
