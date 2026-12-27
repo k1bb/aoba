@@ -5769,7 +5769,7 @@ def run_explicit_bulk_lightning_metal(
     z_cg_max: float,
     rar_half: float = 1.6,
     w_charge_half_ref: float = 1.2,
-    nc_charge_half: float = 1.6e8,
+    nc_charge_half: float = 7.5e7,
     dq_max_c: float = 2.8e-13,
     rebound_frac: float = 0.90,
     tau_ion_s: float = 600.0,

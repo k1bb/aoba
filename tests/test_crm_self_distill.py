@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 66
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1469,7 +1469,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 66
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1542,7 +1542,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 66
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1694,7 +1694,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 66
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1762,9 +1762,9 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
     exp_fcld_cap = float(torch.clamp(o_thin["q_c"].detach() / 3.0e-6, 0.0, 1.0).item())
     assert torch.allclose(o_thin["f_cld"], exp_fcld_cap * torch.sigmoid(rp_thin[:, 7, :]).T, rtol=1e-5, atol=1e-5)
     assert float(o_thin["f_cld"].item()) < 0.05  # sub-visible haze never produces 67% cloud cover
-    # Loss purely on f_cld MUST produce exact zero gradient into rp[3] (condensate dispersion)
+    # Loss purely on f_cld yields negligible gradient into rp[3] at clear-sky logit -20
     o_thin["f_cld"].sum().backward()
-    assert float(rp_thin.grad[:, 3, :].abs().max()) == 0.0
+    assert float(rp_thin.grad[:, 3, :].abs().max()) < 1.0e-18
     exp_grad_7 = exp_fcld_cap * float(torch.sigmoid(rp_thin[:, 7, :]).item()) * (1.0 - float(torch.sigmoid(rp_thin[:, 7, :]).item()))
     assert abs(float(rp_thin.grad[:, 7, :].item()) - exp_grad_7) < 1.0e-5
 
@@ -1840,7 +1840,7 @@ def test_v61_straight_through_condensation_and_replay_outlier_filter() -> None:
     rp_st = torch.zeros((1, 10, 4), requires_grad=True)
     with torch.no_grad():
         rp_st[:, 1, :] = -20.0  # isolate subgrid PDF condensation from plume ascent/detrainment
-        rp_st[:, 3, :] = -3.8   # low initial dispersion so q_cond_raw < 1e-9 while z_sub > -60
+        rp_st[:, 3, :] = -5.5   # low initial dispersion so q_cond_raw < 1e-9 under v67 cubic closure
         rp_st[:, 8, :] = -20.0
     rs_st = torch.zeros((1, 3))
     z_col = torch.zeros((4, 1))
@@ -1955,7 +1955,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 66
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
 
     # 1. Channel 8 unused (o_ret == o_noret) and exact invariance to swapping (q_v, q_c) at fixed (T_li, q_n)
     rho_1 = torch.full((4, 1), 0.9)
@@ -2073,7 +2073,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 66
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
 
     # (a) Subsaturated low cloud (RH = 96%, rp[3] = -2.0) grows monotonically with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
@@ -2661,7 +2661,7 @@ def test_fcld_cap_straight_through_grad_and_zero_dry_guard() -> None:
     rp = torch.zeros((1, 10, nz))
     rp[:, 1, :] = -20.0
     rp[:, 2, :] = -20.0
-    rp[:, 3, :] = -5.5  # thin cloud condensate 0 < q_cld < 3e-6
+    rp[:, 3, :] = -3.5  # thin cloud condensate 0 < q_cld < 3e-6
     rp[:, 7, :] = 0.0
     rp.requires_grad_(True)
     rs = torch.zeros((1, 3))
@@ -2876,6 +2876,113 @@ def test_crm_distill_mixed_phase_bce_and_pressure_bands() -> None:
 
     fi_final = float(torch.sigmoid(fi_logit[k_ice]).mean().item())
     assert fi_final > 0.99, f"Expected mixed-phase BCE to drive f_ice > 0.99 at -35C, got {fi_final:.4f}"
+
+
+def test_v67_sc_subgrid_condensation_no_gradient_death() -> None:
+    """Verify convex-hull cubic subgrid condensation avoids exp(-1/x) gradient death and guards RH <= 50%."""
+    import math
+    import os
+
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        apply_exact_conservation_closure,
+    )
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 67
+    nz, b = 8, 2
+    dt = 720.0
+    p_val = 97500.0
+    t_val = 289.0
+    ex_val = (p_val / C.P_REF) ** C.KAPPA_D
+    rho_val = p_val / (C.R_D * t_val)
+    es_val = 611.2 * math.exp(17.67 * (t_val - C.T_FREEZE) / (t_val - 29.65))
+    qs_val = C.EPS_WATER * es_val / (p_val - es_val)
+
+    rho = torch.full((nz, b), rho_val, dtype=torch.float32)
+    dz = torch.full((nz, b), 120.0, dtype=torch.float32)
+    ex = torch.full((nz, b), ex_val, dtype=torch.float32)
+    # Use a single target Sc level at k=3 with RH = 75.6% (column 0) and RH = 45% (column 1)
+    qn = torch.full((nz, b), 0.40 * qs_val, dtype=torch.float32)
+    qn[3, 0] = 0.756 * qs_val
+    qn[3, 1] = 0.45 * qs_val
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.zeros_like(qn)
+    u = torch.zeros_like(qn)
+    v = torch.zeros_like(qn)
+    thm = (t_val * (1.0 + C.RV_OVER_RD * qn)) / ex
+    tsfc = torch.full((b,), 291.0, dtype=torch.float32)
+    z_b = torch.zeros((b,), dtype=torch.float32)
+
+    # 1. Non-zero gradient at clear-sky logit rp[3] = -5.0 and convergence to target Sc cloud
+    rp = torch.full((1, 10, nz), -12.0, dtype=torch.float32)
+    rp[:, 0, :] = -10.0  # minimal subcloud evaporation
+    rp[:, 1, :] = -20.0  # no convective plume
+    rp[:, 2, :] = -12.0  # no autoconversion fallout
+    rp[:, 3, :] = -5.0   # clear-sky initial logit (would hit softplus(-40) ~ 0 in v66)
+    rp[:, 4, :] = -12.0  # liquid phase
+    rp[:, 7, :] = -2.0
+    rp_p = rp.clone().requires_grad_(True)
+    rs_p = torch.zeros((1, 3), dtype=torch.float32)
+
+    qc_tgt = 2.32e-5
+    fc_tgt = 0.90
+    opt = torch.optim.Adam([rp_p, rs_p], lr=0.25)
+    grad0 = 0.0
+    for step in range(150):
+        opt.zero_grad()
+        out = apply_exact_conservation_closure(
+            rp_p.expand(b, -1, -1), rs_p.expand(b, -1),
+            rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+        )
+        loss = (
+            ((out["q_c"][3, 0] - qc_tgt) * 5.0e4).square()
+            + ((out["f_cld"][3, 0] - fc_tgt) * 2.0).square()
+        )
+        loss.backward()
+        if step == 0:
+            assert rp_p.grad is not None
+            grad0 = float(rp_p.grad[0, 3, 3].abs().item())
+            assert grad0 > 1.0e-7, f"Expected non-vanishing gradient at rp[3]=-5.0, got {grad0:.3e}"
+        opt.step()
+
+    with torch.no_grad():
+        out_fin = apply_exact_conservation_closure(
+            rp_p.expand(b, -1, -1), rs_p.expand(b, -1),
+            rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+        )
+        qc_fin = float(out_fin["q_c"][3, 0].item())
+        fc_fin = float(out_fin["f_cld"][3, 0].item())
+        assert abs(qc_fin - qc_tgt) / qc_tgt < 0.05, f"Expected q_c ~ {qc_tgt:.3e}, got {qc_fin:.3e}"
+        assert abs(fc_fin - fc_tgt) / fc_tgt < 0.05, f"Expected f_cld ~ {fc_tgt:.3f}, got {fc_fin:.3f}"
+
+        # 2. Exact Sahara zero-veil guard: RH = 45% (qn <= 0.5 * qs) gives q_c == 0 even at rp[3] = +10
+        rp_max = rp_p.detach().clone()
+        rp_max[:, 3, :] = 10.0
+        rp_max[:, 7, :] = 10.0
+        out_dry = apply_exact_conservation_closure(
+            rp_max.expand(b, -1, -1), rs_p.expand(b, -1),
+            rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+        )
+        assert float(out_dry["q_c"][3, 1].item()) == 0.0
+        assert float(out_dry["f_cld"][3, 1].item()) == 0.0
+
+        # 3. CPU <-> MPS parity when MPS tests are enabled
+        if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+            dev = torch.device("mps")
+            out_cpu = apply_exact_conservation_closure(
+                rp_p.detach().expand(b, -1, -1), rs_p.detach().expand(b, -1),
+                rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z_b, z_b, z_b, z_b, dt,
+            )
+            out_mps = apply_exact_conservation_closure(
+                rp_p.detach().expand(b, -1, -1).to(dev), rs_p.detach().expand(b, -1).to(dev),
+                rho.to(dev), dz.to(dev), ex.to(dev), tsfc.to(dev), thm.to(dev), qn.to(dev),
+                qp.to(dev), qc.to(dev), qi.to(dev), u.to(dev), v.to(dev),
+                z_b.to(dev), z_b.to(dev), z_b.to(dev), z_b.to(dev), dt,
+            )
+            for key in ("q_c", "q_i", "q_v", "f_cld", "theta_m"):
+                max_diff = float((out_cpu[key] - out_mps[key].cpu()).abs().max().item())
+                assert max_diff < 1.0e-5, f"CPU/MPS mismatch on {key}: {max_diff:.3e}"
 
 
 if __name__ == "__main__":

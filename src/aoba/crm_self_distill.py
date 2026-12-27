@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 66  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 67  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -875,19 +875,16 @@ def apply_exact_conservation_closure(
     t_eq = torch.clamp(t_li_star + (l_eff2 / C.CP_D) * q_eq, min=180.0, max=340.0)
     qs_eq, _, _, gamma_eq = _qsat_cc(t_eq, p_env)
 
-    # Pure thermodynamic logistic subgrid condensation centered at equilibrium (qs_eq, gamma_eq),
-    # gated by exact symmetric non-negativity feasibility (qn_trans > 0.5 * qs_eq; CV <= 1).
-    # Eliminates the q_ret = f_ret * (qc0 + qi0) autoregressive identity-copy shortcut.
-    disp_k = (math.sqrt(3.0) / math.pi) * torch.sigmoid(rp[3])
-    s_q = disp_k * qn_trans
-    excess_sub = torch.where(q_eq > 0.0, q_eq * gamma_eq, qn_trans - qs_eq)
-    z_sub = torch.clamp(excess_sub / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
-    dq_cond_pdf = torch.where(
-        (qn_trans > 0.5 * qs_eq) & (s_q > 1.0e-15),
-        (s_q / gamma_eq) * F.softplus(z_sub),
-        q_eq,
+    # Exact convex-hull feasible subgrid condensate interval [q_eq, q_cap] for any non-negative
+    # symmetric PDF on [0, 2*q_n] (identically zero for RH <= 50%, C^0 at RH = 50%, Smith 1990
+    # cubic small-cloud scaling alpha = sigmoid(rp[3])^3, zero exp(-1/x) gradient-death zone).
+    q_cap_sub = torch.minimum(
+        qn_trans,
+        torch.maximum(q_eq, torch.clamp(qn_trans - 0.5 * qs_eq, min=0.0) / gamma_eq),
     )
-    q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, dq_cond_pdf))
+    sig_sub = torch.sigmoid(rp[3])
+    alpha_sub = sig_sub * sig_sub * sig_sub
+    q_cond_raw = q_eq + alpha_sub * torch.clamp(q_cap_sub - q_eq, min=0.0)
     q_cond_clean = torch.where(q_cond_raw > 1.0e-9, q_cond_raw, torch.zeros_like(q_cond_raw))
     # Straight-through sub-ULP cutoff: exact zero trace condensate in forward pass, non-zero gradient in backward pass
     q_cond_tot = q_cond_raw + (q_cond_clean - q_cond_raw).detach()

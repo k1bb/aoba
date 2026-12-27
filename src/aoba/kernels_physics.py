@@ -9117,16 +9117,12 @@ kernel void crm_distill_closure_col(
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
-        // Pure thermodynamic logistic subgrid condensation centered at equilibrium (qs_eq, gam_eq),
-        // gated by exact symmetric non-negativity feasibility (qn_tr > 0.5 * qs_eq; CV <= 1).
-        float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
-        float s_q = disp_k * qn_tr;
-        float excess_sub = (q_eq > 0.0f) ? (q_eq * gam_eq) : (qn_tr - qs_eq);
-        float z_sub = clamp(excess_sub / max(s_q, 1.0e-15f), -60.0f, 60.0f);
-        float dq_cond_pdf = (qn_tr > 0.5f * qs_eq && s_q > 1.0e-15f)
-            ? ((s_q / gam_eq) * aoba_softplus(z_sub))
-            : q_eq;
-        float q_cond_tot = min(qn_tr, max(q_eq, dq_cond_pdf));
+        // Exact convex-hull feasible subgrid condensate interval [q_eq, q_cap] (RH <= 50% -> q_eq)
+        // with Smith (1990) cubic small-cloud scaling alpha = sigmoid(rp[3])^3 (zero exp(-1/x) gradient death).
+        float q_cap_sub = min(qn_tr, max(q_eq, max(qn_tr - 0.5f * qs_eq, 0.0f) / gam_eq));
+        float sig_sub = aoba_sigmoid(RP_LOAD(3u, k));
+        float alpha_sub = sig_sub * sig_sub * sig_sub;
+        float q_cond_tot = q_eq + alpha_sub * max(q_cap_sub - q_eq, 0.0f);
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);
 
