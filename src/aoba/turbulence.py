@@ -484,9 +484,10 @@ def step_mynn_level25(
         theta_int * C.L_V0 / (temp_int * C.CP_D)
     ) - (1.0 + C.ZVIR) * theta_int
 
-    # Continuous Sommeria-Deardorff / Smith (1990) partial-condensation moist buoyancy fraction R
+    # Continuous Clausius-Clapeyron-invariant Sommeria-Deardorff / Smith (1990) moist buoyancy fraction R
     r_sub = torch.clamp((qn_int - 0.865 * qsl) / torch.clamp(0.270 * qsl, min=1.0e-7), min=0.0, max=1.0)
-    r_grid = torch.maximum((qc_int > 1.0e-6).to(rho_d.dtype), r_sub)
+    r_qc = torch.clamp(qc_int / torch.clamp(0.02 * qsl, min=1.0e-5), min=0.0, max=1.0)
+    r_grid = torch.maximum(r_qc, r_sub)
     beta_th0 = 1.0 + C.ZVIR * qn_int - (1.0 + C.ZVIR) * qc_int - r_grid * a_cond * b_cond * c_cond
     beta_q0 = C.ZVIR * theta_int + r_grid * a_cond * c_cond
     n2_init = (C.GRAVITY / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz)
@@ -590,20 +591,26 @@ def step_mynn_level25(
 
     k_m_int = torch.clamp(l_master * q_int * s_m, 0.0, 500.0)  # Eddy viscosity at k+1/2 [m^2 s^-1]
     k_h_int = torch.clamp(l_master * q_int * s_h, 0.0, 500.0)  # Eddy diffusivity at k+1/2 [m^2 s^-1]
-    # Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.14c):
-    # vanishes identically when dz_int <= 35 m (LES / fine CRM).
+    # Vertical-spacing-aware shallow cloud-topped CTEI PBL inversion shield (AOBA Formulation Eq. 8.14c):
+    # Clausius-Clapeyron-normalized moisture jump (dqn/qn < -0.15) and cloud-top presence prevent
+    # clear-air or warm-climate trade inversions from spuriously trapping PBL moisture aloft.
+    # Vanishes identically when dz_int <= 35 m (LES / fine CRM).
     z_int_rel = z_w[1:-1] - z_w[0:1]
     dthl_inv = theta_l[1:] - theta_l[:-1]
     dqn_inv = q_n[1:] - q_n[:-1]
+    qci_below = q_c[:-1] + q_i[:-1]
+    qn_below = torch.clamp(q_n[:-1], min=1.0e-4)
+    dthvl_inv = dthl_inv + 0.61 * theta_int * dqn_inv
     is_sc_inv = (
         (z_int_rel >= 400.0)
-        & (z_int_rel <= 2600.0)
+        & (z_int_rel <= 1600.0)
+        & (qci_below > 1.0e-5)
         & ((theta[1:] - theta[:-1]) > 1.0)
-        & (dthl_inv > 2.5)
-        & (dqn_inv < -1.0e-3)
+        & (dthvl_inv > 2.0)
+        & (dqn_inv < -0.15 * qn_below)
     )
     dz_excess = torch.clamp(dz_int / 35.0 - 1.0, min=0.0)
-    inv_str = torch.clamp((dthl_inv - 2.5) / 4.0, min=0.0, max=1.0)
+    inv_str = torch.clamp((dthvl_inv - 2.0) / 4.0, min=0.0, max=1.0)
     f_inv = torch.where(is_sc_inv, 1.0 / (1.0 + 0.55 * dz_excess * inv_str), torch.ones_like(k_h_int))
     k_h_int = k_h_int * f_inv
     k_m_int = k_m_int * (0.5 + 0.5 * f_inv)

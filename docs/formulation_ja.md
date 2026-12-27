@@ -2745,19 +2745,20 @@ $$
 
 ここで $\gamma_{\mathrm{eq},k} = 1 + (L_{\mathrm{eff,eq},k}/c_{pd})(L_{\mathrm{eff,eq},k} q_{\mathrm{sat,eq},k} / (R_v T_{\mathrm{eq},k}^{2}))$ および $q_{\mathrm{sat,eq},k}$ は $T_{\mathrm{eq},k}$ で評価する。
 
-親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $400$〜$2600\ \mathrm{m}$ AGL で強い乾燥上空熱的蓋逆転界面（$\Delta\theta_{k+1/2} > 1.0\ \mathrm{K}$）が存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
+親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、湿潤浮力係数に Clausius–Clapeyron スケール整合の連続雲水ランプ $R = \max\!\big(\operatorname{clamp}(q_{ci}/\max(0.02\,q_{\mathrm{sat}},\ 10^{-5}),\ 0,\ 1),\ R_{\mathrm{sub}}\big)$ を用い、高度 $400$〜$1600\ \mathrm{m}$ AGL に位置する浅い雲頂付き CTEI 整合の蓋逆転界面（$\Delta\theta_{k+1/2} > 1.0\ \mathrm{K}$）でのみ界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
 
 $$
 \begin{aligned}
+\Delta\theta_{vl,k+1/2} &= \Delta\theta_{l,k+1/2} + 0.61\,\theta_{k+1/2}\,\Delta q_{n,k+1/2}, \\
 f_{\mathrm{inv},k+1/2} &= \begin{cases}
-\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 2.5}{4.0},\ 0,\ 1\right)\right]^{-1}, & 400 \le z_{w,k+1/2} \le 2600\ \mathrm{m},\ \Delta\theta > 1.0\ \mathrm{K},\ \Delta\theta_l > 2.5\ \mathrm{K},\ \Delta q_n < -1.0\times 10^{-3}, \\
+\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{vl,k+1/2} - 2.0}{4.0},\ 0,\ 1\right)\right]^{-1}, & \begin{aligned}[t]&400 \le z_{w,k+1/2} \le 1600\ \mathrm{m},\ q_{ci,k} > 10^{-5}, \\ &\Delta\theta > 1.0\ \mathrm{K},\ \Delta\theta_{vl} > 2.0\ \mathrm{K},\ \Delta q_n < -0.15\max(q_{n,k}, 10^{-4}),\end{aligned} \\
 1, & \text{その他},
 \end{cases} \\
 K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}
 \end{aligned} \tag{8.14c}
 $$
 
-ここで $\Delta z_{k+1/2}$ は界面 $k+1/2$ を挟む層中心間隔、$\Delta\theta_{l,k+1/2}$ および $\Delta q_{n,k+1/2}$ は界面を挟む液水温位と全水量の鉛直差である。
+ここで $\Delta z_{k+1/2}$ は界面 $k+1/2$ を挟む層中心間隔、$q_{ci,k} = q_{c,k} + q_{i,k}$ は界面直下の全雲凝縮量、$\Delta\theta_{l,k+1/2}$、$\Delta\theta_{vl,k+1/2}$ および $\Delta q_{n,k+1/2}$ は界面を挟む液水温位、仮液水温位および全水量の鉛直差である。
 
 顕熱エンタルピーは真気温空間での上から下へのスキャンにより、雲外での調和湿球雲底降水蒸発 $\Delta m_{\mathrm{evap},k}$（蒸発効率 $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$）および $T_{\mathrm{freeze}}$ より高温の層顕熱を上限とする Stefan 融解 $\Delta m_{\mathrm{melt},k}$ を適用して閉じる。最下層湿球温度 $T_{w,0} \le T_{\mathrm{freeze}}$ 時は凍結率 $\sigma(s_1)$ で降雪化し、降水面積率は $f_{\mathrm{prec}} = \sigma(s_2)$ とする。CRM リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）は厳密な剛体蓋恒等写像に従う（`want_flux = true` 時もトレーサ・水同位体比のため `water_flux` 第 `0, 5, 10` 面へ未変更の $(q_n, T, T)$ を格納する）：
 

@@ -2747,19 +2747,20 @@ $$
 
 where $\gamma_{\mathrm{eq},k} = 1 + (L_{\mathrm{eff,eq},k}/c_{pd})(L_{\mathrm{eff,eq},k} q_{\mathrm{sat,eq},k} / (R_v T_{\mathrm{eq},k}^{2}))$ and $q_{\mathrm{sat,eq},k}$ are evaluated at $T_{\mathrm{eq},k}$.
 
-On the host and teacher MYNN Level 2.5 vertical mixing solver (`step_mynn_level25`, `src/aoba/turbulence.py`), interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever a strong, dry elevated thermal capping inversion sits between $400$ and $2600\ \mathrm{m}$ AGL ($\Delta\theta_{k+1/2} > 1.0\ \mathrm{K}$), vanishing identically when $\Delta z_{k+1/2} \le 35\ \mathrm{m}$:
+On the host and teacher MYNN Level 2.5 vertical mixing solver (`step_mynn_level25`, `src/aoba/turbulence.py`), the moist buoyancy fraction uses a continuous Clausius–Clapeyron-scaled cloud-condensate ramp $R = \max\!\big(\operatorname{clamp}(q_{ci}/\max(0.02\,q_{\mathrm{sat}},\ 10^{-5}),\ 0,\ 1),\ R_{\mathrm{sub}}\big)$ and interface eddy diffusivity $K_h$ (and momentum diffusivity $K_m$ with weight $0.5 + 0.5 f_{\mathrm{inv}}$) is attenuated whenever a shallow, cloud-topped, CTEI-aware capping inversion sits between $400$ and $1600\ \mathrm{m}$ AGL ($\Delta\theta_{k+1/2} > 1.0\ \mathrm{K}$), vanishing identically when $\Delta z_{k+1/2} \le 35\ \mathrm{m}$:
 
 $$
 \begin{aligned}
+\Delta\theta_{vl,k+1/2} &= \Delta\theta_{l,k+1/2} + 0.61\,\theta_{k+1/2}\,\Delta q_{n,k+1/2}, \\
 f_{\mathrm{inv},k+1/2} &= \begin{cases}
-\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 2.5}{4.0},\ 0,\ 1\right)\right]^{-1}, & 400 \le z_{w,k+1/2} \le 2600\ \mathrm{m},\ \Delta\theta > 1.0\ \mathrm{K},\ \Delta\theta_l > 2.5\ \mathrm{K},\ \Delta q_n < -1.0\times 10^{-3}, \\
+\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{vl,k+1/2} - 2.0}{4.0},\ 0,\ 1\right)\right]^{-1}, & \begin{aligned}[t]&400 \le z_{w,k+1/2} \le 1600\ \mathrm{m},\ q_{ci,k} > 10^{-5}, \\ &\Delta\theta > 1.0\ \mathrm{K},\ \Delta\theta_{vl} > 2.0\ \mathrm{K},\ \Delta q_n < -0.15\max(q_{n,k}, 10^{-4}),\end{aligned} \\
 1, & \text{otherwise},
 \end{cases} \\
 K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}
 \end{aligned} \tag{8.14c}
 $$
 
-where $\Delta z_{k+1/2}$ is the local cell-center spacing across interface $k+1/2$, and $\Delta\theta_{l,k+1/2}$ and $\Delta q_{n,k+1/2}$ are the vertical jumps in liquid-water potential temperature and total water across the interface.
+where $\Delta z_{k+1/2}$ is the local cell-center spacing across interface $k+1/2$, $q_{ci,k} = q_{c,k} + q_{i,k}$ is the total cloud condensate immediately below the interface, and $\Delta\theta_{l,k+1/2}$, $\Delta\theta_{vl,k+1/2}$, and $\Delta q_{n,k+1/2}$ are the vertical jumps in liquid-water potential temperature, virtual liquid-water potential temperature, and total water across the interface.
 
 Sensible enthalpy closes in true temperature space via a top-down scan applying harmonic wet-bulb sub-cloud precipitation evaporation $\Delta m_{\mathrm{evap},k}$ (using efficiency $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$ outside the detached cloud fraction) and Stefan melting $\Delta m_{\mathrm{melt},k}$ capped strictly by layer sensible heat above $T_{\mathrm{freeze}}$, with surface wet-bulb freezing fraction $\sigma(s_1)$ when $T_{w,0} \le T_{\mathrm{freeze}}$ and precipitation fraction $f_{\mathrm{prec}} = \sigma(s_2)$ when surface precipitation is non-zero. All layers at or above the CRM lid ($k \ge k_{\mathrm{top,crm}}$) obey the exact rigid-lid identity (and when `want_flux = true`, `water_flux` planes `0, 5, 10` carry unchanged $(q_n, T, T)$ above $k_{\mathrm{top,crm}}$ so tracer and isotope ratios remain exact):
 

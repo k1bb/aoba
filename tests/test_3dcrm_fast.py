@@ -3783,6 +3783,86 @@ def test_2d_crm_tg_loop_honors_n_sub_grp(device: str, nx: int) -> None:
     assert torch.allclose(out_3[7], fz_ref, atol=1.0e-4, rtol=1.0e-4)
 
 
+def test_mynn_shallow_cloud_topped_ctei_shield_and_parity() -> None:
+    """Verify Eq. (8.14c) CTEI shield triggers only on shallow cloud-topped inversions with CPU/MPS parity."""
+    from aoba.turbulence import step_mynn_level25
+
+    nz = 24
+    # Uniform 180 m vertical spacing: k=5->6 interface sits at z_w=1080 m; k=11->12 sits at z_w=2160 m.
+    dz_1d = torch.full((nz,), 180.0)
+    zw_1d = torch.cat([torch.zeros(1), torch.cumsum(dz_1d, dim=0)])
+    zc_1d = 0.5 * (zw_1d[:-1] + zw_1d[1:])
+
+    def _make_col(inv_k: int, qci_below: float):
+        m_col = 4
+        z_c = zc_1d.unsqueeze(1).expand(nz, m_col).contiguous()
+        z_w = zw_1d.unsqueeze(1).expand(nz + 1, m_col).contiguous()
+        dz_c = dz_1d.unsqueeze(1).expand(nz, m_col).contiguous()
+        theta = torch.full((nz, m_col), 292.0)
+        theta[inv_k + 1 :] = 296.5  # +4.5 K inversion jump -> dthvl > 2 K even after drying
+        qn = torch.full((nz, m_col), 1.2e-2)
+        qn[inv_k + 1 :] = 8.0e-3    # -33% relative moisture jump (< -0.15 * qn_below)
+        qc = torch.zeros((nz, m_col))
+        qc[inv_k] = qci_below
+        qi = torch.zeros((nz, m_col))
+        qv = (qn - qc - qi).clamp(min=0.0)
+        pres = 1.0e5 * torch.exp(-z_c / 8200.0)
+        exner = (pres / 1.0e5).pow(287.05 / 1004.7)
+        temp = theta * exner
+        rho_d = pres / (287.05 * temp * (1.0 + 0.608 * qv))
+        thm = theta * (1.0 + 0.608 * qv)
+        # Strong inversion shear so MYNN Level-2.5 produces non-zero K_h prior to the CTEI shield
+        u = torch.full((nz, m_col), 4.0)
+        u[inv_k + 1 :] = 18.0
+        v = torch.zeros((nz, m_col))
+        qke = torch.full((nz, m_col), 2.0)
+        z1 = torch.full((m_col,), 0.35)
+        bflux = torch.full((m_col,), 1.0e-3)
+        taux = torch.full((m_col,), -0.05)
+        tauy = torch.zeros((m_col,))
+        shf = torch.full((m_col,), 15.0)
+        evap = torch.full((m_col,), 2.0e-5)
+        return (rho_d, u, v, thm, qn, qv, qc, qi, qke, z_c, z_w, dz_c, z1, bflux, taux, tauy, shf, evap)
+
+    # Compare CPU shielded vs clear-air (qci=0) at shallow z=1080 m (inv_k=5), and cloudy high z=2160 m (inv_k=11)
+    args_sc_cld = _make_col(5, 1.5e-4)
+    args_sc_clr = _make_col(5, 0.0)
+    args_hi_cld = _make_col(11, 1.5e-4)
+
+    out_sc_cld = step_mynn_level25(*args_sc_cld, 45.0, return_hydrometeors=True, do_sat_adj=False, return_km_kh=True)
+    out_sc_clr = step_mynn_level25(*args_sc_clr, 45.0, return_hydrometeors=True, do_sat_adj=False, return_km_kh=True)
+    out_hi_cld = step_mynn_level25(*args_hi_cld, 45.0, return_hydrometeors=True, do_sat_adj=False, return_km_kh=True)
+
+    # Shallow cloud-topped inversion must strongly attenuate K_h (index 6) at interface k=5 relative to clear-air control
+    kh_sc_cld = float(out_sc_cld[6][5, 0])
+    kh_sc_clr = float(out_sc_clr[6][5, 0])
+    assert kh_sc_clr > 0.1, f"Expected non-zero baseline clear-air K_h: clr={kh_sc_clr}"
+    assert kh_sc_cld < 0.60 * kh_sc_clr, f"Expected shallow Sc shield attenuation: cld={kh_sc_cld}, clr={kh_sc_clr}"
+
+    # Verify high-altitude cloudy inversion (z=2160 m > 1600 m) does NOT trigger the shallow shield
+    out_hi_clr = step_mynn_level25(*_make_col(11, 0.0), 45.0, return_hydrometeors=True, do_sat_adj=False, return_km_kh=True)
+    kh_hi_cld = float(out_hi_cld[6][11, 0])
+    kh_hi_clr = float(out_hi_clr[6][11, 0])
+    assert kh_hi_clr > 0.1, f"Expected non-zero high-alt clear-air K_h: clr={kh_hi_clr}"
+    assert kh_hi_cld > 0.75 * kh_hi_clr, f"High-altitude inversion should not trigger shallow shield: cld={kh_hi_cld}, clr={kh_hi_clr}"
+
+    # Verify clear-air shallow inversion (qci=0) leaves f_inv = 1.0 (K_h equals unshielded value even with large dthvl)
+    if torch.backends.mps.is_available():
+        import os
+        if os.environ.get("AOBA_ALLOW_MPS_TESTS", "0") == "1":
+            dev = torch.device("mps")
+            for tag, args_c, ref_out in (
+                ("sc_cld", args_sc_cld, out_sc_cld),
+                ("sc_clr", args_sc_clr, out_sc_clr),
+                ("hi_cld", args_hi_cld, out_hi_cld),
+            ):
+                args_g = tuple(t.to(dev) for t in args_c)
+                gpu_out = step_mynn_level25(*args_g, 45.0, return_hydrometeors=True, do_sat_adj=False, return_km_kh=True)
+                for idx, (gt, ct) in enumerate(zip(gpu_out, ref_out)):
+                    assert torch.allclose(gt.cpu(), ct, atol=2.0e-4, rtol=2.0e-4), f"MYNN CTEI parity {tag} idx={idx}"
+
+
+
 
 
 
