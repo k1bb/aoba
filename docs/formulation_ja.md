@@ -64,7 +64,7 @@ $$
 
 ここで $p_0, \rho_{d,0}, q_{v,0}$ は大気最下層中心（高度 $z_{c,0}$、地表界面 $z_{w,0}$、地上高度 $z_{\mathrm{rel},0} = z_{c,0} - z_{w,0}$）の気圧・乾燥空気密度・水蒸気混合比、$f_{\mathrm{ice}}, T_{\mathrm{ml}}, T_{\mathrm{ice}}$ は海氷面積率・海洋混合層水温・海氷表面温度、$s = de_{sw}/dT$ は飽和水蒸気圧曲線の温度勾配、$\gamma_{\mathrm{psy}} = c_{pd} p_{\mathrm{sfc}} / (\varepsilon_w L_{v0})$ は乾湿計定数、$R_n^+ = \max(R_n, 0)$ は地表正味放射エネルギーである。式 (1.1) は最下層半分厚の静水圧荷重を加えて正確な地表気圧を復元し、式 (1.3) は Stefan–Boltzmann 則の 4 乗平均により開水面と海氷の混在セルからの上向き長波放射を厳密に保存する。
 
-手順 3 の放射光学では、雲氷 ($q_i, r_{e,i}$) と予報雪 ($q_s, r_{e,\mathrm{snow}} = 120\ \mu\mathrm{m}$、サブグリッドスケール係数 $s_{\mathrm{snow}} = 0.35$) を総光学断面積保存のもとで結合し、さらに放射カラム領域等価間隔 $\Delta x_{\mathrm{rad}}$ に応じた短波雲光学非一様性因子 $\chi_{\mathrm{SW}}$ を次式で評価する：
+手順 3 の放射光学では、雲氷 ($q_i, r_{e,i}$) と予報雪 ($q_s, r_{e,\mathrm{snow}} = 135\ \mu\mathrm{m}$、サブグリッドスケール係数 $s_{\mathrm{snow}} = 0.14$) を総光学断面積保存のもとで結合し、さらに放射カラム領域等価間隔 $\Delta x_{\mathrm{rad}}$ に応じた短波雲光学非一様性因子 $\chi_{\mathrm{SW}}$ を次式で評価する：
 
 $$
 \begin{aligned}
@@ -73,7 +73,7 @@ q_{i,\mathrm{rad}} &= q_i^+ + s_{\mathrm{snow}}\,q_s^+, \qquad \frac{1}{r_{e,\ma
 \end{aligned} \tag{1.4a}
 $$
 
-ここで $q_i^+ = \max(q_i, 0)$, $q_s^+ = \max(q_s, 0)$ であり、$r_{e,\mathrm{eff}}$ は $q_{i,\mathrm{rad}} > 10^{-9}\ \mathrm{kg\ kg^{-1}}$ のとき $[10, 120]\ \mu\mathrm{m}$ に制限（それ以外は $r_{e,i}$）される。$\chi_0 =$ `cloud_sw_inhomog`（既定 $0.80$）、2D カーテン ($N_y = 1$) の全 CRM 等価解像度は $\Delta x_{\mathrm{rad,full}} = \sqrt{\max(\Delta x_{\mathrm{CRM}}, 1)\max(\overline{d}_e, \Delta x_{\mathrm{CRM}})}$（3D CRM では $\Delta x_{\mathrm{CRM}}$）、MAML サブタイル ($n_{\mathrm{sub}} > 1$) 上では $\Delta x_{\mathrm{rad,sub}} = \overline{d}_e / \sqrt{n_{\mathrm{sub}}}$ である。
+ここで $q_i^+ = \max(q_i, 0)$, $q_s^+ = \max(q_s, 0)$ であり、$r_{e,\mathrm{eff}}$ は $q_{i,\mathrm{rad}} > 10^{-9}\ \mathrm{kg\ kg^{-1}}$ のとき $[10, 135]\ \mu\mathrm{m}$ に制限（それ以外は $r_{e,i}$）される。$\chi_0 =$ `cloud_sw_inhomog`（既定 $0.80$）、2D カーテン ($N_y = 1$) の全 CRM 等価解像度は $\Delta x_{\mathrm{rad,full}} = \sqrt{\max(\Delta x_{\mathrm{CRM}}, 1)\max(\overline{d}_e, \Delta x_{\mathrm{CRM}})}$（3D CRM では $\Delta x_{\mathrm{CRM}}$）、MAML サブタイル ($n_{\mathrm{sub}} > 1$) 上では $\Delta x_{\mathrm{rad,sub}} = \overline{d}_e / \sqrt{n_{\mathrm{sub}}}$ である。
 
 手順 5 では、OGWD と NGWD の合算風速傾向 $\dot{\mathbf{u}}_{\mathrm{GWD}}$ によって $\Delta t_{\mathrm{host}}$ 間に失われる非負の離散運動エネルギー散逸を親力学の前に $\theta_m$ へ変換する：
 
@@ -585,14 +585,14 @@ g &= e + f\,r_e
 \end{aligned} \tag{4.11}
 $$
 
-全 4 スキーム共通で（`src/aoba/coupled_model.py`）、代表間隔 $\Delta x_{\mathrm{rad}}$ はフル CRM カラムで面積等価間隔 $\Delta x_{\mathrm{CRM,eff}}$、サブグリッド放射タイル（$N_{\mathrm{sub}} = N_{x,\mathrm{sub}}N_{y,\mathrm{sub}}$）で $\Delta x_{\mathrm{rad,sub}}$ を用いる。`six_class_2m` 有効時には降水雪 $q_s$ を `_combine_ice_snow_for_radiation`（スケーリング係数 $f_{\mathrm{snow,rad}} = 0.35$、雪有効半径 $r_{e,s} = 120.0\ \mu\mathrm{m}$）により光学断面積を保存しつつ雲氷光学特性へ結合する：
+全 4 スキーム共通で（`src/aoba/coupled_model.py`）、代表間隔 $\Delta x_{\mathrm{rad}}$ はフル CRM カラムで面積等価間隔 $\Delta x_{\mathrm{CRM,eff}}$、サブグリッド放射タイル（$N_{\mathrm{sub}} = N_{x,\mathrm{sub}}N_{y,\mathrm{sub}}$）で $\Delta x_{\mathrm{rad,sub}}$ を用いる。`six_class_2m` 有効時には降水雪 $q_s$ を `_combine_ice_snow_for_radiation`（スケーリング係数 $f_{\mathrm{snow,rad}} = 0.14$、雪有効半径 $r_{e,s} = 135.0\ \mu\mathrm{m}$）により光学断面積を保存しつつ雲氷光学特性へ結合する：
 
 $$
 \begin{aligned}
 \Delta x_{\mathrm{CRM,eff}} &= \begin{cases} \Delta x_{\mathrm{CRM}}, & N_{y,\mathrm{CRM}} > 1\ \text{(3D CRM)}, \\ \sqrt{\Delta x_{\mathrm{CRM}}\,\Delta x_{\mathrm{host}}}, & N_{y,\mathrm{CRM}} = 1\ \text{(2D カーテン CRM)}, \end{cases} \\
 \Delta x_{\mathrm{rad,full}} &= \begin{cases} \Delta x_{\mathrm{CRM,eff}}, & N_{\mathrm{CRM}} > 1, \\ \Delta x_{\mathrm{host}}, & N_{\mathrm{CRM}} = 1, \end{cases} \qquad
 \Delta x_{\mathrm{rad,sub}} = \begin{cases} \dfrac{\Delta x_{\mathrm{host}}}{\sqrt{N_{\mathrm{sub}}}}, & N_{\mathrm{sub}} > 1, \\ \Delta x_{\mathrm{rad,full}}, & N_{\mathrm{sub}} = 1, \end{cases} \\
-q_{i,\mathrm{rad}} &= q_i + f_{\mathrm{snow,rad}}\,q_s, \qquad r_{e,i,\mathrm{rad}} = \operatorname{clamp}\!\left(\frac{q_{i,\mathrm{rad}}}{\dfrac{q_i}{\max(r_{e,i},\ 10)} + \dfrac{f_{\mathrm{snow,rad}}\,q_s}{r_{e,s}}},\ 10.0,\ 120.0\right)\ [\mu\mathrm{m}]
+q_{i,\mathrm{rad}} &= q_i + f_{\mathrm{snow,rad}}\,q_s, \qquad r_{e,i,\mathrm{rad}} = \operatorname{clamp}\!\left(\frac{q_{i,\mathrm{rad}}}{\dfrac{q_i}{\max(r_{e,i},\ 10)} + \dfrac{f_{\mathrm{snow,rad}}\,q_s}{r_{e,s}}},\ 10.0,\ 135.0\right)\ [\mu\mathrm{m}]
 \end{aligned} \tag{4.11a}
 $$
 
@@ -819,7 +819,7 @@ $$
 ### 5.3 選択肢 1：`microphysics_scheme = "one_moment"`（SAM 1 モーメント）
 
 1. 過冷却液水を保持するため均質凍結下限を $T_{00n} = 240.15\ \mathrm{K}$ へ引き下げた混相飽和調節（KR03 $253.15\ \mathrm{K}$ の拡張）により $T_{li}$ を保存しつつ $(T, q_v, q_c, q_i)$ を得る。
-2. 暖雲自動変換は、雲粒数濃度 $N_d > 0$（既定 $60\ \mathrm{cm^{-3}}$）時に Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) の分散幅 $D_d$ を用いた変換率を適用し（$N_d = 0$ 時は KR03 閾値則 $\alpha\max(q_c - q_{co}, 0)$）、雲氷凝集は KR03 Eq. A31（$\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$, 閾値 $q_{io} = 4.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$）を用いる：
+2. 暖雲自動変換は、雲粒数濃度 $N_d > 0$（既定 $60\ \mathrm{cm^{-3}}$）時に Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) の分散幅 $D_d$ を用いた変換率を適用し（$N_d = 0$ 時は KR03 閾値則 $\alpha\max(q_c - q_{co}, 0)$）、雲氷凝集は KR03 Eq. A31（$\beta = 2.0\times 10^{-3}\ \mathrm{s^{-1}}$, 閾値 $q_{io} = 1.6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$）を用いる：
 
 $$
 \begin{aligned}
@@ -863,7 +863,7 @@ q_{\mathrm{sat,mix}} &= \omega_n q_{\mathrm{sat},w} + (1 - \omega_n) q_{\mathrm{
 \end{aligned} \tag{5.7a}
 $$
 
-4. 潜熱変化を $T_{li}$ へ保存的に反映したのち、降水 $q_p$ の鉛直落下質量フラックス $P_0$・実効質量落下速度 $r_{p,k}$ および雲氷 $q_i$（終端速度 $V_{TI} = 0.28\ \mathrm{m\ s^{-1}}$）を無条件安定な陰的ドナーセル上二重対角 Thomas ソルバで鉛直沈降させる：
+4. 潜熱変化を $T_{li}$ へ保存的に反映したのち、降水 $q_p$ の鉛直落下質量フラックス $P_0$・実効質量落下速度 $r_{p,k}$ および雲氷 $q_i$（終端速度 $V_{TI} = 0.40\ \mathrm{m\ s^{-1}}$）を無条件安定な陰的ドナーセル上二重対角 Thomas ソルバで鉛直沈降させる：
 
 $$
 \begin{aligned}
@@ -958,7 +958,7 @@ q_i &\leftarrow q_i - \Delta q_{\mathrm{sub},i}, \qquad q_v \leftarrow q_{v,\mat
 \end{aligned} \tag{5.13a}
 $$
 
-雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 4.0\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 1.2\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、INP 依存の Bigg (1953) / DeMott et al. (2010) 不均一浸漬凍結（基準速度定数 $r_{\mathrm{imm}} = 2.0\times 10^{-6}\ \mathrm{s^{-1}}$ [`mp6_imm_freeze_rate`]、過冷却指数傾き $s_{\mathrm{imm}} = 0.45\ \mathrm{K^{-1}}$ [`mp6_imm_freeze_slope`]）で $T < 268.15\ \mathrm{K}$ の過冷却液水を雲氷へ変換したうえで、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
+雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 1.6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 2.0\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、INP 依存の Bigg (1953) / DeMott et al. (2010) 不均一浸漬凍結（基準速度定数 $r_{\mathrm{imm}} = 2.0\times 10^{-6}\ \mathrm{s^{-1}}$ [`mp6_imm_freeze_rate`]、過冷却指数傾き $s_{\mathrm{imm}} = 0.45\ \mathrm{K^{-1}}$ [`mp6_imm_freeze_slope`]）で $T < 268.15\ \mathrm{K}$ の過冷却液水を雲氷へ変換したうえで、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
 
 $$
 \begin{aligned}
@@ -969,7 +969,7 @@ k_{\mathrm{WBF}} &= 2.2\times 10^{-5}\,n_{i,\mathrm{m^{-3}}}^{2/3}\,(q_i\rho_d)^
 \end{aligned} \tag{5.13b}
 $$
 
-種別終端落下速度 $(v_i, v_r, v_s, v_g)$ は、上層からの流入沈降フラックスを考慮した実効混合比 $q_{x,\mathrm{eff},k}$、代表雲氷落下速度 $V_{TI} = 0.28\ \mathrm{m\ s^{-1}}$、空気密度補正 $f_\rho$、結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と高温凝集氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）、および $(a_m, \rho_m)$ 由来の種別スケール係数 $(s_r, s_s, s_g)$ から算出する：
+種別終端落下速度 $(v_i, v_r, v_s, v_g)$ は、上層からの流入沈降フラックスを考慮した実効混合比 $q_{x,\mathrm{eff},k}$、代表雲氷落下速度 $V_{TI} = 0.40\ \mathrm{m\ s^{-1}}$、空気密度補正 $f_\rho$、結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と高温凝集氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）、および $(a_m, \rho_m)$ 由来の種別スケール係数 $(s_r, s_s, s_g)$ から算出する：
 
 $$
 \begin{aligned}
@@ -1072,7 +1072,7 @@ $$
 
 #### 5.6.2 陽的バルク帯電・放電スキーム (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する（`six_class_2m` 無効時は上記の $0.25$ 診断霰分配を使用）。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ に対してコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を評価し、霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの移動電荷量 $\delta q_{\mathrm{coll}}$ を $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域で Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) の極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.6\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(w_{0,\mathrm{ref}}\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35}\,c_{w,\mathrm{3D}},\ 0.1,\ 6.5)\ [\mathrm{m\ s^{-1}}]$、ここで $w_{0,\mathrm{ref}} = 1.2\ \mathrm{m\ s^{-1}}$、$c_{w,\mathrm{3D}}$ は 3D で $0.62$・2D で $1.0$）・雲粒数濃度ゲート $f_{\mathrm{drop}}\in[0.003, 3.35]$（半飽和スケール $N_{c,0} = 7.5\times 10^7\ \mathrm{m^{-3}}$）で与え（$\delta q_{\max} = 1.5\times 10^{-14}\ \mathrm{C}$ = $15\ \mathrm{fC}$; Mansell et al., 2005）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
+`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する（`six_class_2m` 無効時は上記の $0.25$ 診断霰分配を使用）。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ に対してコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を評価し、霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの移動電荷量 $\delta q_{\mathrm{coll}}$ を $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域で Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) の極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.6\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(w_{0,\mathrm{ref}}\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35}\,c_{w,\mathrm{3D}},\ 0.1,\ 6.5)\ [\mathrm{m\ s^{-1}}]$、ここで $w_{0,\mathrm{ref}} = 1.2\ \mathrm{m\ s^{-1}}$、$c_{w,\mathrm{3D}}$ は 3D で $0.62$・2D で $1.0$）・雲粒数濃度ゲート $f_{\mathrm{drop}}\in[0.003, 3.35]$（半飽和スケール $N_{c,0} = 1.25\times 10^8\ \mathrm{m^{-3}}$）で与え（$\delta q_{\max} = 5.0\times 10^{-13}\ \mathrm{C}$ = $500\ \mathrm{fC}$; Mansell et al., 2005）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
 
 $$
 \begin{aligned}
@@ -1084,7 +1084,7 @@ N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x
 \end{aligned} \tag{5.19}
 $$
 
-ここで $\sigma(x) = (1 + e^{-x})^{-1}$、$N_{c,\mathrm{STP}} = \rho_0 n_c$（$\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$、$N_{c,0} = 7.5\times 10^7\ \mathrm{m^{-3}} = 75\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017）である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ は上昇流コア共存係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を含み、晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で生成された電荷増分をクランプ切捨てせず、準定常絶縁破壊空間電荷包絡尺度 $Q_{\mathrm{break}} = 3.0\ \mathrm{nC\ m^{-3}}$（Stolzenburg et al., 1998）に対する気柱最大比から非有界の複数回放電サイクル倍率 $M_{\mathrm{cyc}}$ へ連続変換し、鉛直双極子構造と衝突頻度・雲粒数濃度への線形応答を保ったまま全 5 種の移流・沈降・融解移行・乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）方程式へ結合する：
+ここで $\sigma(x) = (1 + e^{-x})^{-1}$、$N_{c,\mathrm{STP}} = \rho_0 n_c$（$\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$、$N_{c,0} = 1.25\times 10^8\ \mathrm{m^{-3}} = 125\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017）である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ は上昇流コア共存係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を含み、晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で生成された電荷増分をクランプ切捨てせず、準定常絶縁破壊空間電荷包絡尺度 $Q_{\mathrm{break}} = 3.0\ \mathrm{nC\ m^{-3}}$（Stolzenburg et al., 1998）に対する気柱最大比から非有界の複数回放電サイクル倍率 $M_{\mathrm{cyc}}$ へ連続変換し、鉛直双極子構造と衝突頻度・雲粒数濃度への線形応答を保ったまま全 5 種の移流・沈降・融解移行・乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）方程式へ結合する：
 
 $$
 \begin{aligned}
@@ -1113,7 +1113,7 @@ E_{x,i} &= -\frac{\Phi_{i+1} - \Phi_{i-1}}{2\Delta x}, \qquad E_{y,j} = -\frac{\
 \end{aligned} \tag{5.21}
 $$
 
-各種電荷密度のクランプは通常稼働時ヒット率 0% の最終オーバーフロー保護上限（$|\rho_{q,s}| \le 1.0\ \mathrm{mC\ m^{-3}}$）のみとし、物理的な空間電荷量は絶縁破壊放電そのものによって制御される。最大電場強度 $|\mathbf{E}|$ が絶縁破壊閾値 $E_{\mathrm{crit}}$（$E_{\mathrm{crit},0} = 260\ \mathrm{kV\ m^{-1}}$; Dwyer, 2003; Sato et al., 2019）を超過すると、$|\mathbf{E}| \ge 0.30\,E_{\mathrm{crit}}$ の放電路（Fierro et al., 2013）内で中和率 $f_{\mathrm{neut}} = \min\big(0.30\operatorname{clamp}(\max(|\mathbf{E}|/E_{\mathrm{crit}}), 1.0, 6.0),\ 0.85\big)$ で中和し、純粋な雲内放電（IC）では正負双極子電荷積分（$Q_+ = \int_{\mathrm{chan}} \rho_q^+\,dV$, $Q_- = \int_{\mathrm{chan}} (-\rho_q)^+\,dV$, $Q_{\mathrm{pair}} = \min(Q_+, Q_-)$）を等量化して総電荷を厳密保存する：
+各種電荷密度のクランプは通常稼働時ヒット率 0% の最終オーバーフロー保護上限（$|\rho_{q,s}| \le 1.0\ \mathrm{mC\ m^{-3}}$）のみとし、物理的な空間電荷量は絶縁破壊放電そのものによって制御される。最大電場強度 $|\mathbf{E}|$ が絶縁破壊閾値 $E_{\mathrm{crit}}$（$E_{\mathrm{crit},0} = 110\ \mathrm{kV\ m^{-1}}$; Marshall et al., 1995; Fierro et al., 2013; Sato et al., 2019）を超過すると、$|\mathbf{E}| \ge 0.30\,E_{\mathrm{crit}}$ の放電路（Fierro et al., 2013）内で中和率 $f_{\mathrm{neut}} = \min\big(0.30\operatorname{clamp}(\max(|\mathbf{E}|/E_{\mathrm{crit}}), 1.0, 6.0),\ 0.85\big)$ で中和し、純粋な雲内放電（IC）では正負双極子電荷積分（$Q_+ = \int_{\mathrm{chan}} \rho_q^+\,dV$, $Q_- = \int_{\mathrm{chan}} (-\rho_q)^+\,dV$, $Q_{\mathrm{pair}} = \min(Q_+, Q_-)$）を等量化して総電荷を厳密保存する：
 
 $$
 \begin{aligned}
@@ -1127,7 +1127,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 2.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
+放電路が $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL 以下に達するか $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、$f_{\mathrm{CG}}$ は下層対全層の正規化静電場エネルギー比から決まり、全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和双極子電荷量（$Q_{\mathrm{flash}} = 1.5\ \mathrm{C\ flash^{-1}}$; Fierro et al., 2013; Rakov & Uman, 2003）から診断される：
 
 $$
 \begin{aligned}
