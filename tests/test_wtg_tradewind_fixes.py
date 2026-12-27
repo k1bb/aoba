@@ -644,9 +644,9 @@ def test_v17_micro6_dt_invariance_and_constants() -> None:
     from aoba import microphysics as mp
     from aoba.microphysics_6class import step_microphysics_six_class_2m
 
-    assert abs(mp.VT_CLOUD_ICE - 0.35) < 1e-9
-    assert abs(mp.QI_AGGREG_THRESH - 3.0e-5) < 1e-12
-    assert abs(mp.RATE_ICE_AGGREG - 1.2e-3) < 1e-12
+    assert abs(mp.VT_CLOUD_ICE - 0.45) < 1e-9
+    assert abs(mp.QI_AGGREG_THRESH - 1.2e-5) < 1e-12
+    assert abs(mp.RATE_ICE_AGGREG - 2.4e-3) < 1e-12
 
     nz, ncol = 12, 2
     dz = torch.full((nz,), 500.0)
