@@ -1646,7 +1646,7 @@ A_{0,\mathrm{day}} &= \mathrm{LUE}_{\mathrm{eff}}\,\mathrm{PPFD}_{\mathrm{day}}\
 \end{aligned} \tag{7.22}
 $$
 
-A PET-referenced dry-spell tracker ($P_{\mathrm{dry,th}}$) prevents minor drizzle from falsely resetting tropical dry spells, while asymmetric annual hydroclimatic EMAs ($\alpha_{\mathrm{yr}} = 1/365.2425$, $\alpha_{\mathrm{hydro}} = 1.50\,\alpha_{\mathrm{yr}}$ during wetting vs. $\alpha_{\mathrm{yr}}$ drying, $\alpha_{\mathrm{PET}} = 1.25\,\alpha_{\mathrm{yr}}$), a peak-season envelope $A_{0,\mathrm{day,max}}$ ($\alpha_{\mathrm{env}} = 1/12$ rising, $\alpha_{\mathrm{yr}}$ decaying), and warm-drought occupancy $f_{\mathrm{dr,yr}}$ ($T > 278.15\ \mathrm{K}$ and $\beta_{\mathrm{opt}} < 0.42$) characterize seasonal water availability:
+A PET-referenced dry-spell tracker ($P_{\mathrm{dry,th}}$) prevents minor drizzle from falsely resetting tropical dry spells, while asymmetric annual hydroclimatic EMAs ($\alpha_{\mathrm{yr}} = 1/365.2425$, $\alpha_{\mathrm{hydro}} = 1.50\,\alpha_{\mathrm{yr}}$ during wetting vs. $\alpha_{\mathrm{yr}}$ drying, $\alpha_{\mathrm{PET}} = 1.25\,\alpha_{\mathrm{yr}}$), a peak-season envelope $A_{0,\mathrm{day,max}}$ (symmetric 1-yr EEO memory $\alpha_{\mathrm{yr}}$), and warm-drought occupancy $f_{\mathrm{dr,yr}}$ ($T > 278.15\ \mathrm{K}$ and $\beta_{\mathrm{opt}} < 0.42$) characterize seasonal water availability:
 
 $$
 \begin{aligned}

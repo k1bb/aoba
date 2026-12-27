@@ -1644,7 +1644,7 @@ A_{0,\mathrm{day}} &= \mathrm{LUE}_{\mathrm{eff}}\,\mathrm{PPFD}_{\mathrm{day}}\
 \end{aligned} \tag{7.22}
 $$
 
-潜在蒸発散基準の無降雨判定閾値 $P_{\mathrm{dry,th}}$ により微小霧雨が熱帯の乾季連続無降雨日数を誤リセットするのを防ぎつつ、湿潤化時は速く（$\alpha_{\mathrm{hydro}} = 1.50\,\alpha_{\mathrm{yr}}$）乾燥化時は年時定数（$\alpha_{\mathrm{yr}} = 1/365.2425$）をとる非対称水文気候 EMA、$\alpha_{\mathrm{PET}} = 1.25\,\alpha_{\mathrm{yr}}$、最盛期包絡線 $A_{0,\mathrm{day,max}}$（上昇時 $1/12$、下降時 $\alpha_{\mathrm{yr}}$）、および暖候期乾燥頻度 $f_{\mathrm{dr,yr}}$（$T > 278.15\ \mathrm{K}$ かつ $\beta_{\mathrm{opt}} < 0.42$）を追跡する：
+潜在蒸発散基準の無降雨判定閾値 $P_{\mathrm{dry,th}}$ により微小霧雨が熱帯の乾季連続無降雨日数を誤リセットするのを防ぎつつ、湿潤化時は速く（$\alpha_{\mathrm{hydro}} = 1.50\,\alpha_{\mathrm{yr}}$）乾燥化時は年時定数（$\alpha_{\mathrm{yr}} = 1/365.2425$）をとる非対称水文気候 EMA、$\alpha_{\mathrm{PET}} = 1.25\,\alpha_{\mathrm{yr}}$、最盛期包絡線 $A_{0,\mathrm{day,max}}$（対称な 1 年 EEO 記憶 $\alpha_{\mathrm{yr}}$）、および暖候期乾燥頻度 $f_{\mathrm{dr,yr}}$（$T > 278.15\ \mathrm{K}$ かつ $\beta_{\mathrm{opt}} < 0.42$）を追跡する：
 
 $$
 \begin{aligned}

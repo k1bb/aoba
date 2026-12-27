@@ -3797,9 +3797,9 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
 
     if model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
         n_cgrad = 4
-    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 1800, 1800) and model.crm_distill.ema_val_rmse_thm < 0.8:
+    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 7200, 7200) and model.crm_distill.ema_val_rmse_thm < 0.8:
         n_cgrad = 1 if (step_count_launch % 4 == 0) else 0
-    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 1.2:
+    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 3600, 3600) and model.crm_distill.ema_val_rmse_thm < 1.2:
         n_cgrad = 1 if (step_count_launch % 2 == 0) else 0
     elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
         n_cgrad = 1
@@ -10819,9 +10819,9 @@ def step_aoba_model(
                         )
                 if (has_pool or sparse_warmup_crm) and model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
                     n_cgrad = 4
-                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 1800, 1800) and model.crm_distill.ema_val_rmse_thm < 0.8:
+                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 7200, 7200) and model.crm_distill.ema_val_rmse_thm < 0.8:
                     n_cgrad = 1 if (model.step_count % 4 == 0) else 0
-                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 1.2:
+                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 3600, 3600) and model.crm_distill.ema_val_rmse_thm < 1.2:
                     n_cgrad = 1 if (model.step_count % 2 == 0) else 0
                 elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
                     n_cgrad = 1

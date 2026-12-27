@@ -1694,14 +1694,10 @@ def update_daily_lai_root_height(
         if bio.ema_a0_day_max is not None
         else torch.clamp(a0_fav_prev / torch.clamp(365.2425 * bio.ema_gsl_frac, min=45.0), min=0.05)
     )
-    alpha_env_a0 = torch.where(
-        a0_day_fav > a0_max_prev,
-        torch.full_like(a0_day_fav, 1.0 / 12.0),
-        torch.full_like(a0_day_fav, alpha_yr),
-    )
+    # Symmetric 1-yr EEO memory prevents transient step-CO2 LAI overshoots.
     bio.ema_a0_day_max = torch.where(
         veg,
-        torch.clamp((1.0 - alpha_env_a0) * a0_max_prev + alpha_env_a0 * a0_day_fav, min=0.02, max=4.0),
+        torch.clamp((1.0 - alpha_yr) * a0_max_prev + alpha_yr * a0_day_fav, min=0.02, max=4.0),
         torch.full_like(a0_max_prev, 0.02),
     )
     dr_prev = (

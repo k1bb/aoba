@@ -1487,10 +1487,10 @@ class CRMSelfDistillNet(nn.Module):
             with torch.no_grad():
                 head.bias[0 * self.nz : 1 * self.nz].fill_(-2.5)
                 head.bias[1 * self.nz : 2 * self.nz].fill_(-3.0)
-                head.bias[3 * self.nz : 4 * self.nz].fill_(-2.5)
+                head.bias[3 * self.nz : 4 * self.nz].fill_(-3.2)
                 head.bias[5 * self.nz : 7 * self.nz].fill_(-3.0)
                 head.bias[7 * self.nz : 8 * self.nz].fill_(-1.0)
-                head.bias[8 * self.nz : 9 * self.nz].fill_(0.0)
+                head.bias[8 * self.nz : 9 * self.nz].fill_(-0.5)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         h = F.silu(self.in_proj(x))
@@ -2752,20 +2752,20 @@ def _compute_distill_loss(
         iwp_lin_p2 = torch.clamp((dm2 * pb_loc["q_i"]).sum(dim=0) * 1.0e3, min=0.0)
         rwp_lin_p2 = torch.clamp((dm2 * pb_loc["q_p"]).sum(dim=0) * 1.0e3, min=0.0)
         l_path_lin = (
-            _ptmean_1d(((lwp_lin_p2 - lwp_lin_t2) / 40.0).square())
-            + _ptmean_1d(((iwp_lin_p2 - iwp_lin_t2) / 25.0).square())
+            _ptmean_1d(((lwp_lin_p2 - lwp_lin_t2) / 30.0).square())
+            + _ptmean_1d(((iwp_lin_p2 - iwp_lin_t2) / 20.0).square())
         )
         l_rwp_lin = (
             _ptmean_1d(((rwp_lin_p2 - rwp_lin_t2) / 100.0).square())
             + (_smean_1d(rwp_lin_p2 - rwp_lin_t2) / 50.0).square()
         )
-        l_lwp_mean = (_smean_1d(lwp_lin_p2 - lwp_lin_t2) / 25.0).square() * 0.8
-        l_iwp_mean = (_smean_1d(iwp_lin_p2 - iwp_lin_t2) / 20.0).square() * 0.8
+        l_lwp_mean = (_smean_1d(lwp_lin_p2 - lwp_lin_t2) / 10.0).square() * 2.5
+        l_iwp_mean = (_smean_1d(iwp_lin_p2 - iwp_lin_t2) / 8.0).square() * 2.5
         qc_t2_lev = torch.cat([tp[3], tp[3]], dim=1)
         qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
-        l_qc_lev_mean = (_smean_2d(dm2 * (pb_loc["q_c"] - qc_t2_lev)) * 1.0e3 / 5.0).square().mean() * 0.2
-        l_qi_lev_mean = (_smean_2d(dm2 * (pb_loc["q_i"] - qi_t2_lev)) * 1.0e3 / 2.0).square().mean() * 0.2
-        loss = loss + 0.8 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean
+        l_qc_lev_mean = (_smean_2d(dm2 * (pb_loc["q_c"] - qc_t2_lev)) * 1.0e3 / 2.5).square().mean() * 1.0
+        l_qi_lev_mean = (_smean_2d(dm2 * (pb_loc["q_i"] - qi_t2_lev)) * 1.0e3 / 1.5).square().mean() * 1.0
+        loss = loss + 1.5 * l_path_lin + 0.5 * l_rwp_lin + l_lwp_mean + l_iwp_mean + l_qc_lev_mean + l_qi_lev_mean
         if t_in_loc is not None:
             t_in2_c = torch.cat([t_in_loc, t_in_loc], dim=1)
             dm_col2 = torch.clamp(dm2.sum(dim=0), min=1.0)
@@ -2868,13 +2868,13 @@ def train_student_online(
     if n_steps <= 0:
         return
 
-    # Adaptive continual-learning LR: high during Month-1 warmup/OOD shifts, 5x lower in steady state
-    if state.steps_seen < state.warmup_steps + 720 or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
+    # Adaptive continual-learning LR: keep high during Month-1 convergence/OOD shifts, 4x lower in steady state
+    if state.steps_seen < state.warmup_steps + 1200 or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
         target_lr = state.base_lr
-    elif state.steps_seen < max(state.warmup_steps + 1800, 1800) or state.ema_val_rmse_thm > 0.40:
+    elif state.steps_seen < max(state.warmup_steps + 3600, 3600) or state.ema_val_rmse_thm > 0.40:
         target_lr = 0.5 * state.base_lr
     else:
-        target_lr = 0.2 * state.base_lr
+        target_lr = 0.25 * state.base_lr
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     state.net.train()
@@ -3059,7 +3059,7 @@ def train_student_online(
     if last_loss is not None and state.ema_net is not None:
         if state.steps_seen < state.warmup_steps:
             ema_d = 0.0
-        elif state.grad_updates < 3000:
+        elif state.grad_updates < 5000:
             ema_d = 0.94
         elif state.ema_val_rmse_thm > 0.60:
             ema_d = 0.5
