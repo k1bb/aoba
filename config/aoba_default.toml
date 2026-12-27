@@ -176,7 +176,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.8
 re_ice_um = 44.0
-cloud_sw_inhomog = 0.72
+cloud_sw_inhomog = 0.80
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -354,6 +354,8 @@ re_ice_max_um = 120.0
 inp_min_het_m3 = 3000.0
 mp6_subgrid_drh_base = 0.042
 mp6_k_wbf_coef = 2.2e-05
+mp6_imm_freeze_rate = 2.0e-06
+mp6_imm_freeze_slope = 0.45
 
 # --- MYNN Level 2.5 & De Ridder (2010) RSL Parameters ---
 [turbulence]
@@ -535,7 +537,7 @@ so4_wet_scav = 0.21
 bc_wet_scav = 0.3
 oc_wet_scav = 0.29
 bc_age_tau_days = 1.5
-bvoc_soa_base_kgm2s = 3e-10
+bvoc_soa_base_kgm2s = 1.2e-10
 mam4_aging_n_crit = 8.0
 rainout_l_cloud_mode = "prognostic"
 rainout_l_min_kgm3 = 0.0005

@@ -487,8 +487,8 @@ def step_mynn_level25(
     # Continuous Sommeria-Deardorff / Smith (1990) partial-condensation moist buoyancy fraction R
     r_sub = torch.clamp((qn_int - 0.865 * qsl) / torch.clamp(0.270 * qsl, min=1.0e-7), min=0.0, max=1.0)
     r_grid = torch.maximum((qc_int > 1.0e-6).to(rho_d.dtype), r_sub)
-    beta_th0 = 1.0 + C.ZVIR * qn_int - (1.0 + C.ZVIR) * qc_int - 0.5 * r_grid * a_cond * b_cond * c_cond
-    beta_q0 = C.ZVIR * theta_int + 0.5 * r_grid * a_cond * c_cond
+    beta_th0 = 1.0 + C.ZVIR * qn_int - (1.0 + C.ZVIR) * qc_int - r_grid * a_cond * b_cond * c_cond
+    beta_q0 = C.ZVIR * theta_int + r_grid * a_cond * c_cond
     n2_init = (C.GRAVITY / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz)
 
     # Master turbulent length scale 1/L = 1/L_S + 1/L_T + 1/L_B (SCALE-RM Eqs. 8.143-8.149)
@@ -593,10 +593,15 @@ def step_mynn_level25(
     # Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.14c):
     # vanishes identically when dz_int <= 35 m (LES / fine CRM).
     z_int_rel = z_w[1:-1] - z_w[0:1]
-    q_ci_lo = q_c[:-1] + q_i[:-1]
     dthl_inv = theta_l[1:] - theta_l[:-1]
     dqn_inv = q_n[1:] - q_n[:-1]
-    is_sc_inv = (z_int_rel <= 2600.0) & (dthl_inv > 2.5) & (dqn_inv < -1.0e-3)
+    is_sc_inv = (
+        (z_int_rel >= 400.0)
+        & (z_int_rel <= 2600.0)
+        & ((theta[1:] - theta[:-1]) > 1.0)
+        & (dthl_inv > 2.5)
+        & (dqn_inv < -1.0e-3)
+    )
     dz_excess = torch.clamp(dz_int / 35.0 - 1.0, min=0.0)
     inv_str = torch.clamp((dthl_inv - 2.5) / 4.0, min=0.0, max=1.0)
     f_inv = torch.where(is_sc_inv, 1.0 / (1.0 + 0.55 * dz_excess * inv_str), torch.ones_like(k_h_int))

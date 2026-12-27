@@ -862,24 +862,30 @@ def apply_exact_conservation_closure(
     # Clausius-Clapeyron grid-mean saturation adjustment + residual-vapor logistic subgrid condensation
     # gated by exact symmetric non-negativity feasibility (qv_rem > 0.5 * qs_ret, i.e. zero tail for RH <= 50%).
     t_li_star = t_li0 + d_temp_trans + (C.L_V0 * q_out_plume + C.L_F0 * f_sed * q_ice_plume) / C.CP_D
-    qs0, _, l_eff0, gamma0 = _qsat_cc(t_li_star, p_env)
-    q_eq1 = torch.clamp((qn_trans - qs0) / gamma0, min=torch.zeros_like(qn_trans), max=qn_trans)
-    t_1 = t_li_star + (l_eff0 / C.CP_D) * q_eq1
-    qs1, _, _, gamma1 = _qsat_cc(t_1, p_env)
-    q_eq = torch.clamp(q_eq1 + ((qn_trans - q_eq1) - qs1) / gamma1, min=torch.zeros_like(qn_trans), max=qn_trans)
-    t_eq = torch.clamp(t_li_star + (l_eff0 / C.CP_D) * q_eq, min=180.0, max=340.0)
+    t_g0 = torch.clamp(t_pre + d_temp_trans, min=180.0, max=340.0)
+    qs_g0, _, l_eff_g0, gam_g0 = _qsat_cc(t_g0, p_env)
+    q_g0 = torch.clamp((t_g0 - t_li_star) * (C.CP_D / l_eff_g0), min=torch.zeros_like(qn_trans), max=qn_trans)
+    q_eq1 = torch.clamp(q_g0 + ((qn_trans - q_g0) - qs_g0) / gam_g0, min=torch.zeros_like(qn_trans), max=qn_trans)
+    t_1 = torch.clamp(t_li_star + (l_eff_g0 / C.CP_D) * q_eq1, min=180.0, max=340.0)
+    qs1, _, l_eff1, gam1 = _qsat_cc(t_1, p_env)
+    q_eq2 = torch.clamp(q_eq1 + ((qn_trans - q_eq1) - qs1) / gam1, min=torch.zeros_like(qn_trans), max=qn_trans)
+    t_2 = torch.clamp(t_li_star + (l_eff1 / C.CP_D) * q_eq2, min=180.0, max=340.0)
+    qs2, _, l_eff2, gam2 = _qsat_cc(t_2, p_env)
+    q_eq = torch.clamp(q_eq2 + ((qn_trans - q_eq2) - qs2) / gam2, min=torch.zeros_like(qn_trans), max=qn_trans)
+    t_eq = torch.clamp(t_li_star + (l_eff2 / C.CP_D) * q_eq, min=180.0, max=340.0)
     qs_eq, _, _, gamma_eq = _qsat_cc(t_eq, p_env)
 
-    # Pure thermodynamic logistic subgrid condensation on conserved (qn_trans, t_li_star),
-    # gated by exact symmetric non-negativity feasibility (qn_trans > 0.5 * qs0; CV <= 1).
+    # Pure thermodynamic logistic subgrid condensation centered at equilibrium (qs_eq, gamma_eq),
+    # gated by exact symmetric non-negativity feasibility (qn_trans > 0.5 * qs_eq; CV <= 1).
     # Eliminates the q_ret = f_ret * (qc0 + qi0) autoregressive identity-copy shortcut.
     disp_k = (math.sqrt(3.0) / math.pi) * torch.sigmoid(rp[3])
     s_q = disp_k * qn_trans
-    z_sub = torch.clamp((qn_trans - qs0) / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
+    excess_sub = torch.where(q_eq > 0.0, q_eq * gamma_eq, qn_trans - qs_eq)
+    z_sub = torch.clamp(excess_sub / torch.clamp(s_q, min=1.0e-15), min=-60.0, max=60.0)
     dq_cond_pdf = torch.where(
-        (qn_trans > 0.5 * qs0) & (s_q > 1.0e-15),
-        (s_q / gamma0) * F.softplus(z_sub),
-        torch.where(qn_trans > qs0, torch.clamp((qn_trans - qs0) / gamma0, min=0.0), torch.zeros_like(qn_trans)),
+        (qn_trans > 0.5 * qs_eq) & (s_q > 1.0e-15),
+        (s_q / gamma_eq) * F.softplus(z_sub),
+        q_eq,
     )
     q_cond_raw = torch.minimum(qn_trans, torch.maximum(q_eq, dq_cond_pdf))
     q_cond_clean = torch.where(q_cond_raw > 1.0e-9, q_cond_raw, torch.zeros_like(q_cond_raw))

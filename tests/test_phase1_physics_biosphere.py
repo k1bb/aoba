@@ -702,6 +702,70 @@ def test_amazon_hysteresis_escape_and_boreal_lai_bounds(device: str = "cpu") -> 
     )
 
 
+def test_mynn_surface_fog_buoyancy_and_inv_shield_parity() -> None:
+    """Verify MYNN 1.0*r_grid moist buoyancy, elevated thermal is_sc_inv guard, and CPU/MPS parity."""
+    from aoba import constants as C
+    from aoba.thermodynamics import qsat_mixed
+
+    for nz in (42, 72):
+        nc = 8
+        dz = torch.full((nz,), 100.0)
+        dz[0] = 60.0
+        dz[1] = 80.0
+        z_w = torch.cat([torch.zeros(1), torch.cumsum(dz, dim=0)], dim=0)
+        z_c = 0.5 * (z_w[:-1] + z_w[1:])
+        z_c2 = z_c.unsqueeze(1).expand(nz, nc).contiguous()
+        z_w2 = z_w.unsqueeze(1).expand(nz + 1, nc).contiguous()
+        dz2 = dz.unsqueeze(1).expand(nz, nc).contiguous()
+
+        # Construct convective/neutral surface-foggy column (qc[0]=5 g/kg, dtheta=0, dthl>2.5 K, dqn<-1 g/kg)
+        theta = torch.full((nz, nc), 290.0)
+        theta[1:] = 290.0 + 0.003 * (z_c2[1:] - z_c2[0:1])
+        theta[1] = 289.95  # slightly unstable across k=0->1
+        pres = 101325.0 * torch.exp(-z_c2 / 8400.0)
+        exner = (pres / C.P_REF) ** (C.R_D / C.CP_D)
+        temp = theta * exner
+        rho_d = pres / (C.R_D * temp)
+        qsat0, _ = qsat_mixed(temp, pres)
+        qv = 0.70 * qsat0
+        qv[0] = qsat0[0]
+        qc = torch.zeros_like(qv)
+        qc[0] = 5.0e-3
+        qi = torch.zeros_like(qv)
+        qn = qv + qc + qi
+        thm = theta * (1.0 + C.RV_OVER_RD * qv)
+        u = torch.full_like(qv, 8.0)
+        v = torch.zeros_like(qv)
+        qke = torch.full_like(qv, 0.8)
+        ustar = torch.full((nc,), 0.35)
+        b_flux = torch.full((nc,), 1.0e-3)
+        taux = torch.full((nc,), -0.10)
+        tauy = torch.zeros((nc,))
+        shf = torch.full((nc,), 20.0)
+        evap = torch.full((nc,), 5.0e-5)
+
+        out_cpu = step_mynn_level25(
+            rho_d, u, v, thm, qn, qv, qc, qi, qke, z_c2, z_w2, dz2,
+            ustar, b_flux, taux, tauy, shf, evap, dt=720.0, do_sat_adj=False,
+        )
+        kh0_cpu = float(out_cpu[6][0].mean().item())
+        assert kh0_cpu > 5.0, f"Surface fog collapsed Kh[0] to {kh0_cpu:.3f} m^2/s (nz={nz})"
+
+        if torch.backends.mps.is_available():
+            dev = torch.device("mps")
+            out_mps = step_mynn_level25(
+                rho_d.to(dev), u.to(dev), v.to(dev), thm.to(dev), qn.to(dev),
+                qv.to(dev), qc.to(dev), qi.to(dev), qke.to(dev),
+                z_c2.to(dev), z_w2.to(dev), dz2.to(dev),
+                ustar.to(dev), b_flux.to(dev), taux.to(dev), tauy.to(dev),
+                shf.to(dev), evap.to(dev), dt=720.0, do_sat_adj=False,
+            )
+            for idx_t in (0, 1, 2, 3, 4, 5, 6):
+                diff = float((out_cpu[idx_t] - out_mps[idx_t].cpu()).abs().max().item())
+                scale = max(float(out_cpu[idx_t].abs().max().item()), 1.0)
+                assert diff / scale < 1.0e-4, f"MYNN nz={nz} out[{idx_t}] CPU/MPS diff={diff:.3e}"
+
+
 if __name__ == "__main__":
     for dev in _available_devices():
         print(f"Running Phase 1 Physics/Turbulence/Biosphere/Surface tests on device={dev}...")

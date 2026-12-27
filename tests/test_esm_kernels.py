@@ -192,6 +192,72 @@ def test_full_esm_rrtmgp_step() -> None:
     print(f"[PASS] Full-ESM step on {dev} (RRTMGP + 6-Class 2M + O3 + 3D TICA): Ts={diag.global_mean_t_sfc_k:.2f} K, OLR={diag.global_mean_olr_wm2:.1f} W/m^2")
 
 
+def test_mp6_immersion_freezing_toml_and_parity() -> None:
+    """Verify TOML-wired Bigg/DeMott immersion freezing preserves -10 C liquid, freezes -30 C, and matches CPU/MPS."""
+    import aoba.microphysics_6class as mp6
+
+    nz, nc = 4, 2
+    p = torch.full((nz, nc, 1, 1), 70000.0)
+    # Put -30 C below -10 C so ice from -30 C does not sediment into the -10 C test level
+    temps = torch.tensor([243.15, 243.15, 263.15, 263.15]).view(nz, 1, 1, 1).expand(nz, nc, 1, 1).contiguous()
+    ex = (p / 100000.0) ** (287.05 / 1004.64)
+    rd = p / (287.05 * temps)
+    # Liquid-saturated vapor so step-6 saturation adjustment does not evaporate qc before diagnostics
+    e_w = 611.2 * torch.exp(17.67 * (temps - 273.15) / (temps - 29.65))
+    qv = (0.622 * e_w / (p - e_w)).contiguous()
+    qc = torch.full((nz, nc, 1, 1), 2.0e-4)
+    qi = torch.zeros_like(qc)
+    qr = torch.zeros_like(qc)
+    qs = torch.zeros_like(qc)
+    qg = torch.zeros_like(qc)
+    nc_t = torch.full_like(qc, 8.0e7)
+    ni_t = torch.zeros_like(qc)
+    nr_t = torch.zeros_like(qc)
+    ns_t = torch.zeros_like(qc)
+    ng_t = torch.zeros_like(qc)
+    th = (temps / ex) * (1.0 + 0.608 * qv)
+    dz = torch.full((nz,), 500.0)
+    inp_clean = torch.full((nz, nc, 1, 1), 0.05)
+    is_o = torch.ones((nc, 1, 1))
+
+    # Run 600 s with clean INP=0.05: -10 C stays >95% liquid, -30 C freezes >50%
+    orig_rate, orig_slope = mp6.IMM_FREEZE_RATE, mp6.IMM_FREEZE_SLOPE
+    try:
+        mp6.IMM_FREEZE_RATE = 2.0e-6
+        mp6.IMM_FREEZE_SLOPE = 0.45
+        out_cpu = step_microphysics_six_class_2m(
+            rd, th, qv, qc, qi, qr, qs, qg, nc_t, ni_t, nr_t, ns_t, ng_t, dz, 600.0,
+            is_ocean_sub=is_o, inp_bc_sub=inp_clean,
+        )
+        # k=3 (top) is -10 C, k=0 is -30 C
+        qc_m10, qi_m10 = float(out_cpu[2][3].mean()), float(out_cpu[3][3].mean())
+        qc_m30, qi_m30 = float(out_cpu[2][0].mean()), float(out_cpu[3][0].mean())
+        liq_frac_m10 = qc_m10 / max(qc_m10 + qi_m10, 1.0e-12)
+        ice_frac_m30 = qi_m30 / max(qc_m30 + qi_m30, 1.0e-12)
+        assert liq_frac_m10 > 0.95, f"-10 C froze too much: liq_frac={liq_frac_m10:.3f}"
+        assert ice_frac_m30 > 0.50, f"-30 C failed to freeze rapidly: ice_frac={ice_frac_m30:.3f}"
+
+        # Custom override CPU vs MPS parity
+        mp6.IMM_FREEZE_RATE = 5.0e-6
+        mp6.IMM_FREEZE_SLOPE = 0.40
+        out_c2 = step_microphysics_six_class_2m(
+            rd, th, qv, qc, qi, qr, qs, qg, nc_t, ni_t, nr_t, ns_t, ng_t, dz, 300.0,
+            is_ocean_sub=is_o, inp_bc_sub=inp_clean,
+        )
+        if torch.backends.mps.is_available():
+            dev = torch.device("mps")
+            out_g2 = step_microphysics_six_class_2m(
+                rd.to(dev), th.to(dev), qv.to(dev), qc.to(dev), qi.to(dev),
+                qr.to(dev), qs.to(dev), qg.to(dev),
+                nc_t.to(dev), ni_t.to(dev), nr_t.to(dev), ns_t.to(dev), ng_t.to(dev),
+                dz.to(dev), 300.0, is_ocean_sub=is_o.to(dev), inp_bc_sub=inp_clean.to(dev),
+            )
+            max_rel = max(float((a - b.cpu()).abs().max() / max(float(a.abs().max()), 1e-12)) for a, b in zip(out_c2, out_g2))
+            assert max_rel < 5.0e-4, f"mp6 custom imm_freeze CPU/MPS mismatch: max_rel={max_rel}"
+    finally:
+        mp6.IMM_FREEZE_RATE, mp6.IMM_FREEZE_SLOPE = orig_rate, orig_slope
+
+
 if __name__ == "__main__":
     test_cuda_transpilation()
     test_gpu_parity()

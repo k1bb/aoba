@@ -168,7 +168,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 3.0e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
+BVOC_SOA_BASE_KGM2S: float = 1.2e-10  # Pre-industrial biogenic SOA source (~40-45 Tg SOA/yr; AeroCom Phase II, Tsigaridis et al., 2014)
 _MEGAN_CO2_ISMAX: float = 1.344
 _MEGAN_CO2_H: float = 1.4614
 _MEGAN_CO2_CSTAR: float = 585.0
@@ -303,7 +303,7 @@ def _get_arg00_mode_consts(dev: torch.device, dtype: torch.dtype, has_dust: bool
         (1.10, 0.95e-7, 1.6, 2165.0),
         (1.10, 7.5e-7, 2.0, 2165.0),
         (0.65, 8.5e-8, 1.8, 1770.0),
-        (0.16, 6.0e-8, 1.8, 1400.0),
+        (0.10, 8.5e-8, 1.8, 1400.0),
         (0.10, 4.0e-8, 1.8, 1800.0),
     ]
     if has_dust:

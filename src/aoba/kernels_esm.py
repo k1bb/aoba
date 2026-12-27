@@ -1699,12 +1699,12 @@ kernel void microphysics_6class_col(
     device float* pr_snow_out    [[buffer(19)]],
     device const float* inp_bc_s [[buffer(20)]],
     constant ulong4& u_dim       [[buffer(21)]], // [nz, M, sub_per_cell, flags]
-    constant float4& f_p0        [[buffer(22)]], // [dt, R_D, R_OVER_CV, P_REF]
+    constant float4& f_p0        [[buffer(22)]], // [dt, R_D, IMM_FREEZE_RATE, P_REF]
     constant float4& f_p1        [[buffer(23)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
     constant float4& f_p2        [[buffer(24)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
     constant float4& f_p3        [[buffer(25)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, T_ICE_ALL]
     constant float4& f_p4        [[buffer(26)]], // [QI_AGGREG_THRESH, RATE_ICE_AGGREG, E_RC, E_SC]
-    constant float4& f_p5        [[buffer(27)]], // [E_GC, VT_CLOUD_ICE, E_TRIPLE, T00_PRECIP]
+    constant float4& f_p5        [[buffer(27)]], // [E_GC, VT_CLOUD_ICE, IMM_FREEZE_SLOPE, T00_PRECIP]
     constant float4& f_p6        [[buffer(28)]], // [vr_scale, vs_scale, vg_scale, 0]
     device const float* w_eff_s  [[buffer(29)]],
     constant float4& f_p7        [[buffer(30)]], // [KK00_AUTO_LES, 0, 0, 0]
@@ -1730,13 +1730,14 @@ kernel void microphysics_6class_col(
 
     float dt = f_p0.x;
     float R_D = f_p0.y;
-    float R_OVER_CV = f_p0.z;
+    float IMM_FREEZE_RATE = (f_p0.z > 0.0f) ? f_p0.z : 2.0e-6f;
     float P_REF = f_p0.w;
     float RV_OVER_RD = f_p1.x;
     float T_FREEZE = f_p1.y;
     float L_F0 = f_p1.z;
     float L_V0 = f_p1.w;
     float CP_D = f_p2.x;
+    float R_OVER_CV = R_D / max(CP_D - R_D, 1.0f);
     float EPS_W = f_p2.y;
     float CCN_OCN = f_p2.z;
     float CCN_LND = f_p2.w;
@@ -1754,7 +1755,8 @@ kernel void microphysics_6class_col(
     float E_SC_VAL  = f_p4.w;
     float E_GC_VAL  = f_p5.x;
     float VI_SCALE  = max(f_p5.y / 0.35f, 0.20f);
-    float E_TRIPLE  = (f_p5.z > 0.0f) ? f_p5.z : 611.2f;
+    float E_TRIPLE  = 611.2f;
+    float IMM_FREEZE_SLOPE = (f_p5.z > 0.0f) ? f_p5.z : 0.45f;
     float T00_PREC  = (f_p5.w > 100.0f) ? f_p5.w : 268.16f;
     float VR_SCALE  = (f_p6.x > 0.0f) ? f_p6.x : 1.0f;
     float VS_SCALE  = (f_p6.y > 0.0f) ? f_p6.y : 1.0f;
@@ -1979,7 +1981,7 @@ kernel void microphysics_6class_col(
         // 3e-imm. INP-aware Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing (qc -> qi)
         if (temp < 268.15f && qc > 1.0e-6f) {
             float t_imm = clamp(268.15f - temp, 0.0f, 33.0f);
-            float k_imm = 1.2e-5f * clamp(inp_fac, 0.05f, 5.0f) * esm_expm1(0.26f * t_imm);
+            float k_imm = IMM_FREEZE_RATE * clamp(inp_fac, 0.05f, 5.0f) * esm_expm1(IMM_FREEZE_SLOPE * t_imm);
             float dq_imm = (-esm_expm1(-min(k_imm * dt, 10.0f))) * qc;
             nc_cur *= clamp(1.0f - dq_imm / max(qc, 1.0e-12f), 0.0f, 1.0f);
             qc -= dq_imm;
@@ -4567,8 +4569,8 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
     const float rho_w = 1000.0f;
     const uint n_modes = has_dust ? 6u : 5u;
 
-    const float c_m_part_inv[6] = {4.75954653e+16f, 3.00821091e+13f, 4.63954469e+16f, 1.66772185e+17f, 4.37776986e+17f, 2.41824315e+14f};
-    const float c_sm_coef[6] = {1.25333268e+10f, 5.65014868e+08f, 1.92647353e+10f, 6.54728501e+10f, 1.52145155e+11f, 1.07321175e+10f};
+    const float c_m_part_inv[6] = {4.75954653e+16f, 3.00821091e+13f, 4.63954469e+16f, 5.86571007e+16f, 4.37776986e+17f, 2.41824315e+14f};
+    const float c_sm_coef[6] = {1.25333268e+10f, 5.65014868e+08f, 1.92647353e+10f, 4.91156307e+10f, 1.52145155e+11f, 1.07321175e+10f};
     const float c_f1[6] = {8.68586022e-01f, 1.66193960e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.66193960e+00f};
     const float c_f2[6] = {1.11750091e+00f, 1.17328680e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.17328680e+00f};
     const float c_inv_sig_den[6] = {1.00298060e+00f, 6.80092964e-01f, 8.01999346e-01f, 8.01999346e-01f, 8.01999346e-01f, 6.80092964e-01f};
@@ -5377,6 +5379,8 @@ def run_microphysics_6class_metal(
     f_scale_mp: float = -1.0,
     inp_min_het_m3: float = 3000.0,
     k_wbf_coef: float = 2.2e-5,
+    imm_freeze_rate: float = 2.0e-6,
+    imm_freeze_slope: float = 0.45,
     inplace: bool = False,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -5471,12 +5475,12 @@ def run_microphysics_6class_metal(
         rd_f, dz_b, ocn_b, usfc_b, dust_b, ccn_b,
         pr_rain, pr_snow, inp_b,
         [int(nz), int(M), int(sub_per_cell), int(flags)],
-        [float(dt), float(C.R_D), float(C.R_D / C.CV_D), float(C.P_REF)],
+        [float(dt), float(C.R_D), float(imm_freeze_rate), float(C.P_REF)],
         [float(C.RV_OVER_RD), float(C.T_FREEZE), float(C.L_F0), float(C.L_V0)],
         [float(C.CP_D), float(C.EPS_WATER), float(ccn_ocean_cm3), float(ccn_land_cm3)],
         [float(ccn_dust_scale_cm3), float(inp_dust_enhance), float(kk00_auto_coef), float(C.T_ICE_ALL)],
         [float(_mp.QI_AGGREG_THRESH), float(_mp.RATE_ICE_AGGREG), float(_mp.E_RC * accr_enhance), float(_mp.E_SC)],
-        [float(_mp.E_GC), float(_mp.VT_CLOUD_ICE), float(C.E_TRIPLE), float(_mp.T00_PRECIP)],
+        [float(_mp.E_GC), float(_mp.VT_CLOUD_ICE), float(imm_freeze_slope), float(_mp.T00_PRECIP)],
         [
             float((_mp.A_FALL_RAIN / 842.0) * ((1000.0 / max(_mp.RHO_RAIN, 100.0)) ** 0.14)),
             float((_mp.A_FALL_SNOW / 4.84) * ((100.0 / max(_mp.RHO_SNOW, 20.0)) ** 0.10)),

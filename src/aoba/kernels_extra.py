@@ -2860,8 +2860,8 @@ kernel void crm_mynn_col(
 
             float r_sub = clamp((qn_int - 0.865f * qsl) / max(0.270f * qsl, 1.0e-7f), 0.0f, 1.0f);
             float r_grid = max((qc_int > 1.0e-6f) ? 1.0f : 0.0f, r_sub);
-            float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - 0.5f * r_grid * a_cond * b_cond * c_cond;
-            float beta_q0 = zvir * theta_int + 0.5f * r_grid * a_cond * c_cond;
+            float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - r_grid * a_cond * b_cond * c_cond;
+            float beta_q0 = zvir * theta_int + r_grid * a_cond * c_cond;
             float n2_init = (gravity / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz);
 
             float zeta = clamp(z_int / l_mo, -10.0f, 5.0f);
@@ -2923,7 +2923,7 @@ kernel void crm_mynn_col(
             // Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.13d)
             float dthl_inv = theta_l - thl_p;
             float dqn_inv = qn - qn_p;
-            if (z_int <= 2600.0f && dthl_inv > 2.5f && dqn_inv < -1.0e-3f) {
+            if (z_int >= 400.0f && z_int <= 2600.0f && (theta - th_p) > 1.0f && dthl_inv > 2.5f && dqn_inv < -1.0e-3f) {
                 float dz_excess = max(dz_int * (1.0f / 35.0f) - 1.0f, 0.0f);
                 float inv_str = clamp((dthl_inv - 2.5f) * (1.0f / 4.0f), 0.0f, 1.0f);
                 float f_inv = 1.0f / (1.0f + 0.55f * dz_excess * inv_str);
@@ -9644,8 +9644,8 @@ kernel void crm_mynn_col_128(
 
             float r_sub = clamp((qn_int - 0.865f * qsl) / max(0.270f * qsl, 1.0e-7f), 0.0f, 1.0f);
             float r_grid = max((qc_int > 1.0e-6f) ? 1.0f : 0.0f, r_sub);
-            float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - 0.5f * r_grid * a_cond * b_cond * c_cond;
-            float beta_q0 = zvir * theta_int + 0.5f * r_grid * a_cond * c_cond;
+            float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - r_grid * a_cond * b_cond * c_cond;
+            float beta_q0 = zvir * theta_int + r_grid * a_cond * c_cond;
             float n2_init = (gravity / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz);
 
             float zeta = clamp(z_int / l_mo, -10.0f, 5.0f);
@@ -9707,7 +9707,7 @@ kernel void crm_mynn_col_128(
             // Vertical-spacing-aware cloud-topped PBL inversion shield (AOBA Formulation Eq. 8.13d)
             float dthl_inv = theta_l - thl_p;
             float dqn_inv = qn - qn_p;
-            if (z_int <= 2600.0f && dthl_inv > 2.5f && dqn_inv < -1.0e-3f) {
+            if (z_int >= 400.0f && z_int <= 2600.0f && (theta - th_p) > 1.0f && dthl_inv > 2.5f && dqn_inv < -1.0e-3f) {
                 float dz_excess = max(dz_int * (1.0f / 35.0f) - 1.0f, 0.0f);
                 float inv_str = clamp((dthl_inv - 2.5f) * (1.0f / 4.0f), 0.0f, 1.0f);
                 float f_inv = 1.0f / (1.0f + 0.55f * dz_excess * inv_str);

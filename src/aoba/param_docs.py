@@ -699,8 +699,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 60.0 μm).",
     },
     "cloud_sw_inhomog": {
-        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.72）。小さいほど雲アルベド低下。",
-        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.72).",
+        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.80）。小さいほど雲アルベド低下。",
+        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.80).",
     },
     "microphysics_scheme": {
         "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(2M KK00) / six_class_2m(既定: 6種2M Morrison雨雪霰)。",
@@ -1324,6 +1324,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "inp_min_het_m3": {"ja": "混合相雲における背景不均一氷晶核 (INP) 下限濃度 [m⁻³]（既定 3.0×10³、清浄海洋域の過冷却液水雲を保持; DeMott et al., 2016; McCluskey et al., 2018）。", "en": "Background heterogeneous ice-nucleating particle (INP) floor concentration [m⁻³] (default 3.0e3) in mixed-phase clouds, preserving pristine marine supercooled liquid (DeMott et al., 2016; McCluskey et al., 2018)."},
     "mp6_subgrid_drh_base": {"ja": "6 クラス 2 モーメント微物理における Smith (1990) サブグリッド RH 半幅基準値 [-]（既定 0.042; 層積雲キャップ逆転層のスケール因子とは独立）。", "en": "Base Smith (1990) subgrid RH half-width [-] (default 0.042) in 6-class 2-moment microphysics, decoupled from the stratocumulus inversion grid-scale factor."},
     "mp6_k_wbf_coef": {"ja": "6 クラス 2 モーメント微物理の Wegener–Bergeron–Findeisen (WBF) 氷晶昇華成長係数 [m³ kg⁻¹/³ s⁻¹]（既定 2.2×10⁻⁵; 過飽和度に線形）。", "en": "Linear-in-supersaturation Wegener–Bergeron–Findeisen (WBF) ice diffusional growth coefficient [-] (default 2.2e-5) in 6-class 2-moment microphysics."},
+    "mp6_imm_freeze_rate": {"ja": "6 クラス 2 モーメント微物理の Bigg (1953) / DeMott et al. (2010) 不均一浸漬凍結基準速度定数 [s⁻¹]（既定 2.0×10⁻⁶）。", "en": "Base Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate coefficient [s⁻¹] (default 2.0e-6) in 6-class 2-moment microphysics."},
+    "mp6_imm_freeze_slope": {"ja": "6 クラス 2 モーメント微物理の Bigg (1953) / DeMott et al. (2010) 浸漬凍結指数過冷却傾き [K⁻¹]（既定 0.45）。", "en": "Exponential supercooling slope [K⁻¹] (default 0.45) for Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing in 6-class 2-moment microphysics."},
     "cool_skin_max_k": {"ja": "海面分子クールスキン温度低下量の上限 [K]（0.60）。", "en": "Maximum ocean molecular cool-skin temperature depression [K] (0.60)."},
     "gm_slope_max": {"ja": "Gent–McWilliams 等密度面傾斜の上限キャップ [-]（0.01）。", "en": "Danabasoglu & McWilliams (1995) maximum isopycnal slope cap [-] (0.01)."},
     "kpp_kv_max": {"ja": "KPP 境界層鉛直拡散係数の上限値 [m² s⁻¹]（0.10）。", "en": "Upper cap on KPP oceanic boundary-layer diffusivity [m² s⁻¹] (0.10)."},
@@ -1340,7 +1342,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "v_dep_dust_fine": {"ja": "細粒ダストの地表面乾性沈着速度 [m s⁻¹]（3.5×10⁻³）。", "en": "Surface dry deposition velocity [m s⁻¹] (3.5e-3) for fine mineral dust."},
     "v_dep_dust_coarse": {"ja": "粗粒ダストの地表面乾性沈着速度 [m s⁻¹]（1.2×10⁻²）。", "en": "Surface dry deposition velocity [m s⁻¹] (1.2e-2) for coarse mineral dust."},
     "bc_age_tau_days": {"ja": "疎水性から親水性 BC への被覆エージング時定数 [d]（1.5）。", "en": "Hydrophobic-to-hydrophilic black-carbon aging timescale [d] (1.5)."},
-    "bvoc_soa_base_kgm2s": {"ja": "生物起源 VOC 由来二次有機エアロゾル基準生成フラックス [kg m⁻² s⁻¹]（3.0×10⁻¹⁰）。", "en": "Baseline biogenic VOC secondary organic aerosol source flux [kg m⁻² s⁻¹] (3.0e-10)."},
+    "bvoc_soa_base_kgm2s": {"ja": "生物起源 VOC 由来二次有機エアロゾル基準生成フラックス [kg m⁻² s⁻¹]（1.2×10⁻¹⁰）。", "en": "Baseline biogenic VOC secondary organic aerosol source flux [kg m⁻² s⁻¹] (1.2e-10)."},
     "mam4_aging_n_crit": {"ja": "MAM4 炭素エアロゾル親水化に必要な硫酸換算単分子層数 [-]（8.0）。", "en": "Sulfate-equivalent monolayer count [-] (8.0) required for MAM4 BC/OC aging."},
     "rainout_l_cloud_mode": {"ja": "層状雲インクラウド除去 (rainout) における雲水量 L の算出モード（'prognostic': ρd q_cond / f_cld と f_cld 上限を使用 [既定] / 'temperature': 雲量上限なしで Gultepe et al., 2002 の温度関数 L(T) を使用）。", "en": "In-cloud condensed water L mode for layer-cloud rainout ('prognostic': bounded rho_d*q_cond/f_cld with f_cld cap [default]; 'temperature': Gultepe et al., 2002 temperature curve L(T) without f_cld cap)."},
     "rainout_l_min_kgm3": {"ja": "層状雲インクラウド除去 (rainout) で予報雲水量 ρd q_cond / f_cld に課す下限値 [kg m⁻³]（既定 5.0×10⁻⁴; Liu et al., 2001; Luo et al., 2019）。小さくすると薄い海洋性霧雨での SO₄ 過剰除去が強まり寿命が短縮する。", "en": "Lower bound [kg m⁻³] on prognostic in-cloud condensed water ρd q_cond / f_cld in layer-cloud rainout (default 5.0e-4; Liu et al., 2001; Luo et al., 2019). Lowering it intensifies SO₄ scavenging in thin marine drizzle and shortens aerosol lifetime."},

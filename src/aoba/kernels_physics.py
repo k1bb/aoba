@@ -9090,28 +9090,36 @@ kernel void crm_distill_closure_col(
         out_prof[7u * plane + idx] = v_pre[idx] + (fv_below - fv_int_k) * inv_dm_k;
 
         float t_li_star = t_li0 + d_temp_tr + (l_v0 * q_out_pl_cur + l_f0 * f_sed * q_ice_pl_cur) / cp_d;
-        float qs0, om0, le0, gam0;
-        aoba_qsat_cc_step(t_li_star, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
-                          qs0, om0, le0, gam0);
-        float q_eq1 = clamp((qn_tr - qs0) / gam0, 0.0f, qn_tr);
-        float t_1 = t_li_star + (le0 / cp_d) * q_eq1;
+        float t_g0 = clamp(t_pre + d_temp_tr, 180.0f, 340.0f);
+        float qs_g0, om_g0, le_g0, gam_g0;
+        aoba_qsat_cc_step(t_g0, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
+                          qs_g0, om_g0, le_g0, gam_g0);
+        float q_g0 = clamp((t_g0 - t_li_star) * (cp_d / le_g0), 0.0f, qn_tr);
+        float q_eq1 = clamp(q_g0 + ((qn_tr - q_g0) - qs_g0) / gam_g0, 0.0f, qn_tr);
+        float t_1 = clamp(t_li_star + (le_g0 / cp_d) * q_eq1, 180.0f, 340.0f);
         float qs1, om1, le1, gam1;
         aoba_qsat_cc_step(t_1, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs1, om1, le1, gam1);
-        float q_eq = clamp(q_eq1 + ((qn_tr - q_eq1) - qs1) / gam1, 0.0f, qn_tr);
-        float t_eq = clamp(t_li_star + (le0 / cp_d) * q_eq, 180.0f, 340.0f);
+        float q_eq2 = clamp(q_eq1 + ((qn_tr - q_eq1) - qs1) / gam1, 0.0f, qn_tr);
+        float t_2 = clamp(t_li_star + (le1 / cp_d) * q_eq2, 180.0f, 340.0f);
+        float qs2, om2, le2, gam2;
+        aoba_qsat_cc_step(t_2, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
+                          qs2, om2, le2, gam2);
+        float q_eq = clamp(q_eq2 + ((qn_tr - q_eq2) - qs2) / gam2, 0.0f, qn_tr);
+        float t_eq = clamp(t_li_star + (le2 / cp_d) * q_eq, 180.0f, 340.0f);
         float qs_eq, om_eq, le_eq, gam_eq;
         aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
                           qs_eq, om_eq, le_eq, gam_eq);
 
-        // Pure thermodynamic logistic subgrid condensation on conserved (qn_tr, t_li_star),
-        // gated by exact symmetric non-negativity feasibility (qn_tr > 0.5 * qs0; CV <= 1).
+        // Pure thermodynamic logistic subgrid condensation centered at equilibrium (qs_eq, gam_eq),
+        // gated by exact symmetric non-negativity feasibility (qn_tr > 0.5 * qs_eq; CV <= 1).
         float disp_k = 0.5513288954f * aoba_sigmoid(RP_LOAD(3u, k));
         float s_q = disp_k * qn_tr;
-        float z_sub = clamp((qn_tr - qs0) / max(s_q, 1.0e-15f), -60.0f, 60.0f);
-        float dq_cond_pdf = (qn_tr > 0.5f * qs0 && s_q > 1.0e-15f)
-            ? ((s_q / gam0) * aoba_softplus(z_sub))
-            : ((qn_tr > qs0) ? max((qn_tr - qs0) / gam0, 0.0f) : 0.0f);
+        float excess_sub = (q_eq > 0.0f) ? (q_eq * gam_eq) : (qn_tr - qs_eq);
+        float z_sub = clamp(excess_sub / max(s_q, 1.0e-15f), -60.0f, 60.0f);
+        float dq_cond_pdf = (qn_tr > 0.5f * qs_eq && s_q > 1.0e-15f)
+            ? ((s_q / gam_eq) * aoba_softplus(z_sub))
+            : q_eq;
         float q_cond_tot = min(qn_tr, max(q_eq, dq_cond_pdf));
         if (q_cond_tot <= 1.0e-9f) q_cond_tot = 0.0f;
         float qv_pre_ev = max(qn_tr - q_cond_tot, 0.0f);

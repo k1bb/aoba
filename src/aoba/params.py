@@ -174,6 +174,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "inp_min_het_m3": (_mp, "INP_MIN_HET_M3"),
         "mp6_subgrid_drh_base": (_mp6, "SUBGRID_DRH_6C_BASE"),
         "mp6_k_wbf_coef": (_mp6, "K_WBF_COEF"),
+        "mp6_imm_freeze_rate": (_mp6, "IMM_FREEZE_RATE"),
+        "mp6_imm_freeze_slope": (_mp6, "IMM_FREEZE_SLOPE"),
     },
     "turbulence": {
         "mynn_b1": (_turb, "MYNN_B1"),

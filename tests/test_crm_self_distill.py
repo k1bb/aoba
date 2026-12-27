@@ -2725,6 +2725,102 @@ def test_perhead_mean_and_dqn_band_loss() -> None:
     assert float(ld.item()) > float(l0.item()) + 50.0
 
 
+def test_closure_warmstart_newton_and_centered_subgrid_pdf() -> None:
+    """Verify warm-started 3-step Newton accuracy at qc=60 g/kg, (qc0,qi0) invariance, zero disp limit, and MPS parity."""
+    from aoba import constants as C
+    from aoba.crm_self_distill import apply_exact_conservation_closure
+    from aoba.thermodynamics import saturation_adjustment
+
+    nz, b = 16, 4
+    dz = torch.full((nz, b), 100.0)
+    ex = torch.linspace(0.995, 0.85, nz).unsqueeze(1).expand(nz, b).contiguous()
+    pres = C.P_REF * (ex ** (C.CP_D / C.R_D))
+    t_pre = torch.full((nz, b), 290.0)
+    rho_d = pres / (C.R_D * t_pre)
+
+    # Construct extreme foggy lowest layer (qc0 = 60 g/kg, qv0 = 10 g/kg)
+    qv_a = torch.full((nz, b), 0.004)
+    qc_a = torch.zeros((nz, b))
+    qi_a = torch.zeros((nz, b))
+    qv_a[0] = 0.010
+    qc_a[0] = 0.060
+    qn_a = qv_a + qc_a + qi_a
+    thm_a = (t_pre / ex) * (1.0 + C.RV_OVER_RD * qv_a)
+
+    # Same conserved (t_li*, qn_trans) represented with qc0 = 55 g/kg (12.5 K cooler t_pre, still warm liquid)
+    t_li_0 = t_pre - (C.L_V0 * qc_a) / C.CP_D
+    qc_b = torch.zeros_like(qc_a)
+    qc_b[0] = 0.055
+    qv_b = qn_a - qc_b
+    qi_b = torch.zeros_like(qi_a)
+    t_pre_b = t_li_0 + (C.L_V0 * qc_b) / C.CP_D
+    thm_b = (t_pre_b / ex) * (1.0 + C.RV_OVER_RD * qv_b)
+
+    # Zero mass flux (rp[1]=-30), zero fallout (rp[2]=-30), near-zero dispersion (rp[3]=-20)
+    raw_prof = torch.full((b, 10, nz), -20.0)
+    raw_prof[:, 0, :] = -20.0
+    raw_prof[:, 1, :] = -30.0
+    raw_prof[:, 2, :] = -30.0
+    raw_prof[:, 3, :] = -20.0
+    raw_prof[:, 4, :] = -20.0
+    raw_prof[:, 7, :] = 0.0
+    raw_scal = torch.full((b, 3), -20.0)
+    z1 = torch.zeros((b,))
+
+    out_a_cpu = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz, ex, t_pre[0], thm_a, qn_a,
+        torch.zeros_like(qn_a), qc_a, qi_a,
+        torch.zeros_like(qn_a), torch.zeros_like(qn_a),
+        z1, z1, z1, z1, 720.0,
+    )
+    out_b_cpu = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz, ex, t_pre_b[0], thm_b, qn_a,
+        torch.zeros_like(qn_a), qc_b, qi_b,
+        torch.zeros_like(qn_a), torch.zeros_like(qn_a),
+        z1, z1, z1, z1, 720.0,
+    )
+
+    t_ref, qv_ref, qc_ref, qi_ref = saturation_adjustment(t_li_0[0], pres[0], qn_a[0])
+    t_out_a = (out_a_cpu["theta_m"][0] * ex[0]) / (1.0 + C.RV_OVER_RD * out_a_cpu["q_v"][0])
+    assert float((t_out_a - t_ref).abs().max().item()) < 0.1, (
+        f"Warm-started Newton error too large at qc=60 g/kg: t_out={t_out_a[0]:.3f} vs t_ref={t_ref[0]:.3f}"
+    )
+    assert float((out_a_cpu["q_c"][0] - qc_ref).abs().max().item()) < 1.0e-4
+    # Invariance to (qc0, qi0) at fixed (t_li*, qn_trans)
+    assert float((out_a_cpu["q_c"] - out_b_cpu["q_c"]).abs().max().item()) < 1.0e-4
+    t_out_b = (out_b_cpu["theta_m"][0] * ex[0]) / (1.0 + C.RV_OVER_RD * out_b_cpu["q_v"][0])
+    assert float((t_out_a - t_out_b).abs().max().item()) < 0.1
+
+    # Check zero over-condensation when disp_k -> 0 at moderate qc = 5 g/kg
+    qc_m = torch.zeros_like(qc_a)
+    qc_m[0] = 0.005
+    qn_m = qv_a + qc_m
+    thm_m = (t_pre / ex) * (1.0 + C.RV_OVER_RD * qv_a)
+    out_m = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz, ex, t_pre[0], thm_m, qn_m,
+        torch.zeros_like(qn_m), qc_m, qi_a,
+        torch.zeros_like(qn_m), torch.zeros_like(qn_m),
+        z1, z1, z1, z1, 720.0,
+    )
+    _, _, qc_m_ref, _ = saturation_adjustment(
+        t_pre[0] - (C.L_V0 * qc_m[0]) / C.CP_D, pres[0], qn_m[0]
+    )
+    assert float((out_m["q_c"][0] - qc_m_ref).abs().max().item()) < 5.0e-5
+
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_a_mps = apply_exact_conservation_closure(
+            raw_prof.to(dev), raw_scal.to(dev), rho_d.to(dev), dz.to(dev), ex.to(dev),
+            t_pre[0].to(dev), thm_a.to(dev), qn_a.to(dev),
+            torch.zeros_like(qn_a, device=dev), qc_a.to(dev), qi_a.to(dev),
+            torch.zeros_like(qn_a, device=dev), torch.zeros_like(qn_a, device=dev),
+            z1.to(dev), z1.to(dev), z1.to(dev), z1.to(dev), 720.0,
+        )
+        for key in ("theta_m", "q_v", "q_c", "q_i", "q_p", "f_cld"):
+            d_k = float((out_a_cpu[key] - out_a_mps[key].cpu()).abs().max().item())
+            assert d_k < 5.0e-3 if key == "theta_m" else d_k < 2.0e-5, f"Closure MPS parity failed for {key}: {d_k:.3e}"
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

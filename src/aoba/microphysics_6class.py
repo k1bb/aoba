@@ -56,6 +56,9 @@ KK00_6C_ACCR_COEF: float = 1.00
 KK00_6C_ACCR_EXP: float = 0.65
 SUBGRID_DRH_6C_BASE: float = 0.042
 K_WBF_COEF: float = 2.2e-5
+# Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
+IMM_FREEZE_RATE: float = 2.0e-6
+IMM_FREEZE_SLOPE: float = 0.45
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
@@ -314,6 +317,8 @@ def step_microphysics_six_class_2m(
             f_scale_mp=f_scale_mp,
             inp_min_het_m3=_mp.INP_MIN_HET_M3,
             k_wbf_coef=K_WBF_COEF,
+            imm_freeze_rate=IMM_FREEZE_RATE,
+            imm_freeze_slope=IMM_FREEZE_SLOPE,
             inplace=inplace,
         )
 
@@ -497,7 +502,7 @@ def step_microphysics_six_class_2m(
         if isinstance(inp_fac, torch.Tensor)
         else min(max(float(inp_fac), 0.05), 5.0)
     )
-    k_imm = 1.2e-5 * inp_fac_c * torch.expm1(0.26 * t_imm)
+    k_imm = float(IMM_FREEZE_RATE) * inp_fac_c * torch.expm1(float(IMM_FREEZE_SLOPE) * t_imm)
     imm_mask = (temp < 268.15) & (qc > 1.0e-6)
     dq_imm = torch.where(
         imm_mask,

@@ -877,7 +877,7 @@ $$
 
 ### 5.4 選択肢 2：`microphysics_scheme = "two_moment"`（エアロゾル結合 2 モーメント KK00）
 
-雲水数混合比 $n_c\ [\mathrm{kg^{-1}}]$ および雲氷数混合比 $n_i\ [\mathrm{kg^{-1}}]$ を予報変数に追加する。`two_moment` と `six_class_2m` で共通する局所 3 次元 CCN 活性化数濃度 $N_{\mathrm{act}}(z)$ は、$M \in \{5, 6\}$ モード間の過飽和度競合を解く Abdul-Razzak & Ghan (2000) の多モード Köhler 活性化法（二峰性海塩：$0.6\%$ フィルム滴蓄積質量 $r_g = 95\ \mathrm{nm}, \sigma_g = 1.6, \kappa = 1.10, \rho_p = 2165\ \mathrm{kg\ m^{-3}}$ および $99.4\%$ ジェット滴粗大質量 $r_g = 0.75\ \mu\mathrm{m}, \sigma_g = 2.0, \kappa = 1.10, \rho_p = 2165\ \mathrm{kg\ m^{-3}}$；硫酸塩 $r_g = 70\ \mathrm{nm}, \sigma_g = 1.8, \kappa = 0.65, \rho_p = 1770\ \mathrm{kg\ m^{-3}}$；有機炭素 $r_g = 45\ \mathrm{nm}, \sigma_g = 1.8, \kappa = 0.16, \rho_p = 1400\ \mathrm{kg\ m^{-3}}$；エイジング済み親水性黒色炭素 $q_{\mathrm{BC,eff}} = f_{\mathrm{BC,phil}} q_{\mathrm{BC}}$，$r_g = 40\ \mathrm{nm}, \sigma_g = 1.8, \kappa = 0.10, \rho_p = 1800\ \mathrm{kg\ m^{-3}}$；および任意の鉱物ダスト $r_g = 0.35\ \mu\mathrm{m}, \sigma_g = 2.0, \kappa = 0.03, \rho_p = 2650\ \mathrm{kg\ m^{-3}}$）を基準上昇流 $w_{\mathrm{ref}} = 0.4\ \mathrm{m\ s^{-1}}$ で評価したのち局所上昇流速度 $w_+$ で変調して算出する：
+雲水数混合比 $n_c\ [\mathrm{kg^{-1}}]$ および雲氷数混合比 $n_i\ [\mathrm{kg^{-1}}]$ を予報変数に追加する。`two_moment` と `six_class_2m` で共通する局所 3 次元 CCN 活性化数濃度 $N_{\mathrm{act}}(z)$ は、$M \in \{5, 6\}$ モード間の過飽和度競合を解く Abdul-Razzak & Ghan (2000) の多モード Köhler 活性化法（二峰性海塩：$0.6\%$ フィルム滴蓄積質量 $r_g = 95\ \mathrm{nm}, \sigma_g = 1.6, \kappa = 1.10, \rho_p = 2165\ \mathrm{kg\ m^{-3}}$ および $99.4\%$ ジェット滴粗大質量 $r_g = 0.75\ \mu\mathrm{m}, \sigma_g = 2.0, \kappa = 1.10, \rho_p = 2165\ \mathrm{kg\ m^{-3}}$；硫酸塩 $r_g = 70\ \mathrm{nm}, \sigma_g = 1.8, \kappa = 0.65, \rho_p = 1770\ \mathrm{kg\ m^{-3}}$；有機炭素 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \kappa = 0.10, \rho_p = 1400\ \mathrm{kg\ m^{-3}}$（Petters & Kreidenweis, 2007; Liu et al., 2016）；エイジング済み親水性黒色炭素 $q_{\mathrm{BC,eff}} = f_{\mathrm{BC,phil}} q_{\mathrm{BC}}$，$r_g = 40\ \mathrm{nm}, \sigma_g = 1.8, \kappa = 0.10, \rho_p = 1800\ \mathrm{kg\ m^{-3}}$；および任意の鉱物ダスト $r_g = 0.35\ \mu\mathrm{m}, \sigma_g = 2.0, \kappa = 0.03, \rho_p = 2650\ \mathrm{kg\ m^{-3}}$）を基準上昇流 $w_{\mathrm{ref}} = 0.4\ \mathrm{m\ s^{-1}}$ で評価したのち局所上昇流速度 $w_+$ で変調して算出する：
 
 $$
 \begin{aligned}
@@ -958,10 +958,12 @@ q_i &\leftarrow q_i - \Delta q_{\mathrm{sub},i}, \qquad q_v \leftarrow q_{v,\mat
 \end{aligned} \tag{5.13a}
 $$
 
-雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 1.2\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 2.4\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
+雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 1.2\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 2.4\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、INP 依存の Bigg (1953) / DeMott et al. (2010) 不均一浸漬凍結（基準速度定数 $r_{\mathrm{imm}} = 2.0\times 10^{-6}\ \mathrm{s^{-1}}$ [`mp6_imm_freeze_rate`]、過冷却指数傾き $s_{\mathrm{imm}} = 0.45\ \mathrm{K^{-1}}$ [`mp6_imm_freeze_slope`]）で $T < 268.15\ \mathrm{K}$ の過冷却液水を雲氷へ変換したうえで、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
 
 $$
 \begin{aligned}
+k_{\mathrm{imm}} &= r_{\mathrm{imm}}\,\operatorname{clamp}(f_{\mathrm{INP}},\ 0.05,\ 5.0)\,\operatorname{expm1}\!\big(s_{\mathrm{imm}}\,\operatorname{clamp}(268.15 - T,\ 0,\ 33)\big), \\
+\Delta q_{\mathrm{imm}} &= \big[-\operatorname{expm1}\!\big(-\min(k_{\mathrm{imm}}\Delta t,\ 10)\big)\big]\,q_c, \\
 k_{\mathrm{WBF}} &= 2.2\times 10^{-5}\,n_{i,\mathrm{m^{-3}}}^{2/3}\,(q_i\rho_d)^{1/3}\,\frac{\max(q_v - q_{\mathrm{sat},i},\ 0)}{q_{\mathrm{sat},i}}, \\
 \Delta q_{\mathrm{WBF}} &= \big[1 - \exp(-k_{\mathrm{WBF}}\Delta t)\big]\,\frac{\max(q_v - q_{\mathrm{sat},i},\ 0)}{D_{\mathrm{wb},i}}
 \end{aligned} \tag{5.13b}
@@ -1309,7 +1311,7 @@ $$
 \begin{aligned}
 a_{\mathrm{cond}} &= \frac{1}{1 + \dfrac{L_{v0}}{c_{pd}}\dfrac{\partial q_{sl}}{\partial T}}, \qquad b_{\mathrm{cond}} = \frac{T}{\theta}\frac{\partial q_{sl}}{\partial T}, \qquad c_{\mathrm{cond}} = \big[1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i)\big]\frac{\theta L_{v0}}{T c_{pd}} - (1 + \delta_v)\theta, \\
 r_{\mathrm{sub}} &= \operatorname{clamp}\!\left(\frac{q_n - 0.865\,q_{sl}}{\max(0.270\,q_{sl},\ 10^{-7})},\ 0,\ 1\right), \qquad r_{\mathrm{grid}} = \max\!\big(\mathbf{1}_{q_c + q_i > 10^{-6}},\ r_{\mathrm{sub}}\big), \\
-\beta_\theta &= 1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i) - \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, b_{\mathrm{cond}}\, c_{\mathrm{cond}}, \qquad \beta_q = \delta_v\theta + \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, c_{\mathrm{cond}}, \\
+\beta_\theta &= 1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i) - r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, b_{\mathrm{cond}}\, c_{\mathrm{cond}}, \qquad \beta_q = \delta_v\theta + r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, c_{\mathrm{cond}}, \\
 N^2 &= \frac{g}{\theta}\left(\beta_\theta\frac{\partial \theta_l}{\partial z} + \beta_q\frac{\partial q_n}{\partial z}\right), \\
 q_2^2 &= B_1 L^2 S_{M2}(1 - R_f) S^2, \qquad \alpha_c = \min\!\left(\frac{q}{q_2},\ 1\right), \\
 K_M &= \min(L q S_M,\ 500), \qquad K_H = \min(L q S_H,\ 500)
@@ -2725,14 +2727,14 @@ $$
 
 ここで $H_{\mathrm{eddy},k+1/2}$ および残余運動量交換は、静的不安定界面（$\theta_{l,k}^0 > \theta_{l,k+1}^0$）のみに作用するガリレイ不変な凸下方勾配渦交換を定義し、テレスコーピング界面差分によって気柱全水量・エンタルピー・水平運動量を機械精度で保存したまま $q_{n,\mathrm{tr}}$、$\Delta T_{\mathrm{trans}}$、$u^{n+1}$、$v^{n+1}$ を更新する。上昇ストリームチューブ内では 2 反復 Clausius–Clapeyron 調節が凝結量 $\Delta q_{\mathrm{cond},u,k+1}$ を与え、$f_{\mathrm{out},u,k+1} = \sigma(r_{9,k+1})$ によって落下降水 $q_{\mathrm{out,plume},k+1}$ とデトレインメント雲水 $q_{\mathrm{cld,det},k+1}$ へ分配される（気柱沈降率 $f_{\mathrm{sed}} = \sigma(s_0)$）。
 
-鉛直輸送後、2 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与える。サブグリッド凝結は保存量 $(q_{n,\mathrm{tr},k}, T_{li,k}^*)$ に対して分散ロジット $r_{3,k}$ による有界なロジスティック `softplus` 凝結過剰（変動係数 $\mathrm{CV} \le 1$ に対応する尺度上限 $\sqrt{3}/\pi$）として評価し、厳密な対称非負性実行可能条件（$q_{n,\mathrm{tr},k} > 0.5\,q_{\mathrm{sat},0,k}$）でゲートする。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ はストレートスルー Markov 上限（順伝播の厳密なゼロ保護を保ったまま薄い雲の分散勾配を流す）を介して凝結質量から分離される：
+鉛直輸送後、$T_{g0} = \operatorname{clamp}(T^{\mathrm{pre}} + \Delta T_{\mathrm{trans}}, 180, 340)\ \mathrm{K}$ からウォームスタートする 3 反復 Clausius–Clapeyron 格子平均飽和調節が平衡凝結量 $q_{\mathrm{eq},k}$ および温度 $T_{\mathrm{eq},k}$ を与える。サブグリッド凝結は保存量 $(q_{n,\mathrm{tr},k}, T_{li,k}^*)$ に対して平衡点 $(q_{\mathrm{sat,eq},k}, \gamma_{\mathrm{eq},k})$ を中心とした有界なロジスティック `softplus` 凝結過剰（変動係数 $\mathrm{CV} \le 1$ に対応する尺度上限 $\sqrt{3}/\pi$）として評価し、厳密な対称非負性実行可能条件（$q_{n,\mathrm{tr},k} > 0.5\,q_{\mathrm{sat,eq},k}$）でゲートする。相分割は $[T_{\mathrm{ice,all}}, T_{\mathrm{freeze}}]$ の厳密な熱力学境界を強制し、雲量 $f_{\mathrm{cld},k}$ はストレートスルー Markov 上限（順伝播の厳密なゼロ保護を保ったまま薄い雲の分散勾配を流す）を介して凝結質量から分離される：
 
 $$
 \begin{aligned}
-s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \\
+s_{q,k} &= \frac{\sqrt{3}}{\pi}\,\sigma(r_{3,k})\,q_{n,\mathrm{tr},k}, \qquad e_{\mathrm{sub},k} = \begin{cases} q_{\mathrm{eq},k}\,\gamma_{\mathrm{eq},k}, & q_{\mathrm{eq},k} > 0, \\ q_{n,\mathrm{tr},k} - q_{\mathrm{sat,eq},k}, & \text{その他}, \end{cases} \\
 \Delta q_{\mathrm{cond,pdf},k} &= \begin{cases}
-\dfrac{s_{q,k}}{\gamma_{0,k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\dfrac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), & q_{n,\mathrm{tr},k} > 0.5\,q_{\mathrm{sat},0,k},\ s_{q,k} > 10^{-15}, \\
-\max\!\left(\dfrac{q_{n,\mathrm{tr},k} - q_{\mathrm{sat},0,k}}{\gamma_{0,k}},\ 0\right), & \text{otherwise},
+\dfrac{s_{q,k}}{\gamma_{\mathrm{eq},k}}\,\operatorname{softplus}\!\left(\operatorname{clamp}\!\left(\dfrac{e_{\mathrm{sub},k}}{\max(s_{q,k}, 10^{-15})},\ -60,\ 60\right)\right), & q_{n,\mathrm{tr},k} > 0.5\,q_{\mathrm{sat,eq},k},\ s_{q,k} > 10^{-15}, \\
+q_{\mathrm{eq},k}, & \text{その他},
 \end{cases} \\
 q_{\mathrm{cond,raw},k} &= \min\!\big(q_{n,\mathrm{tr},k},\ \max(q_{\mathrm{eq},k},\ \Delta q_{\mathrm{cond,pdf},k})\big), \\
 q_{\mathrm{cond},k} &= q_{\mathrm{cond,raw},k} + \operatorname{sg}\!\left(q_{\mathrm{cond,raw},k}\,\mathbb{I}[q_{\mathrm{cond,raw},k} > 10^{-9}] - q_{\mathrm{cond,raw},k}\right), \\
@@ -2745,14 +2747,14 @@ f_{\mathrm{cld},k} &= f_{\mathrm{cld,cap},k}\,\sigma(r_{7,k})
 \end{aligned} \tag{8.14b}
 $$
 
-ここで $\gamma_{0,k} = 1 + (L_{\mathrm{eff},0,k}/c_{pd})(L_{\mathrm{eff},0,k} q_{\mathrm{sat},0,k} / (R_v T_{li,k}^{*2}))$ および $q_{\mathrm{sat},0,k}$ は $T_{li,k}^*$ で評価する。
+ここで $\gamma_{\mathrm{eq},k} = 1 + (L_{\mathrm{eff,eq},k}/c_{pd})(L_{\mathrm{eff,eq},k} q_{\mathrm{sat,eq},k} / (R_v T_{\mathrm{eq},k}^{2}))$ および $q_{\mathrm{sat,eq},k}$ は $T_{\mathrm{eq},k}$ で評価する。
 
-親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $2600\ \mathrm{m}$ AGL 以下で強い乾燥蓋逆転界面が存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
+親格子および教師 CRM の MYNN レベル 2.5 鉛直乱流拡散ソルバ（`step_mynn_level25`, `src/aoba/turbulence.py`）では、高度 $400$〜$2600\ \mathrm{m}$ AGL で強い乾燥上空熱的蓋逆転界面（$\Delta\theta_{k+1/2} > 1.0\ \mathrm{K}$）が存在する場合に界面渦拡散係数 $K_h$（および $0.5 + 0.5 f_{\mathrm{inv}}$ の重みで $K_m$）を減衰させる（$\Delta z_{k+1/2} \le 35\ \mathrm{m}$ では厳密に $1$ へ帰着する）：
 
 $$
 \begin{aligned}
 f_{\mathrm{inv},k+1/2} &= \begin{cases}
-\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 2.5}{4.0},\ 0,\ 1\right)\right]^{-1}, & z_{w,k+1/2} \le 2600\ \mathrm{m},\ \Delta\theta_l > 2.5\ \mathrm{K},\ \Delta q_n < -1.0\times 10^{-3}, \\
+\left[1 + 0.55\,\max\!\left(\dfrac{\Delta z_{k+1/2}}{35} - 1,\ 0\right)\operatorname{clamp}\!\left(\dfrac{\Delta\theta_{l,k+1/2} - 2.5}{4.0},\ 0,\ 1\right)\right]^{-1}, & 400 \le z_{w,k+1/2} \le 2600\ \mathrm{m},\ \Delta\theta > 1.0\ \mathrm{K},\ \Delta\theta_l > 2.5\ \mathrm{K},\ \Delta q_n < -1.0\times 10^{-3}, \\
 1, & \text{その他},
 \end{cases} \\
 K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k+1/2}^{\mathrm{eff}} = \big(0.5 + 0.5\,f_{\mathrm{inv},k+1/2}\big)\,K_{m,k+1/2}
@@ -3739,7 +3741,7 @@ f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \qquad
 [\mathrm{DMS}]_w &= \begin{cases} \operatorname{clamp}\!\big(1.2 + 2.8\ln(1 + \mathrm{Chl}_0) + 3.2\,e^{-((T_c - 2)/8)^2},\ 0.5,\ 12.0\big), & \text{FlexPFT 有効時}, \\ 2.0 + 1.5\,e^{-((T_c - 10)/12)^2} + 3.2\,e^{-((T_c - 2)/8)^2}, & \text{その他}, \end{cases} \\
 \mathrm{Sc}_{\mathrm{DMS}} &= 2855.7 - 177.63\,T_c + 6.0438\,T_c^2 - 0.11645\,T_c^3 + 0.00094743\,T_c^4, \\
 F_{\mathrm{SO_4}} &= f_{\mathrm{open}}\big(10^{-6}[\mathrm{DMS}]_w\big)\cdot 6.97\times 10^{-7}\,U_{\mathrm{eff}}^2\sqrt{\frac{660}{\max(\mathrm{Sc}_{\mathrm{DMS}}, 50)}}\,Y_{\mathrm{SO_4}} M_{\mathrm{SO_4}}, \\
-F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 3.0\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)\,f_T^{\mathrm{MEGAN}}(T_c)\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
+F_{\mathrm{SOA}} &= \mathbf{1}_{\mathrm{land}}\cdot 1.2\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)\,f_T^{\mathrm{MEGAN}}(T_c)\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\,\frac{\gamma_{\mathrm{CO}_2}(C_a)}{\gamma_{\mathrm{CO}_2}(284.3)}\right), \\
 f_T^{\mathrm{MEGAN}}(T_c) &= \max\!\left(\frac{1}{f_{T,\mathrm{ref}}}\,\frac{C_{T2}\exp(C_{T1} x_T)}{C_{T2} - C_{T1}[1 - \exp(C_{T2} x_T)]},\ 0.18\,\sigma\!\left(\frac{T_c - 2}{4}\right)\right), \\
 \gamma_{\mathrm{CO}_2}(C_a) &= I_{S,\max} - \frac{I_{S,\max}\,C_i^{h}}{C^{*h} + C_i^{h}}, \qquad C_i = 0.7\,\max(C_a, 10)
 \end{aligned} \tag{10.4}
@@ -3800,7 +3802,7 @@ $$
 z_{\mathrm{plume}} = \begin{cases} 0, & I_B \le 10\ \mathrm{kW\ m^{-1}}, \\ \operatorname{clamp}\!\left(300 + 220\sqrt{I_B / 100},\ 300,\ 3500\right)\ \mathrm{m}, & I_B > 10\ \mathrm{kW\ m^{-1}} \end{cases} \tag{10.4b}
 $$
 
-多モード Abdul-Razzak & Ghan (2000) 雲凝結核（CCN）活性化は 5 つの吸湿モード（質量比 $0.6\%$ のフィルム液滴モード $r_{g,\mathrm{film}} = 95\ \mathrm{nm}, \sigma_g = 1.6, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ と $99.4\%$ の粗大ジェット液滴モード $r_{g,\mathrm{jet}} = 0.75\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ に二峰性分割した海塩、蓄積モード硫酸塩 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1770, \kappa = 0.65$、有機炭素 $r_g = 60\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1400, \kappa = 0.16$、親水化 BC $r_g = 40\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1800, \kappa = 0.10$）および任意の鉱物ダスト（$r_g = 0.35\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2650, \kappa = 0.03$）を連成して解く。同時に 3D 黒色炭素混合比から氷晶核強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）および気柱質量保存の BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗色化入力）を算出する：
+多モード Abdul-Razzak & Ghan (2000) 雲凝結核（CCN）活性化は 5 つの吸湿モード（質量比 $0.6\%$ のフィルム液滴モード $r_{g,\mathrm{film}} = 95\ \mathrm{nm}, \sigma_g = 1.6, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ と $99.4\%$ の粗大ジェット液滴モード $r_{g,\mathrm{jet}} = 0.75\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ に二峰性分割した海塩、蓄積モード硫酸塩 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1770, \kappa = 0.65$、有機炭素 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1400, \kappa = 0.10$（Petters & Kreidenweis, 2007; Liu et al., 2016）、親水化 BC $r_g = 40\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1800, \kappa = 0.10$）および任意の鉱物ダスト（$r_g = 0.35\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2650, \kappa = 0.03$）を連成して解く。同時に 3D 黒色炭素混合比から氷晶核強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）および気柱質量保存の BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗色化入力）を算出する：
 
 $$
 \begin{aligned}
