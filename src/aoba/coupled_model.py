@@ -1566,14 +1566,35 @@ def _estimate_student_re_liq(
     cell_idx: slice | torch.Tensor,
     n_sub: int,
     re_liq_fallback: float,
+    *,
+    f_cld_cell: torch.Tensor | None = None,
+    qke_sub: torch.Tensor | None = None,
+    f_sub_min: float = 1.0 / 576.0,
 ) -> torch.Tensor:
     """Estimate Martin et al. (1994) 2-moment liquid effective radius `[um]` on OSSP student columns.
 
-    Matches the teacher droplet-activation CCN coupling (`AOBA Formulation Sec. 8.7`) when prognostic
-    2-moment `n_c` is absent on student subcolumns, using 3D/2D aerosol CCN or ocean/land/dust baseline.
+    Matches the teacher droplet-activation CCN coupling (`AOBA Formulation Sec. 8.7`;
+    `microphysics_6class.py`) when prognostic 2-moment `n_c` is absent on student subcolumns,
+    reconstructing in-cloud liquid water content from the student cloud fraction `f_cld_cell`
+    and scaling activated CCN by the turbulence-derived updraft factor `w_mod(qke)`.
     """
     nz, m_sub = int(rho_c.shape[0]), int(rho_c.shape[1])
     n_cells = max(m_sub // max(n_sub, 1), 1)
+    if f_cld_cell is not None and n_sub > 1:
+        # Exact inversion of sub-tile dilution in `crm_student_tile`
+        f_cld_c = torch.clamp(f_cld_cell.to(device=rho_c.device, dtype=rho_c.dtype), min=0.0, max=1.0)
+        f_tile_c = torch.clamp(f_cld_c, min=1.0 / float(n_sub), max=1.0)
+        f_sub_c = torch.clamp(f_cld_c / f_tile_c, min=max(float(f_sub_min), 1.0e-4), max=1.0)
+        f_sub_s = _cell_to_sub(f_sub_c, n_cells, n_sub)
+        qc_eff = qc_c / f_sub_s
+    else:
+        qc_eff = qc_c
+    if qke_sub is not None:
+        w_eff = torch.sqrt(torch.clamp((2.0 / 3.0) * qke_sub.to(device=rho_c.device, dtype=rho_c.dtype), min=0.0))
+        w_t = torch.clamp(w_eff, min=0.05, max=20.0)
+        w_mod: float | torch.Tensor = torch.clamp(torch.pow(w_t / 0.4, 0.25), min=0.5, max=2.0)
+    else:
+        w_mod = 1.0
     if ccn_3d_cell is not None:
         ccn_m3 = _cell_to_sub(ccn_3d_cell[:, cell_idx], n_cells, n_sub)
     elif ccn_2d_cell is not None:
@@ -1587,17 +1608,18 @@ def _estimate_student_re_liq(
         else:
             ccn_cm3 = ccn_cm3.expand(nz, m_sub)
         ccn_m3 = ccn_cm3 * 1.0e6
-    # Match Teacher microphysics_6class.py (32-600 cm^-3 with pressure-weighted background floor)
+    # Match Teacher microphysics_6class.py (15-600 cm^-3 with pressure-weighted background floor and w_mod)
     p_rat = torch.clamp(rho_c * (C.R_D * 270.0 / 101325.0), min=0.05, max=1.05)
     is_ocn_e = is_ocean_sub.to(dtype=rho_c.dtype).view(1, m_sub)
     ccn_bg_cm3 = 0.65 * (is_ocn_e * 42.0 + (1.0 - is_ocn_e) * 105.0) * torch.pow(p_rat, 1.8)
     if q_dust_cell_sl is not None:
         qd_sub_bg = _cell_to_sub(q_dust_cell_sl, n_cells, n_sub)
         ccn_bg_cm3 = ccn_bg_cm3 + 0.35 * CCN_DUST_SCALE_CM3 * torch.clamp(qd_sub_bg * 1.0e7, 0.0, 5.0)
-    ccn_m3_eff = torch.maximum(ccn_m3, ccn_bg_cm3 * 1.0e6)
-    nc_est = torch.clamp(ccn_m3_eff, min=1.5e7, max=6.0e8) / torch.clamp(rho_c, min=0.05)
+    ccn_m3_eff = torch.clamp(torch.maximum(ccn_m3 * w_mod, ccn_bg_cm3 * w_mod * 1.0e6), min=1.5e7, max=6.0e8)
+    nc_est = ccn_m3_eff / torch.clamp(rho_c, min=0.05)
+    qc_diag = torch.where(qc_c > 1.0e-7, qc_eff, torch.zeros_like(qc_c))
     re_l, _ = diagnose_cloud_effective_radii(
-        rho_c, qc_c, qc_c, nc_est, None,
+        rho_c, qc_diag, qc_diag, nc_est, None,
         re_liq_fallback=re_liq_fallback, re_ice_fallback=44.0,
     )
     return re_l
@@ -4471,6 +4493,19 @@ def step_aoba_model(
                 and crm.n_c is not None
                 and crm.n_i is not None
             )
+            f_sub_min_rad = 1.0 / float(max(int(cfg.crm_nx) * int(cfg.crm_ny), n_sub, 1))
+            _stu_fcld_raw = model.rad_cache.get("_stu_f_cld_cell")
+            _stu_fcld_rad = (
+                _stu_fcld_raw
+                if (
+                    isinstance(_stu_fcld_raw, torch.Tensor)
+                    and tuple(_stu_fcld_raw.shape) == (nz, nc)
+                    and _stu_fcld_raw.device == rho_crm_flat.device
+                )
+                else None
+            )
+            _crm_qke_rad = getattr(crm, "qke", None)
+            _qke_flat_rad = _crm_qke_rad.reshape(nz, -1) if _crm_qke_rad is not None else None
 
             if has_pool:
                 assert t_pool_idx is not None and s_pool_idx is not None
@@ -4657,6 +4692,8 @@ def step_aoba_model(
                                 _has_ccn3_r = use_2m_re and (ccn_3d_rad is not None)
                                 _has_ccn2_r = use_2m_re and (ccn_2d_rad is not None)
                                 _has_ni_r = use_2m_re and (getattr(crm, "n_i", None) is not None)
+                                _has_fcld_r = use_2m_re and (_stu_fcld_rad is not None)
+                                _has_qke_r = use_2m_re and (_crm_qke_rad is not None)
 
                                 _rs_in: list[torch.Tensor] = [
                                     rho_crm_flat, thm_crm_flat, qv_crm_flat, qc_crm_flat, qi_crm_flat,
@@ -4682,6 +4719,12 @@ def step_aoba_model(
                                 if _has_ni_r:
                                     assert crm.n_i is not None
                                     _rs_in.append(crm.n_i)
+                                if _has_fcld_r:
+                                    assert _stu_fcld_rad is not None
+                                    _rs_in.append(_stu_fcld_rad)
+                                if _has_qke_r:
+                                    assert _crm_qke_rad is not None
+                                    _rs_in.append(_crm_qke_rad)
 
                                 _infer_rad_net = model.rad_distill.ema_net if model.rad_distill.ema_net is not None else model.rad_distill.net
                                 _rs_key = (
@@ -4693,7 +4736,9 @@ def step_aoba_model(
                                     bool(has_crm_stu_r), bool(_use_crm_qs_r), bool(use_2m_re),
                                     bool(_has_qd_r), bool(_has_tau_r), bool(_has_o3_r),
                                     bool(_has_ccn3_r), bool(_has_ccn2_r), bool(_has_ni_r),
+                                    bool(_has_fcld_r), bool(_has_qke_r),
                                     round(float(cfg.re_liq_um), 4), round(float(cfg.re_ice_um), 4),
+                                    round(float(f_sub_min_rad), 6),
                                 )
                                 _prof_base_r = 14 * nz
 
@@ -4728,6 +4773,14 @@ def step_aoba_model(
                                     c2_i = inp[idx_r] if _has_ccn2_r else None
                                     if _has_ccn2_r: idx_r += 1
                                     ni_raw_i = inp[idx_r] if _has_ni_r else None
+                                    if _has_ni_r: idx_r += 1
+                                    fcld_i = inp[idx_r] if _has_fcld_r else None
+                                    if _has_fcld_r: idx_r += 1
+                                    qke_raw_i = inp[idx_r] if _has_qke_r else None
+                                    qke_i = None
+                                    if qke_raw_i is not None:
+                                        qke_flat_i = qke_raw_i.reshape(nz, -1)
+                                        qke_i = _cell_to_sub(qke_flat_i, nc, n_sub) if n_crm < n_sub else qke_flat_i
                                     crm_rad_cp = copy.copy(crm)
                                     if _use_crm_qs_r:
                                         crm_rad_cp.q_s = qps_i
@@ -4752,6 +4805,9 @@ def step_aoba_model(
                                             r_i, qc_i, c3_i, c2_i,
                                             stype_i == SURF_OCEAN, qd_i,
                                             slice(0, nc), n_sub, cfg.re_liq_um,
+                                            f_cld_cell=fcld_i,
+                                            qke_sub=qke_i,
+                                            f_sub_min=f_sub_min_rad,
                                         )
                                         if use_2m_re
                                         else cfg.re_liq_um
@@ -4839,11 +4895,20 @@ def step_aoba_model(
                                     )
                                 else:
                                     o3_c_sl = None
+                                qke_c_stu = None
+                                if _qke_flat_rad is not None:
+                                    if n_crm < n_sub:
+                                        qke_c_stu = _cell_to_sub(_qke_flat_rad if is_full_sl else _qke_flat_rad[:, c0:c1], n_ch, n_sub)
+                                    else:
+                                        qke_c_stu = _qke_flat_rad if is_full_sl else _qke_flat_rad[:, s0:s1]
                                 re_lc_stu = (
                                     _estimate_student_re_liq(
                                         rho_c, qc_c, ccn_3d_rad, ccn_2d_rad,
                                         sfc_sub.surf_type[s0:s1] == SURF_OCEAN, qd_c_sl,
                                         slice(c0, c1), n_sub, cfg.re_liq_um,
+                                        f_cld_cell=(_stu_fcld_rad[:, c0:c1] if _stu_fcld_rad is not None else None),
+                                        qke_sub=qke_c_stu,
+                                        f_sub_min=f_sub_min_rad,
                                     )
                                     if use_2m_re
                                     else cfg.re_liq_um
@@ -4935,12 +5000,22 @@ def step_aoba_model(
                         temp_w_sw[0] = temp_sw[0]
                         temp_w_sw[1:-1] = 0.5 * (temp_sw[:-1] + temp_sw[1:])
                         temp_w_sw[-1] = temp_sw[-1]
+                        qke_sw = None
+                        if _qke_flat_rad is not None:
+                            qke_sw = (
+                                _cell_to_sub(_qke_flat_rad[:, s_pool_idx], n_sr, n_sub)
+                                if n_crm < n_sub
+                                else _qke_flat_rad[:, s_sfc]
+                            )
                         re_l_sw_stu = (
                             _estimate_student_re_liq(
                                 rho_sw, qc_sw, ccn_3d_rad, ccn_2d_rad,
                                 sfc_sub.surf_type[s_sfc] == SURF_OCEAN,
                                 q_dust_cell[:, s_pool_idx] if q_dust_cell is not None else None,
                                 s_pool_idx, n_sub, cfg.re_liq_um,
+                                f_cld_cell=(_stu_fcld_rad[:, s_pool_idx] if _stu_fcld_rad is not None else None),
+                                qke_sub=qke_sw,
+                                f_sub_min=f_sub_min_rad,
                             )
                             if use_2m_re
                             else cfg.re_liq_um
@@ -5027,12 +5102,22 @@ def step_aoba_model(
                     temp_w_s[0] = temp_s[0]
                     temp_w_s[1:-1] = 0.5 * (temp_s[:-1] + temp_s[1:])
                     temp_w_s[-1] = temp_s[-1]
+                    qke_s_stu = None
+                    if _qke_flat_rad is not None:
+                        qke_s_stu = (
+                            _cell_to_sub(_qke_flat_rad[:, s_pool_idx], n_sr, n_sub)
+                            if n_crm < n_sub
+                            else _qke_flat_rad[:, s_sfc]
+                        )
                     re_l_s_stu = (
                         _estimate_student_re_liq(
                             rho_s, qc_s, ccn_3d_rad, ccn_2d_rad,
                             sfc_sub.surf_type[s_sfc] == SURF_OCEAN,
                             q_dust_cell[:, s_pool_idx] if q_dust_cell is not None else None,
                             s_pool_idx, n_sub, cfg.re_liq_um,
+                            f_cld_cell=(_stu_fcld_rad[:, s_pool_idx] if _stu_fcld_rad is not None else None),
+                            qke_sub=qke_s_stu,
+                            f_sub_min=f_sub_min_rad,
                         )
                         if use_2m_re
                         else cfg.re_liq_um
@@ -5235,6 +5320,9 @@ def step_aoba_model(
                                 rho_c, qc_c, ccn_3d_rad, ccn_2d_rad,
                                 sfc_sub.surf_type[s0:s1] == SURF_OCEAN, qd_c_sl,
                                 slice(c0, c1), n_sub, cfg.re_liq_um,
+                                f_cld_cell=(_stu_fcld_rad[:, c0:c1] if _stu_fcld_rad is not None else None),
+                                qke_sub=(_qke_flat_rad[:, s0:s1] if _qke_flat_rad is not None else None),
+                                f_sub_min=f_sub_min_rad,
                             )
                             re_ic = _estimate_student_re_ice(
                                 rho_c, qi_c,
@@ -5315,6 +5403,9 @@ def step_aoba_model(
                             sfc_sub.surf_type[s_sfc] == SURF_OCEAN,
                             q_dust_cell[:, s_ridx] if q_dust_cell is not None else None,
                             s_ridx, n_sub, cfg.re_liq_um,
+                            f_cld_cell=(_stu_fcld_rad[:, s_ridx] if _stu_fcld_rad is not None else None),
+                            qke_sub=(_c2s(_qke_flat_rad[:, s_crm], n_sr) if _qke_flat_rad is not None else None),
+                            f_sub_min=f_sub_min_rad,
                         )
                         if use_2m_re
                         else cfg.re_liq_um
@@ -10970,6 +11061,17 @@ def step_aoba_model(
                     m_org=m_org_stu_all,
                 )
                 flux_iso = stu_out.get("water_flux") if shadow_pool else None
+                _fc_stu_now = stu_out.get("f_cld")
+                if _fc_stu_now is not None:
+                    _fc_buf = model.rad_cache.get("_stu_f_cld_cell")
+                    if (
+                        not isinstance(_fc_buf, torch.Tensor)
+                        or tuple(_fc_buf.shape) != tuple(_fc_stu_now.shape)
+                        or _fc_buf.device != _fc_stu_now.device
+                    ):
+                        _fc_buf = torch.empty(_fc_stu_now.shape, device=_fc_stu_now.device, dtype=torch.float32)
+                        model.rad_cache["_stu_f_cld_cell"] = _fc_buf
+                    _fc_buf.copy_(_fc_stu_now.detach())
                 atmos.theta_m = stu_out["theta_m"]
                 atmos.q_n = stu_out["q_n"]
                 atmos.q_p = stu_out["q_p"]
@@ -11359,6 +11461,19 @@ def step_aoba_model(
                     m_org=m_org_s_idx,
                 )
                 atmos.theta_m.index_copy_(1, s_idx, stu_out["theta_m"])
+                _fc_stu_s = stu_out.get("f_cld")
+                if _fc_stu_s is not None:
+                    _fc_buf = model.rad_cache.get("_stu_f_cld_cell")
+                    if (
+                        not isinstance(_fc_buf, torch.Tensor)
+                        or tuple(_fc_buf.shape) != (nz, nc)
+                        or _fc_buf.device != atmos.rho_d.device
+                    ):
+                        _fc_buf = torch.ones((nz, nc), device=atmos.rho_d.device, dtype=torch.float32)
+                        model.rad_cache["_stu_f_cld_cell"] = _fc_buf
+                    _fc_buf.index_copy_(1, s_idx, _fc_stu_s.detach().to(dtype=torch.float32))
+                    if int(t_idx.numel()) > 0 and "f_cld_t" in locals() and f_cld_t is not None:
+                        _fc_buf.index_copy_(1, t_idx, f_cld_t.detach().to(dtype=torch.float32))
                 atmos.q_n.index_copy_(1, s_idx, stu_out["q_n"])
                 atmos.q_p.index_copy_(1, s_idx, stu_out["q_p"])
                 atmos.q_v.index_copy_(1, s_idx, stu_out["q_v"])

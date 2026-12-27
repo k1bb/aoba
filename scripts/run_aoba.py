@@ -589,6 +589,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                     "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
                     "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
                     "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
                 },
             }
             if getattr(model, "crm_distill", None) is not None
@@ -614,12 +615,13 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ema_loss": float(model.rad_distill.ema_loss),
                 "ema_val_rmse_olr": float(model.rad_distill.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(model.rad_distill.ema_val_rmse_asr),
-                "feature_version": int(getattr(model.rad_distill, "feature_version", 3)),
+                "feature_version": int(getattr(model.rad_distill, "feature_version", 4)),
                 "forcing_sig": {
                     "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
                     "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
                     "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
                     "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
                 },
             }
             if getattr(model, "rad_distill", None) is not None
@@ -773,6 +775,7 @@ def _save_ossp_weights_snapshot(
                     "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
                     "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
                     "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
                 },
             }
             if cd is not None
@@ -792,12 +795,13 @@ def _save_ossp_weights_snapshot(
                 "ema_loss": float(rd.ema_loss),
                 "ema_val_rmse_olr": float(rd.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(rd.ema_val_rmse_asr),
-                "feature_version": int(getattr(rd, "feature_version", 3)),
+                "feature_version": int(getattr(rd, "feature_version", 4)),
                 "forcing_sig": {
                     "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
                     "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
                     "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
                     "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
+                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
                 },
             }
             if rd is not None
@@ -2605,10 +2609,13 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ch4_new = max(float(getattr(model.cfg, "ch4_ppmv", 0.80825)), 1.0e-3)
             aer_old = str(old_sig.get("anthro_aerosol_scenario", "constant_1850"))
             aer_new = str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850"))
+            sst_old = float(old_sig.get("amip_sst_offset_k", 0.0))
+            sst_new = float(getattr(model.cfg, "amip_sst_offset_k", 0.0))
             return (
                 abs(math.log(co2_new / co2_old)) > 0.05
                 or aer_new != aer_old
                 or abs(math.log(ch4_new / ch4_old)) > 0.10
+                or abs(sst_new - sst_old) > 0.5
             )
 
         if ckpt.get("crm_distill") is not None and getattr(model, "crm_distill", None) is not None:

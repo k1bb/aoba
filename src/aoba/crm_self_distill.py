@@ -3090,6 +3090,7 @@ def train_student_online(
     last_loss = None
     last_rthm = None
     last_rqn = None
+    _prev_grad_updates = int(state.grad_updates)
     for _ in range(n_steps):
         # Mix 50% fresh teacher columns + 50% long-horizon replay columns
         f_idx = torch.randint(0, b_fresh, (half_b,), device=x_fresh.device)
@@ -3165,7 +3166,10 @@ def train_student_online(
     # Sync scalar telemetry on `grad_updates` cadence (immune to async `step_count % 4` parity deadlock)
     # and read prequential out-of-sample `shadow_metrics_gpu` when available for responsive OOD gating.
     _crm_sync_every_g = 16 if state.steps_seen >= max(state.warmup_steps + 32, 64) else 4
-    if last_loss is not None and (state.grad_updates % _crm_sync_every_g == 0 or state.steps_seen == state.warmup_steps - 1):
+    if last_loss is not None and (
+        ((state.grad_updates // _crm_sync_every_g) > (_prev_grad_updates // _crm_sync_every_g))
+        or state.steps_seen == state.warmup_steps - 1
+    ):
         use_shadow_eval = (
             state.shadow_metrics_gpu is not None
             and int(state.shadow_metrics_gpu.numel()) >= 3
@@ -4185,7 +4189,7 @@ def read_distill_shadow_metrics(
 _N_RAD_PROF_IN = 14   # (temp, ln_p, qv, qc, qi, dm_dry, o3, q_dust, tau_aero_sw, tau_abs_sw, asym_sw, tau_lw, log_re_l, log_re_i)
 _N_RAD_SCAL_IN = 16   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot, cfc12, inv_mu, log_cwp_slant)
 _N_RAD_SCAL_OUT = 7   # (tau_1d, sw1_dif_f, tau_2d, sw2_dif_f, sw_atm_f, lw_dn_raw, olr_raw)
-RAD_FEATURE_VERSION: int = 3
+RAD_FEATURE_VERSION: int = 4
 RAD_CLOSURE_VERSION: int = 6
 RAD_READY_RMSE_OLR: float = 10.0
 RAD_READY_RMSE_ASR: float = 15.0
@@ -4279,18 +4283,32 @@ def extract_rad_distill_features(
     else:
         asym_sw_ch = torch.zeros_like(pres_c)
     aero_lw_ch = torch.log1p(torch.clamp(tau_aero_lw_c, min=0.0) * 100.0) if tau_aero_lw_c is not None else torch.zeros_like(pres_c)
+    # Zero-mask effective radii in clear air (matches microphysics activation masks) so the MLP
+    # cannot exploit constant unmasked r_e values across clear-sky layers.
+    has_qc_r = qc_c > 1.0e-7
     if re_liq_c is None:
         rel_ch = torch.zeros_like(pres_c)
     elif isinstance(re_liq_c, torch.Tensor):
-        rel_ch = torch.log(torch.clamp(re_liq_c.to(device=dev, dtype=dtype), min=2.0, max=60.0) / 10.0)
+        rel_raw = torch.log(torch.clamp(re_liq_c.to(device=dev, dtype=dtype), min=2.0, max=60.0) / 10.0)
+        rel_ch = torch.where(has_qc_r, rel_raw, torch.zeros_like(pres_c))
     else:
-        rel_ch = torch.full_like(pres_c, math.log(min(max(float(re_liq_c), 2.0), 60.0) / 10.0))
+        rel_ch = torch.where(
+            has_qc_r,
+            torch.full_like(pres_c, math.log(min(max(float(re_liq_c), 2.0), 60.0) / 10.0)),
+            torch.zeros_like(pres_c),
+        )
+    has_qi_r = qi_c > 1.0e-8
     if re_ice_c is None:
         rei_ch = torch.zeros_like(pres_c)
     elif isinstance(re_ice_c, torch.Tensor):
-        rei_ch = torch.log(torch.clamp(re_ice_c.to(device=dev, dtype=dtype), min=5.0, max=200.0) / 30.0)
+        rei_raw = torch.log(torch.clamp(re_ice_c.to(device=dev, dtype=dtype), min=5.0, max=200.0) / 30.0)
+        rei_ch = torch.where(has_qi_r, rei_raw, torch.zeros_like(pres_c))
     else:
-        rei_ch = torch.full_like(pres_c, math.log(min(max(float(re_ice_c), 5.0), 200.0) / 30.0))
+        rei_ch = torch.where(
+            has_qi_r,
+            torch.full_like(pres_c, math.log(min(max(float(re_ice_c), 5.0), 200.0) / 30.0)),
+            torch.zeros_like(pres_c),
+        )
 
     prof = torch.stack([
         torch.clamp((temp_c - 250.0) * 0.02, -5.0, 5.0),
@@ -5013,6 +5031,7 @@ def train_rad_student_online(
     last_loss = None
     last_olr = None
     last_asr = None
+    _prev_grad_updates = int(state.grad_updates)
     for _ in range(n_steps):
         f_idx = torch.randint(0, b_fresh, (half_b,), device=x_fresh.device)
         xr, cpr, csr, tqr, tsr = state.replay.sample(eff_batch - half_b)
@@ -5040,7 +5059,7 @@ def train_rad_student_online(
     need_rmse_sync = (
         state.steps_seen == state.warmup_steps - 1
         or (state.ema_val_rmse_olr >= 98.0 and state.ema_val_rmse_asr >= 98.0)
-        or (state.grad_updates % sync_every_g == 0)
+        or ((state.grad_updates // sync_every_g) > (_prev_grad_updates // sync_every_g))
     )
     if last_loss is not None and need_rmse_sync:
         use_shadow_eval = (

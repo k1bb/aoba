@@ -2399,7 +2399,7 @@ def test_crm_17ch_and_rad_14ch_feature_parity() -> None:
         extract_rad_distill_features,
     )
 
-    assert RAD_FEATURE_VERSION == 3
+    assert RAD_FEATURE_VERSION == 4
     torch.manual_seed(7)
     nz, n_col, cs = 10, 35, 2
     m_col = n_col * cs
@@ -2983,6 +2983,159 @@ def test_v67_sc_subgrid_condensation_no_gradient_death() -> None:
             for key in ("q_c", "q_i", "q_v", "f_cld", "theta_m"):
                 max_diff = float((out_cpu[key] - out_mps[key].cpu()).abs().max().item())
                 assert max_diff < 1.0e-5, f"CPU/MPS mismatch on {key}: {max_diff:.3e}"
+
+
+def test_rad_and_crm_grad_updates_sync_no_modulo_deadlock() -> None:
+    """Verify bucket-crossing telemetry sync updates EMA RMSE when grad_updates % n_steps != 0."""
+    from aoba.crm_self_distill import (
+        init_crm_self_distill_state,
+        init_rad_self_distill_state,
+        train_rad_student_online,
+        train_student_online,
+    )
+
+    torch.manual_seed(42)
+    nz, b = 8, 96
+    dev = torch.device("cpu")
+
+    # 1. Radiation: grad_updates = 5058 (== 2 mod 4), high_err forces n_steps = 8 (== 0 mod 4)
+    rd = init_rad_self_distill_state(n_cells=64, nz=nz, device=dev, stride=4, warmup_steps=6, hidden_dim=32, replay_size=2048)
+    rd.steps_seen = 100
+    rd.grad_updates = 5058
+    rd.ema_val_rmse_olr = 15.0
+    rd.ema_val_rmse_asr = 20.0
+    xr = torch.randn((b, rd.net.d_in)) * 0.1
+    cpr = torch.full((b, nz), 500.0)
+    csr = torch.zeros((b, 8))
+    csr[:, 0] = 300.0
+    csr[:, 6] = 285.0
+    csr[:, 7] = 0.5
+    tqr = torch.zeros((b, nz))
+    tsr = torch.zeros((b, 7))
+    tsr[:, 5] = 240.0
+    tsr[:, 6] = 250.0
+    rd.replay.push(xr.repeat(8, 1), cpr.repeat(8, 1), csr.repeat(8, 1), tqr.repeat(8, 1), tsr.repeat(8, 1))
+    assert rd.replay.ring_size >= 512
+    train_rad_student_online(rd, xr, cpr, csr, tqr, tsr, n_grad_steps=4, batch_size=32)
+    assert rd.grad_updates == 5066
+    assert rd.ema_val_rmse_olr != 15.0, "RAD ema_val_rmse_olr deadlocked on grad_updates % 4"
+    assert rd.ema_val_rmse_asr != 20.0, "RAD ema_val_rmse_asr deadlocked on grad_updates % 4"
+
+    # 2. CRM: odd grad_updates = 5055 with n_steps = 2 (sync_every_g = 16 -> crosses 5056 boundary)
+    cd = init_crm_self_distill_state(n_cells=64, nz=nz, device=dev, stride=4, warmup_steps=10, hidden_dim=32, replay_size=512)
+    cd.steps_seen = 100
+    cd.grad_updates = 5055
+    cd.ema_val_rmse_thm = 0.55
+    cd.ema_val_rmse_qn = 5.0e-4
+    xc = torch.randn((b, cd.net.d_in)) * 0.1
+    cpc = torch.zeros((b, 10, nz))
+    cpc[:, 0, :] = 1.0      # rho_d
+    cpc[:, 1, :] = 500.0    # dz_c
+    cpc[:, 2, :] = 0.95     # exner
+    cpc[:, 3, :] = 300.0    # theta_m
+    cpc[:, 4, :] = 5.0e-3   # q_n
+    csc = torch.zeros((b, 7))
+    csc[:, 0] = 288.0       # t_sfc
+    tpc = torch.zeros((b, 8, nz))
+    tpc[:, 0, :] = 300.0
+    tpc[:, 1, :] = 5.0e-3
+    tpc[:, 2, :] = 5.0e-3
+    tsc = torch.zeros((b, 3))
+    train_student_online(cd, xc, cpc, csc, tpc, tsc, 720.0, n_grad_steps=2, batch_size=32)
+    assert cd.grad_updates == 5057
+    assert cd.ema_val_rmse_thm != 0.55, "CRM ema_val_rmse_thm deadlocked on grad_updates % 16"
+
+
+def test_rad_extract_features_v4_clear_air_re_zero_masked_cpu_mps_parity() -> None:
+    """Verify RAD v4 zero-masks r_e,liq (q_c <= 1e-7) and r_e,ice (q_i <= 1e-8) in both Python and Metal kernels."""
+    import math
+    import os
+
+    from aoba.crm_self_distill import RAD_FEATURE_VERSION, extract_rad_distill_features
+
+    assert RAD_FEATURE_VERSION == 4
+    nz, nc, cs = 10, 16, 2
+    m = nc * cs
+    pres = torch.linspace(98000.0, 10000.0, nz).unsqueeze(1).expand(nz, m).contiguous()
+    temp = torch.linspace(290.0, 215.0, nz).unsqueeze(1).expand(nz, m).contiguous()
+    dz = torch.full((nz, nc), 1000.0)
+    rho = (pres / (C.R_D * temp)).contiguous()
+    qv = torch.full((nz, m), 0.004)
+    qc = torch.zeros((nz, m))
+    qi = torch.zeros((nz, m))
+    qc[2, :] = 3.0e-5
+    qc[3, :] = 1.0e-7  # exactly at threshold -> masked to 0
+    qi[6, :] = 2.0e-5
+    qi[7, :] = 1.0e-8  # exactly at threshold -> masked to 0
+    t_sfc = torch.full((m,), 290.0)
+    alb = torch.full((m,), 0.15)
+    emiss = torch.full((m,), 0.98)
+    mu0 = torch.full((m,), 0.6)
+    s_toa = torch.full((m,), 1361.0)
+    re_l_arr = torch.full((nz, m), 16.0)
+    re_i_arr = torch.full((nz, m), 60.0)
+
+    x_arr_c, _, _ = extract_rad_distill_features(
+        pres, temp, dz, rho, qv, qc, qi, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa,
+        co2_ppmv=284.317, re_liq_c=re_l_arr, re_ice_c=re_i_arr, cell_sub=cs,
+    )
+    x_sca_c, _, _ = extract_rad_distill_features(
+        pres, temp, dz, rho, qv, qc, qi, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa,
+        co2_ppmv=284.317, re_liq_c=16.0, re_ice_c=60.0, cell_sub=cs,
+    )
+    assert torch.allclose(x_arr_c, x_sca_c, atol=1.0e-6)
+    exp_rel = math.log(16.0 / 10.0)
+    exp_rei = math.log(60.0 / 30.0)
+    for k in range(nz):
+        assert abs(float(x_arr_c[0, 12 * nz + k].item()) - (exp_rel if k == 2 else 0.0)) < 1.0e-5
+        assert abs(float(x_arr_c[0, 13 * nz + k].item()) - (exp_rei if k == 6 else 0.0)) < 1.0e-5
+
+    if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+        dev = torch.device("mps")
+        x_arr_m, _, _ = extract_rad_distill_features(
+            pres.to(dev), temp.to(dev), dz.to(dev), rho.to(dev), qv.to(dev), qc.to(dev), qi.to(dev),
+            t_sfc.to(dev), alb.to(dev), alb.to(dev), alb.to(dev), alb.to(dev), emiss.to(dev),
+            mu0.to(dev), s_toa.to(dev), co2_ppmv=284.317,
+            re_liq_c=re_l_arr.to(dev), re_ice_c=re_i_arr.to(dev), cell_sub=cs,
+        )
+        x_sca_m, _, _ = extract_rad_distill_features(
+            pres.to(dev), temp.to(dev), dz.to(dev), rho.to(dev), qv.to(dev), qc.to(dev), qi.to(dev),
+            t_sfc.to(dev), alb.to(dev), alb.to(dev), alb.to(dev), alb.to(dev), emiss.to(dev),
+            mu0.to(dev), s_toa.to(dev), co2_ppmv=284.317,
+            re_liq_c=16.0, re_ice_c=60.0, cell_sub=cs,
+        )
+        assert float((x_arr_m.cpu() - x_arr_c).abs().max().item()) < 1.0e-5
+        assert float((x_sca_m.cpu() - x_sca_c).abs().max().item()) < 1.0e-5
+
+
+def test_estimate_student_re_liq_incloud_fcld_and_wmod() -> None:
+    """Verify student r_e,liq in-cloud reconstruction prevents 4 um collapse and preserves Twomey sensitivity."""
+    from aoba.coupled_model import _estimate_student_re_liq
+
+    nz, nc, n_sub = 4, 2, 4
+    m = nc * n_sub
+    rho_c = torch.full((nz, m), 1.0)
+    qc_c = torch.full((nz, m), 2.0e-5)
+    f_cld = torch.full((nz, nc), 0.05)  # f_tile=0.25 -> f_sub=0.20 -> q_c,in = 1.0e-4 kg/kg
+    ccn_low = torch.full((nz, nc), 4.0e7)
+    ccn_high = torch.full((nz, nc), 8.0e7)
+    is_ocn = torch.ones((m,), dtype=torch.bool)
+    qke = torch.full((nz, m), 0.24)  # w_eff = 0.4 m/s -> w_mod = 1.0
+
+    re_no_fcld = _estimate_student_re_liq(
+        rho_c, qc_c, ccn_low, None, is_ocn, None, slice(0, nc), n_sub, 10.8,
+    )
+    re_low = _estimate_student_re_liq(
+        rho_c, qc_c, ccn_low, None, is_ocn, None, slice(0, nc), n_sub, 10.8,
+        f_cld_cell=f_cld, qke_sub=qke, f_sub_min=1.0 / 576.0,
+    )
+    re_high = _estimate_student_re_liq(
+        rho_c, qc_c, ccn_high, None, is_ocn, None, slice(0, nc), n_sub, 10.8,
+        f_cld_cell=f_cld, qke_sub=qke, f_sub_min=1.0 / 576.0,
+    )
+    assert float(re_no_fcld.mean().item()) < 7.0
+    assert 9.0 <= float(re_low.mean().item()) <= 13.0, f"Expected ~9-13 um, got {float(re_low.mean().item()):.2f}"
+    assert float(re_high.mean().item()) < float(re_low.mean().item()), "Expected monotonic Twomey response"
 
 
 if __name__ == "__main__":

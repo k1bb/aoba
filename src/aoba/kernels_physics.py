@@ -9515,8 +9515,9 @@ kernel void rad_distill_extract_col(
             }
         }
 
-        // Pair 5: 11=tau_aero_lw, 12=log(re_liq / 10)
-        if (has_aero_lw || has_rel_arr) {
+        // Pair 5: 11=tau_aero_lw, 12=log(re_liq / 10) zero-masked where q_c <= 1e-7
+        bool has_rel_any = has_rel_arr || (log_re_l_s != 0.0f);
+        if (has_aero_lw || has_rel_any) {
             if (active) {
                 for (uint dk = 0u; dk < klen; ++dk) {
                     uint k = k0 + dk;
@@ -9526,9 +9527,13 @@ kernel void rad_distill_extract_col(
                     sm_t[0u * s_str + s_off] = has_aero_lw
                         ? aoba_log1p(max(tau_lw_c[alw_cell ? cidx : idx], 0.0f) * 100.0f)
                         : 0.0f;
-                    sm_t[1u * s_str + s_off] = has_rel_arr
-                        ? log(clamp(re_liq_c[rel_cell ? cidx : idx], 2.0f, 60.0f) / 10.0f)
-                        : log_re_l_s;
+                    float rel_v = 0.0f;
+                    if (has_rel_any && qc_c[idx] > 1.0e-7f) {
+                        rel_v = has_rel_arr
+                            ? log(clamp(re_liq_c[rel_cell ? cidx : idx], 2.0f, 60.0f) / 10.0f)
+                            : log_re_l_s;
+                    }
+                    sm_t[1u * s_str + s_off] = rel_v;
                 }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -9547,18 +9552,25 @@ kernel void rad_distill_extract_col(
             for (uint r = 0u; r < n_valid; ++r) {
                 ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
                 x_out[xb + 11ul * nz_u] = 0.0f;
-                x_out[xb + 12ul * nz_u] = log_re_l_s;
+                x_out[xb + 12ul * nz_u] = 0.0f;
             }
         }
 
-        // Feature 13: log(re_ice / 30)
-        if (has_rei_arr) {
+        // Feature 13: log(re_ice / 30) zero-masked where q_i <= 1e-8
+        bool has_rei_any = has_rei_arr || (log_re_i_s != 0.0f);
+        if (has_rei_any) {
             if (active) {
                 for (uint dk = 0u; dk < klen; ++dk) {
                     uint k = k0 + dk;
                     ulong idx = ulong(k) * M_u + ulong(c);
                     ulong cidx = ulong(k) * ulong(M_cell) + ulong(c_cell);
-                    sm_t[lane * 33u + dk] = log(clamp(re_ice_c[rei_cell ? cidx : idx], 5.0f, 200.0f) / 30.0f);
+                    float rei_v = 0.0f;
+                    if (qi_c[idx] > 1.0e-8f) {
+                        rei_v = has_rei_arr
+                            ? log(clamp(re_ice_c[rei_cell ? cidx : idx], 5.0f, 200.0f) / 30.0f)
+                            : log_re_i_s;
+                    }
+                    sm_t[lane * 33u + dk] = rei_v;
                 }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -9572,7 +9584,7 @@ kernel void rad_distill_extract_col(
         } else if (lane < klen) {
             ulong k_col = ulong(k0 + lane);
             for (uint r = 0u; r < n_valid; ++r) {
-                x_out[(c0_u + ulong(r)) * d_in_u + k_col + 13ul * nz_u] = log_re_i_s;
+                x_out[(c0_u + ulong(r)) * d_in_u + k_col + 13ul * nz_u] = 0.0f;
             }
         }
     }
