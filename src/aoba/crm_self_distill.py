@@ -2578,6 +2578,7 @@ def _compute_distill_loss(
     pred_both: dict[str, torch.Tensor] | None = None,
     k_top_crm: int | None = None,
     strat_mask: torch.Tensor | None = None,  # [B] bool/float unbiased spatially stratified mask
+    f_ice_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw phase-fraction logit rp[4] for proper BCE loss
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Strictly proper MSE conditional-mean loss across both epistemic heads (no log1p/Huber Jensen bias)."""
     if pred_both is None:
@@ -2599,6 +2600,7 @@ def _compute_distill_loss(
         qn_in_loc = qn_in[:kl] if qn_in is not None else None
         t_in_loc = t_in[:kl] if t_in is not None else None
         qsat_in_loc = qsat_in[:kl] if qsat_in is not None else None
+        f_ice_logit_loc = f_ice_logit_both[:kl] if f_ice_logit_both is not None else None
     else:
         tp = tgt_p.permute(1, 2, 0).contiguous()  # [8, nz, B]
         ex_loc = exner
@@ -2607,6 +2609,7 @@ def _compute_distill_loss(
         qn_in_loc = qn_in
         t_in_loc = t_in
         qsat_in_loc = qsat_in
+        f_ice_logit_loc = f_ice_logit_both
 
     qv_tgt = torch.clamp(tp[1] - tp[3] - tp[4], min=0.0)
     t_tgt = (tp[0] * ex_loc) / (1.0 + C.RV_OVER_RD * qv_tgt)
@@ -2720,16 +2723,22 @@ def _compute_distill_loss(
     l_t_mean = _smean_2d_sq(t_p2 - t_t2).mean() * 6.0
     l_qn_mean = _smean_2d_sq(qn_p2 - qn_t2, 1.0e3).mean() * 6.0
     l_fcld_mean = _smean_2d_sq(pb_loc["f_cld"] - f_cld_t2, 5.0).mean() * 4.0
-    if nz_loc >= 3:
-        b1 = max(nz_loc // 3, 1)
-        b2 = max((2 * nz_loc) // 3, b1 + 1)
-        l_fcld_band = 2.0 * (
-            _smean_2d_sq(pb_loc["f_cld"][:b1] - f_cld_t2[:b1], 5.0).mean()
-            + _smean_2d_sq(pb_loc["f_cld"][b1:b2] - f_cld_t2[b1:b2], 5.0).mean()
-            + _smean_2d_sq(pb_loc["f_cld"][b2:] - f_cld_t2[b2:], 5.0).mean()
+    # Physical ISCCP/CALIPSO pressure bands (p >= 680 hPa low, 440-680 hPa mid, < 440 hPa high)
+    p_band2 = C.P_REF * torch.pow(torch.clamp(ex2, min=0.005), 3.5)
+    m_lo_p = (p_band2 >= 68000.0).to(tp.dtype)
+    m_md_p = ((p_band2 >= 44000.0) & (p_band2 < 68000.0)).to(tp.dtype)
+    m_hi_p = (p_band2 < 44000.0).to(tp.dtype)
+    l_fcld_band = 2.0 * (
+        _smean_1d_sq(
+            ((pb_loc["f_cld"] - f_cld_t2) * m_lo_p).sum(dim=0) / torch.clamp(m_lo_p.sum(dim=0), min=1.0), 5.0
         )
-    else:
-        l_fcld_band = z_sc
+        + _smean_1d_sq(
+            ((pb_loc["f_cld"] - f_cld_t2) * m_md_p).sum(dim=0) / torch.clamp(m_md_p.sum(dim=0), min=1.0), 5.0
+        )
+        + _smean_1d_sq(
+            ((pb_loc["f_cld"] - f_cld_t2) * m_hi_p).sum(dim=0) / torch.clamp(m_hi_p.sum(dim=0), min=1.0), 5.0
+        )
+    )
     loss = loss + l_t_mean + l_qn_mean + l_fcld_mean + l_fcld_band
 
     if qn_in_loc is not None:
@@ -2773,22 +2782,16 @@ def _compute_distill_loss(
         qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
         l_qc_lev_mean = _smean_2d_sq(dm2 * (pb_loc["q_c"] - qc_t2_lev), 1.0e3 / 2.5).sum() * 0.15
         l_qi_lev_mean = _smean_2d_sq(dm2 * (pb_loc["q_i"] - qi_t2_lev), 1.0e3 / 1.5).sum() * 0.15
-        if nz_loc >= 3:
-            b1_w = max(nz_loc // 3, 1)
-            b2_w = max((2 * nz_loc) // 3, b1_w + 1)
-            l_lwp_band = 1.5 * (
-                _smean_1d_sq((dm2[:b1_w] * (pb_loc["q_c"][:b1_w] - qc_t2_lev[:b1_w])).sum(dim=0), 1.0e3 / 6.0)
-                + _smean_1d_sq((dm2[b1_w:b2_w] * (pb_loc["q_c"][b1_w:b2_w] - qc_t2_lev[b1_w:b2_w])).sum(dim=0), 1.0e3 / 6.0)
-                + _smean_1d_sq((dm2[b2_w:] * (pb_loc["q_c"][b2_w:] - qc_t2_lev[b2_w:])).sum(dim=0), 1.0e3 / 6.0)
-            )
-            l_iwp_band = 1.5 * (
-                _smean_1d_sq((dm2[:b1_w] * (pb_loc["q_i"][:b1_w] - qi_t2_lev[:b1_w])).sum(dim=0), 1.0e3 / 5.0)
-                + _smean_1d_sq((dm2[b1_w:b2_w] * (pb_loc["q_i"][b1_w:b2_w] - qi_t2_lev[b1_w:b2_w])).sum(dim=0), 1.0e3 / 5.0)
-                + _smean_1d_sq((dm2[b2_w:] * (pb_loc["q_i"][b2_w:] - qi_t2_lev[b2_w:])).sum(dim=0), 1.0e3 / 5.0)
-            )
-        else:
-            l_lwp_band = z_sc
-            l_iwp_band = z_sc
+        l_lwp_band = 1.5 * (
+            _smean_1d_sq((dm2 * m_lo_p * (pb_loc["q_c"] - qc_t2_lev)).sum(dim=0), 1.0e3 / 6.0)
+            + _smean_1d_sq((dm2 * m_md_p * (pb_loc["q_c"] - qc_t2_lev)).sum(dim=0), 1.0e3 / 6.0)
+            + _smean_1d_sq((dm2 * m_hi_p * (pb_loc["q_c"] - qc_t2_lev)).sum(dim=0), 1.0e3 / 3.0)
+        )
+        l_iwp_band = 1.5 * (
+            _smean_1d_sq((dm2 * m_lo_p * (pb_loc["q_i"] - qi_t2_lev)).sum(dim=0), 1.0e3 / 5.0)
+            + _smean_1d_sq((dm2 * m_md_p * (pb_loc["q_i"] - qi_t2_lev)).sum(dim=0), 1.0e3 / 5.0)
+            + _smean_1d_sq((dm2 * m_hi_p * (pb_loc["q_i"] - qi_t2_lev)).sum(dim=0), 1.0e3 / 5.0)
+        )
         # Mass-integrated per-level and 4-band zero-sum vertical dQn redistribution bias
         # (orthogonal to column integral / l_p_mean) plus band dT bias suppresses moisture pumping.
         dm_col2_q = torch.clamp(dm2.sum(dim=0, keepdim=True), min=1.0)
@@ -2825,6 +2828,47 @@ def _compute_distill_loss(
             cdT_t = ((dm2 * (t_t2 - t_in2_c)).sum(dim=0) / dm_col2) * (86400.0 / dt)
             cdT_p = ((dm2 * (t_p2 - t_in2_c)).sum(dim=0) / dm_col2) * (86400.0 / dt)
             loss = loss + 0.5 * _ptmean_1d((cdT_p - cdT_t).square()) + 0.8 * _smean_1d_sq(cdT_p - cdT_t)
+
+    # Strictly proper mixed-phase ice-fraction BCE loss + per-temperature-bin mean bias
+    # (prevents vanishing q_cld^2 * f_ice * (1 - f_ice) gradients in thin supercooled clouds)
+    if f_ice_logit_loc is not None:
+        dm_ph = torch.cat([dm_loc, dm_loc], dim=1) if dm_loc is not None else torch.ones_like(f_ice_logit_loc)
+        qc_t2_ph = torch.cat([tp[3], tp[3]], dim=1)
+        qi_t2_ph = torch.cat([tp[4], tp[4]], dim=1)
+        qcld_t2 = qc_t2_ph + qi_t2_ph
+        m_mp = (qcld_t2 > 1.0e-7) & (t_t2 > C.T_ICE_ALL) & (t_t2 < C.T_FREEZE)
+        fi_tgt = torch.where(m_mp, qi_t2_ph / torch.clamp(qcld_t2, min=1.0e-12), torch.zeros_like(qcld_t2))
+        w_mp_base = torch.where(m_mp, dm_ph * qcld_t2, torch.zeros_like(qcld_t2))
+        if strat_mask is not None:
+            w_mp_pt = w_mp_base * w_pt.unsqueeze(0)
+            w_mp_s1_a = w_mp_base[:, :b_h] * w_s1.unsqueeze(0)
+            w_mp_s1_b = w_mp_base[:, b_h:] * w_s1.unsqueeze(0)
+        else:
+            w_mp_pt = w_mp_base
+            w_mp_s1_a = w_mp_base[:, :b_h]
+            w_mp_s1_b = w_mp_base[:, b_h:]
+        bce_mp = F.binary_cross_entropy_with_logits(f_ice_logit_loc, fi_tgt, reduction="none")
+        w_mp_sum = w_mp_pt.sum()
+        has_mp = (w_mp_sum > 1.0e-10).to(tp.dtype)
+        l_phase_bce = has_mp * ((w_mp_pt * bce_mp).sum() / torch.clamp(w_mp_sum, min=1.0e-10))
+
+        fi_pred = torch.sigmoid(f_ice_logit_loc)
+        fi_err_a = fi_pred[:, :b_h] - fi_tgt[:, :b_h]
+        fi_err_b = fi_pred[:, b_h:] - fi_tgt[:, b_h:]
+        t_a = t_t2[:, :b_h]
+        t_b = t_t2[:, b_h:]
+        l_phase_bin = z_sc
+        for lo_c, hi_c in ((-10.0, 0.0), (-20.0, -10.0), (-30.0, -20.0), (-40.0, -30.0)):
+            mb_a = ((t_a >= C.T_FREEZE + lo_c) & (t_a < C.T_FREEZE + hi_c)).to(tp.dtype)
+            mb_b = ((t_b >= C.T_FREEZE + lo_c) & (t_b < C.T_FREEZE + hi_c)).to(tp.dtype)
+            wa_bin = w_mp_s1_a * mb_a
+            wb_bin = w_mp_s1_b * mb_b
+            sa_bin = wa_bin.sum()
+            sb_bin = wb_bin.sum()
+            ba_err = ((wa_bin * fi_err_a).sum() / torch.clamp(sa_bin, min=1.0e-10)) * (sa_bin > 1.0e-10).to(tp.dtype)
+            bb_err = ((wb_bin * fi_err_b).sum() / torch.clamp(sb_bin, min=1.0e-10)) * (sb_bin > 1.0e-10).to(tp.dtype)
+            l_phase_bin = l_phase_bin + 0.5 * (ba_err.square() + bb_err.square())
+        loss = loss + 2.5 * l_phase_bce + 4.0 * l_phase_bin
 
     with torch.no_grad():
         rmse_t = torch.sqrt(F.mse_loss(t_p2[:, :b_h], t_tgt))
@@ -3009,6 +3053,7 @@ def train_student_online(
             dm=dm_b, qn_in=qn_ls_b, t_in=t_in_b, qsat_in=qsat_in_b, pred_both=pred_both,
             k_top_crm=state.k_top_crm,
             strat_mask=strat_i,
+            f_ice_logit_both=p_both[:, 4, :].transpose(0, 1).contiguous(),
         )
 
         # Dead-zone range regularizer (zero pull toward sigmoid(0)=0.5; only bounds extreme logits)

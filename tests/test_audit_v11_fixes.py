@@ -437,3 +437,227 @@ def test_phase6_constants_dsl_and_live_ha_vcmax() -> None:
         assert abs(v2 - v1) > 1.0e-3
     finally:
         _bio.HA_VCMAX = old_ha
+
+
+def test_clearsky_diag_uses_true_mu0() -> None:
+    """Verify _diagnose_clearsky_toa_sfc uses true mu0 < 1 when rad_cache['sw_toa'] == s_toa * mu0."""
+    from types import SimpleNamespace
+    from aoba.cmip7_diag import _diagnose_clearsky_toa_sfc
+    from aoba.coupled_model import _compute_four_band_radiation_chunked
+    from aoba.radiation import background_ozone_vmr
+
+    nz, nc = 16, 4
+    z_w = torch.linspace(0.0, 32000.0, nz + 1).unsqueeze(1).expand(nz + 1, nc).contiguous()
+    z_c = 0.5 * (z_w[:-1] + z_w[1:])
+    dz_c = z_w[1:] - z_w[:-1]
+    temp_c = torch.clamp(288.0 - 6.5e-3 * z_c, min=216.0)
+    pres_c = 101325.0 * torch.exp(-z_c / 8000.0)
+    rho_d = pres_c / (287.05 * temp_c)
+    qv_c = 0.008 * torch.exp(-z_c / 2500.0)
+    t_skin = torch.full((nc,), 288.0)
+    s0 = torch.full((nc,), 1361.0)
+    mu0_true = torch.full((nc,), 0.4)
+    rsdt = s0 * mu0_true
+
+    # Populate rad_cache with exact layout produced by coupled_model._eval_radiation_into_cache
+    sd = SimpleNamespace(
+        alb_vis_dir=torch.full((nc,), 0.08),
+        alb_vis_dif=torch.full((nc,), 0.06),
+        alb_nir_dir=torch.full((nc,), 0.08),
+        alb_nir_dif=torch.full((nc,), 0.06),
+        emiss_sfc=torch.full((nc,), 0.985),
+    )
+    atmos = SimpleNamespace(rho_d=rho_d, q_v=qv_c, z_c=z_c, z_w=z_w, dz_c=dz_c, q_dust=None)
+    cfg = SimpleNamespace(
+        solar_constant=1361.0,
+        rad_col_chunk=512,
+        enable_dust=False,
+        enable_aerosol_rad_forcing=False,
+        enable_natural_aerosols=False,
+        enable_anthro_aerosols=False,
+        enable_volcanic_aerosols=False,
+        o3_lw_coupling=False,
+        rad_scheme="rrtmgp",
+        z_top=32000.0,
+    )
+    model_with_keys = SimpleNamespace(
+        cfg=cfg,
+        atmos=atmos,
+        mesh=SimpleNamespace(n_cells=nc, lat_cell=torch.zeros(nc)),
+        rad_cache={"sw_toa": rsdt, "s_toa_norm": s0, "mu0": mu0_true},
+        ozone=None,
+        o3_provider=None,
+        aerosols=None,
+        volcanic_solar=None,
+        current_co2_ppmv=lambda: 284.317,
+        current_ch4_ppmv=lambda: 0.808,
+        current_n2o_ppmv=lambda: 0.273,
+    )
+    model_fallback = SimpleNamespace(
+        **{**model_with_keys.__dict__, "rad_cache": {"sw_toa": rsdt}}
+    )
+    u_z = torch.zeros_like(pres_c)
+    out_keys = _diagnose_clearsky_toa_sfc(model_with_keys, pres_c, temp_c, u_z, u_z, t_skin, sd, rsdt)
+    out_fb = _diagnose_clearsky_toa_sfc(model_fallback, pres_c, temp_c, u_z, u_z, t_skin, sd, rsdt)
+    assert out_keys is not None and out_fb is not None
+
+    # Compare against explicit RRTMGP reference at mu0=0.4 and buggy mu0=1.0
+    pres_w = torch.empty((nz + 1, nc))
+    temp_w = torch.empty((nz + 1, nc))
+    pres_w[1:-1] = torch.sqrt(torch.clamp(pres_c[:-1] * pres_c[1:], min=1.0e-6))
+    pres_w[0] = pres_c[0] + C.GRAVITY * rho_d[0] * (1.0 + qv_c[0]) * (z_c[0] - z_w[0])
+    pres_w[-1] = torch.clamp(pres_c[-1] * 0.5, min=1.0e-3)
+    temp_w[1:-1] = 0.5 * (temp_c[:-1] + temp_c[1:])
+    temp_w[0] = temp_c[0]
+    temp_w[-1] = temp_c[-1]
+    z3 = torch.zeros_like(pres_c)
+    o3 = background_ozone_vmr(pres_c)
+    _, _, _, _, _, _, _, asr_true = _compute_four_band_radiation_chunked(
+        pres_c=pres_c, pres_w=pres_w, temp_c=temp_c, temp_w=temp_w, dz_c=dz_c, rho_d_c=rho_d,
+        qv_c=qv_c, qc_c=z3, qi_c=z3, t_sfc=t_skin,
+        albedo_vis=sd.alb_vis_dir, albedo_nir=sd.alb_nir_dir,
+        mu0=mu0_true, s_toa=s0, co2_ppmv=284.317, emiss_sfc=sd.emiss_sfc,
+        albedo_vis_dif=sd.alb_vis_dif, albedo_nir_dif=sd.alb_nir_dif,
+        col_chunk=512, o3_vmr_c=o3, o3_lw_coupling=False, rad_scheme="rrtmgp",
+        ch4_ppmv=0.808, n2o_ppmv=0.273, allow_cuda_graph=False,
+    )
+    _, _, _, _, _, _, _, asr_bug = _compute_four_band_radiation_chunked(
+        pres_c=pres_c, pres_w=pres_w, temp_c=temp_c, temp_w=temp_w, dz_c=dz_c, rho_d_c=rho_d,
+        qv_c=qv_c, qc_c=z3, qi_c=z3, t_sfc=t_skin,
+        albedo_vis=sd.alb_vis_dir, albedo_nir=sd.alb_nir_dir,
+        mu0=torch.ones_like(mu0_true), s_toa=rsdt, co2_ppmv=284.317, emiss_sfc=sd.emiss_sfc,
+        albedo_vis_dif=sd.alb_vis_dif, albedo_nir_dif=sd.alb_nir_dif,
+        col_chunk=512, o3_vmr_c=o3, o3_lw_coupling=False, rad_scheme="rrtmgp",
+        ch4_ppmv=0.808, n2o_ppmv=0.273, allow_cuda_graph=False,
+    )
+    rsutcs_ref = torch.clamp(rsdt - asr_true, min=0.0)
+    rsutcs_bug = torch.clamp(rsdt - asr_bug, min=0.0)
+    assert float((out_keys["rsutcs"] - rsutcs_ref).abs().max().item()) < 1.0e-3
+    assert float((out_fb["rsutcs"] - rsutcs_ref).abs().max().item()) < 1.0e-3
+    assert float((rsutcs_ref - rsutcs_bug).abs().mean().item()) > 3.0
+
+
+def test_snicar_michaelis_menten_toml_and_mps_parity() -> None:
+    """Verify SNICAR Michaelis-Menten darkening scaling, TOML override, and CPU<->MPS kernel parity."""
+    from aoba import surface as _sfc
+    from aoba.surface import (
+        SURF_LAND,
+        SURF_OCEAN,
+        _compute_snicar_darkening_frac,
+        _land_pre_newton_consts,
+        _surface_land_pre_newton_core,
+        _ocean_seaice_post_core,
+        compute_surface_albedos,
+        init_surface_state,
+    )
+    from aoba.kernels import (
+        can_use_elem_metal,
+        dispatch_surface_land_pre_newton_metal,
+        dispatch_surface_ocean_seaice_post_metal,
+    )
+
+    # Smooth linear-at-zero Michaelis-Menten response (Flanner et al., 2007)
+    d_small = _compute_snicar_darkening_frac(torch.tensor([5.0e-8]), torch.tensor([0.0]))
+    d_mid = _compute_snicar_darkening_frac(torch.tensor([5.0e-7]), torch.tensor([0.0]))
+    assert abs(float(d_small.item()) - 0.0044554) < 1.0e-5
+    assert abs(float(d_mid.item()) - 0.0409091) < 1.0e-5
+    assert 8.5 < float(d_mid.item() / d_small.item()) < 9.5
+
+    # TOML SSOT live override propagates directly
+    old_k_bc, old_k_du = _sfc.SNICAR_BC_ABS_M2KG, _sfc.SNICAR_DUST_ABS_M2KG
+    try:
+        _sfc.SNICAR_BC_ABS_M2KG = old_k_bc * 2.0
+        _sfc.SNICAR_DUST_ABS_M2KG = old_k_du * 3.0
+        d_mod = _compute_snicar_darkening_frac(torch.tensor([5.0e-8]), torch.tensor([0.0]))
+        assert float(d_mod.item()) > 1.8 * float(d_small.item())
+    finally:
+        _sfc.SNICAR_BC_ABS_M2KG = old_k_bc
+        _sfc.SNICAR_DUST_ABS_M2KG = old_k_du
+
+    if not torch.backends.mps.is_available():
+        return
+    dev = torch.device("mps")
+    n = 4
+    st = torch.tensor([SURF_LAND, SURF_LAND, SURF_OCEAN, SURF_OCEAN], dtype=torch.int32)
+    sfc_c = init_surface_state(st, z_topo=torch.zeros(n), t_init=268.0)
+    sfc_c.swe_land = torch.tensor([60.0, 60.0, 0.0, 0.0])
+    sfc_c.swe_max_season = torch.tensor([60.0, 60.0, 0.0, 0.0])
+    sfc_c.m_seaice = torch.tensor([0.0, 0.0, 600.0, 600.0])
+    sfc_c.swe_seaice = torch.tensor([0.0, 0.0, 30.0, 30.0])
+    sfc_c.bc_snow = torch.tensor([0.0, 5.0e-7, 1.0e-7, 2.0e-6])
+    sfc_c.dust_snow = torch.tensor([0.0, 1.0e-4, 2.0e-5, 5.0e-4])
+    mu0 = torch.full((n,), 0.6)
+    alb_c = compute_surface_albedos(sfc_c, mu0)
+
+    sfc_m = init_surface_state(st.to(dev), z_topo=torch.zeros(n, device=dev), t_init=268.0)
+    sfc_m.swe_land = sfc_c.swe_land.to(dev)
+    sfc_m.swe_max_season = sfc_c.swe_max_season.to(dev)
+    sfc_m.m_seaice = sfc_c.m_seaice.to(dev)
+    sfc_m.swe_seaice = sfc_c.swe_seaice.to(dev)
+    sfc_m.bc_snow = sfc_c.bc_snow.to(dev)
+    sfc_m.dust_snow = sfc_c.dust_snow.to(dev)
+    assert can_use_elem_metal(mu0.to(dev))
+    alb_m = compute_surface_albedos(sfc_m, mu0.to(dev))
+    for k in range(4):
+        assert float((alb_c[k] - alb_m[k].cpu()).abs().max().item()) < 1.0e-5
+
+    # Land pre-Newton kernel parity with impurities
+    one = torch.ones(n)
+    zero = torch.zeros(n)
+    pre_c = _surface_land_pre_newton_core(
+        sw1_dir_down=one * 200.0, sw1_dif_down=one * 50.0,
+        sw2_dir_down=one * 150.0, sw2_dif_down=one * 30.0,
+        alb_vis_dir=one * 0.7, alb_vis_dif=one * 0.7,
+        alb_nir_dir=one * 0.5, alb_nir_dif=one * 0.5,
+        h_exp=one * 0.1, lai_exp=one * 0.1, a_sn=one,
+        temp_1=one * 265.0, qv_1=one * 0.002,
+        pres_1=one * 99000.0, pres_sfc=one * 100000.0,
+        mu0=mu0, l_sun=one * 0.05, l_sh=one * 0.05,
+        k_db_inst=one * 0.5, kd_par_inst=one * 0.5, chi_leaf=zero,
+        snow_age=zero, w_liq_soil0=one * 0.1, w_ice_soil0=one * 0.1,
+        t_soil0=one * 265.0, w_canopy=zero, swe_land=one * 60.0,
+        bc_snow=sfc_c.bc_snow, dust_snow=sfc_c.dust_snow,
+    )
+    pre_m = dispatch_surface_land_pre_newton_metal(
+        sw1_dir_down=one.to(dev) * 200.0, sw1_dif_down=one.to(dev) * 50.0,
+        sw2_dir_down=one.to(dev) * 150.0, sw2_dif_down=one.to(dev) * 30.0,
+        alb_vis_dir=one.to(dev) * 0.7, alb_vis_dif=one.to(dev) * 0.7,
+        alb_nir_dir=one.to(dev) * 0.5, alb_nir_dif=one.to(dev) * 0.5,
+        h_exp=one.to(dev) * 0.1, lai_exp=one.to(dev) * 0.1, a_sn=one.to(dev),
+        temp_1=one.to(dev) * 265.0, qv_1=one.to(dev) * 0.002,
+        pres_1=one.to(dev) * 99000.0, pres_sfc=one.to(dev) * 100000.0,
+        mu0=mu0.to(dev), l_sun=one.to(dev) * 0.05, l_sh=one.to(dev) * 0.05,
+        k_db_inst=one.to(dev) * 0.5, kd_par_inst=one.to(dev) * 0.5, chi_leaf=zero.to(dev),
+        snow_age=zero.to(dev), w_liq_soil0=one.to(dev) * 0.1, w_ice_soil0=one.to(dev) * 0.1,
+        t_soil0=one.to(dev) * 265.0, w_canopy=zero.to(dev), swe_land=one.to(dev) * 60.0,
+        consts=_land_pre_newton_consts(), inv_dt_s=1.0 / 900.0,
+        bc_snow=sfc_m.bc_snow, dust_snow=sfc_m.dust_snow,
+    )
+    for c_idx, m_idx in ((0, 0), (16, 13), (17, 14), (18, 15), (22, 19)):
+        assert float((pre_c[c_idx] - pre_m[m_idx].cpu()).abs().max().item()) < 1.0e-3
+
+    # Ocean/sea-ice post kernel parity with impurities
+    ocn_c = _ocean_seaice_post_core(
+        one * 271.5, zero, one * 20.0, one * 600.0, one * 268.0, one * 30.0,
+        one * 0.8, one * 3.4e-3, one * 2.5e-3, one * 0.01, one * 0.01,
+        one * 1.25, one * 1005.0, one * 265.0, one * 2.0e-3, one * 100.0,
+        one * 150.0, one * 50.0, one * 120.0, one * 30.0, one * 240.0,
+        zero, mu0, dt=900.0, bc_snow=sfc_c.bc_snow, dust_snow=sfc_c.dust_snow,
+    )
+    ocn_m = dispatch_surface_ocean_seaice_post_metal(
+        t_ocean_ml=one.to(dev) * 271.5, t_ocean_ml_comp=zero.to(dev), h_ocean_ml=one.to(dev) * 20.0,
+        m_seaice=one.to(dev) * 600.0, t_seaice=one.to(dev) * 268.0, swe_seaice=one.to(dev) * 30.0,
+        f_ice=one.to(dev) * 0.8, qsat_ow=one.to(dev) * 3.4e-3, qsat_si=one.to(dev) * 2.5e-3,
+        ga_h_o=one.to(dev) * 0.01, ga_q_o=one.to(dev) * 0.01, rho_sfc=one.to(dev) * 1.25,
+        cp_air=one.to(dev) * 1005.0, t_air_sfc=one.to(dev) * 265.0, qv_1=one.to(dev) * 2.0e-3,
+        sw1_dir_down=one.to(dev) * 150.0, sw1_dif_down=one.to(dev) * 50.0,
+        sw2_dir_down=one.to(dev) * 120.0, sw2_dif_down=one.to(dev) * 30.0,
+        lw_down=one.to(dev) * 240.0, precip_snow=zero.to(dev), mu0=mu0.to(dev), dt=900.0,
+        emiss_ocn=_sfc.EMISSIVITY_OCEAN, rho_snow=_sfc.RHO_SNOWPACK,
+        alb_si_v=_sfc.ALB_SEAICE_VIS, alb_si_n=_sfc.ALB_SEAICE_NIR,
+        alb_sn_v=_sfc.ALB_SNOW_VIS_NEW, alb_sn_n=_sfc.ALB_SNOW_NIR_NEW,
+        bc_snow=sfc_m.bc_snow, dust_snow=sfc_m.dust_snow,
+        c_h_ice_ocn=_sfc.C_H_ICE_OCN, cool_skin_max_k=_sfc.COOL_SKIN_MAX_K,
+        snicar_bc_abs=float(_sfc.SNICAR_BC_ABS_M2KG), snicar_dust_abs=float(_sfc.SNICAR_DUST_ABS_M2KG),
+    )
+    assert float((ocn_c[3] - ocn_m[3].cpu()).abs().max().item()) < 1.0e-3  # t_seaice_new

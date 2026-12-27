@@ -1793,11 +1793,11 @@ h_{\mathrm{exp}} &= (1 - A_{\mathrm{sn}})h_c + A_{\mathrm{sn}}\max(h_c - d_{\mat
 \end{aligned} \tag{7.32}
 $$
 
-`enable_snow_bc_darkening = true` 時は表層 2 cm の黒色炭素・ダスト負荷 $(C_{\mathrm{BC}}, C_{\mathrm{dust}})$ による SNICAR 可視暗化率 $d_{\mathrm{frac}}$（Flanner et al., 2007）を適用し、鉱物レゴリス裸地アルベドは乾燥状態（VIS $0.20$, NIR $0.36$）から飽和状態（VIS $0.10$, NIR $0.20$）へ表層土壌飽和度 $s_0$ に応じて連続湿潤暗化する（CLM4.5 Sec. 3.2）：
+`enable_snow_bc_darkening = true` 時は表層 2 cm の黒色炭素・ダスト負荷 $(C_{\mathrm{BC}}, C_{\mathrm{dust}})$ による SNICAR 可視暗化率 $d_{\mathrm{frac}}$（Flanner et al., 2007；既定吸収係数 $k_{\mathrm{BC}} = 2.0\times 10^5\ \mathrm{m^2\ kg^{-1}}$、$k_{\mathrm{dust}} = 2.0\times 10^2\ \mathrm{m^2\ kg^{-1}}$ の滑らかな Michaelis–Menten 減衰）を適用し、鉱物レゴリス裸地アルベドは乾燥状態（VIS $0.20$, NIR $0.36$）から飽和状態（VIS $0.10$, NIR $0.20$）へ表層土壌飽和度 $s_0$ に応じて連続湿潤暗化する（CLM4.5 Sec. 3.2）：
 
 $$
 \begin{aligned}
-d_{\mathrm{frac}} &= \operatorname{clamp}\!\big(180\sqrt{C_{\mathrm{BC}}} + 3.5\sqrt{C_{\mathrm{dust}}},\ 0,\ 0.45\big), \\
+\tau_{\mathrm{imp}} &= k_{\mathrm{BC}} C_{\mathrm{BC}} + k_{\mathrm{dust}} C_{\mathrm{dust}}, \qquad d_{\mathrm{frac}} = 0.45\,\frac{\tau_{\mathrm{imp}}}{1 + \tau_{\mathrm{imp}}}, \\
 \alpha_{\mathrm{soil,vis}} &= 0.10 + 0.10(1 - s_0)^{1.5}, \qquad \alpha_{\mathrm{soil,nir}} = 0.20 + 0.16(1 - s_0)^{1.5}
 \end{aligned} \tag{7.33}
 $$
@@ -2800,12 +2800,12 @@ $$
 \end{aligned} \tag{8.15c}
 $$
 
-裾の重い雲凝結物・降水分布上で不偏な条件付き期待値を得るため、CRM 代理モデルは 2 つの認識ヘッド $h \in \{a, b\}$ 上で厳密適切 MSE 損失（ヘッド間の逆相関相殺を防ぐヘッド別平均二乗バイアス項を用い、スケール済みプロファイル、境界層重み付き気温、鉛直差分 $\Delta_z T, \Delta_z q_n, \Delta_z q_c, \Delta_z q_i, \Delta_z f_{\mathrm{cld}}$、降水・$f_{\mathrm{prec}}$、列平均 $\overline{T}$・$\overline{q_n}$、3 高度帯別雲量平均 $\overline{f}_{\mathrm{cld},b}$、1 ステップ傾向 $\Delta q_n$・$\Delta T$、相対湿度正規化上部対流圏水分、線形 LWP/IWP/RWP 経路、各層および 4 高度帯質量積分 $\Delta q_n$・$\Delta T$ 平均バイアス、ならびに気柱平均加熱率を網羅）と、$[-10, 10]$ 内で勾配を一切持たないデッドゾーンロジットペナルティを最小化する：
+裾の重い雲凝結物・降水分布上で不偏な条件付き期待値を得るため、CRM 代理モデルは 2 つの認識ヘッド $h \in \{a, b\}$ 上で厳密適切 MSE 損失（ヘッド間の逆相関相殺を防ぐヘッド別平均二乗バイアス項を用い、スケール済みプロファイル、境界層重み付き気温、鉛直差分 $\Delta_z T, \Delta_z q_n, \Delta_z q_c, \Delta_z q_i, \Delta_z f_{\mathrm{cld}}$、降水・$f_{\mathrm{prec}}$、列平均 $\overline{T}$・$\overline{q_n}$、ISCCP/CALIPSO 気圧帯別（$p \ge 680\ \mathrm{hPa}$、$440\text{–}680\ \mathrm{hPa}$、$p < 440\ \mathrm{hPa}$）雲量・雲水量経路、1 ステップ傾向 $\Delta q_n$・$\Delta T$、相対湿度正規化上部対流圏水分、線形 LWP/IWP/RWP 経路、各層および 4 高度帯質量積分 $\Delta q_n$・$\Delta T$ 平均バイアス、ならびに気柱平均加熱率を網羅）、過冷却混相領域で $q_{\mathrm{cld}}^2 f_{\mathrm{ice}}(1 - f_{\mathrm{ice}})$ の勾配消失を防ぐ生ロジット $r_{4,k}$ への質量重み付き混相氷相率二値交差エントロピー損失と 4 温度帯平均バイアス項（$[-10,0)$、$[-20,-10)$、$[-30,-20)$、$[-40,-30)\ ^\circ\mathrm{C}$）、および $[-10, 10]$ 内で勾配を一切持たないデッドゾーンロジットペナルティを最小化する：
 
 $$
 \begin{aligned}
-\mathcal{L}_{\mathrm{CRM}} &= \sum_{m=0}^{7} w_m\,\mathrm{MSE}\big(\hat{P}_m, P_m^{\mathrm{tgt}}\big) + 2\,\mathrm{MSE}_w(\hat{T}, T^{\mathrm{tgt}}) + 1.2\,\mathrm{MSE}(\Delta_z\hat{T}, \Delta_z T^{\mathrm{tgt}}) + \mathcal{L}_{\Delta_z q} + \mathcal{L}_{\mathrm{scal}} + \mathcal{L}_{\mathrm{mean}} + \mathcal{L}_{\mathrm{band},f} + \mathcal{L}_{\Delta} + \mathcal{L}_{\mathrm{RH}} + \mathcal{L}_{\mathrm{path}} \\
-&\quad + 0.6\,\mathcal{L}_{\mathrm{spatial}} + 10^{-4}\Big(\overline{\max(|p_{\mathrm{both}}| - 10,\ 0)^2} + \overline{\max(|s_{\mathrm{both}}| - 10,\ 0)^2}\Big)
+\mathcal{L}_{\mathrm{CRM}} &= \sum_{m=0}^{7} w_m\,\mathrm{MSE}\big(\hat{P}_m, P_m^{\mathrm{tgt}}\big) + 2\,\mathrm{MSE}_w(\hat{T}, T^{\mathrm{tgt}}) + 1.2\,\mathrm{MSE}(\Delta_z\hat{T}, \Delta_z T^{\mathrm{tgt}}) + \mathcal{L}_{\Delta_z q} + \mathcal{L}_{\mathrm{scal}} + \mathcal{L}_{\mathrm{mean}} + \mathcal{L}_{\mathrm{band},p} + \mathcal{L}_{\Delta} + \mathcal{L}_{\mathrm{RH}} + \mathcal{L}_{\mathrm{path}} \\
+&\quad + 2.5\,\mathcal{L}_{\mathrm{BCE},f_{\mathrm{ice}}} + 4.0\,\mathcal{L}_{\mathrm{bin},f_{\mathrm{ice}}} + 0.6\,\mathcal{L}_{\mathrm{spatial}} + 10^{-4}\Big(\overline{\max(|p_{\mathrm{both}}| - 10,\ 0)^2} + \overline{\max(|s_{\mathrm{both}}| - 10,\ 0)^2}\Big)
 \end{aligned} \tag{8.15d}
 $$
 
@@ -2957,7 +2957,7 @@ $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
 f_i &= \begin{cases} \operatorname{clamp}(f_{\mathrm{ice,prog}},\ 0,\ 1), & \text{ITD 有効かつ } m_{\mathrm{ice}} > 10^{-6}\ \mathrm{kg\ m^{-2}} \\ \operatorname{clamp}(m_{\mathrm{ice}}/460,\ 0,\ 1), & \text{それ以外} \end{cases}, \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
-d_{\mathrm{imp}} &= \operatorname{clamp}\!\left(180\sqrt{m_{\mathrm{BC}}} + 3.5\sqrt{m_{\mathrm{dust}}},\ 0,\ 0.45\right), \qquad \alpha_{\mathrm{sn,V}} = \alpha_{\mathrm{sn,V0}} - 0.12\,w_{\mathrm{wet}}, \qquad \alpha_{\mathrm{sn,N}} = \alpha_{\mathrm{sn,N0}} - 0.15\,w_{\mathrm{wet}}, \\
+\tau_{\mathrm{imp}} &= k_{\mathrm{BC}}\,m_{\mathrm{BC}} + k_{\mathrm{dust}}\,m_{\mathrm{dust}}, \qquad d_{\mathrm{imp}} = 0.45\,\frac{\tau_{\mathrm{imp}}}{1 + \tau_{\mathrm{imp}}}, \qquad \alpha_{\mathrm{sn,V}} = \alpha_{\mathrm{sn,V0}} - 0.12\,w_{\mathrm{wet}}, \qquad \alpha_{\mathrm{sn,N}} = \alpha_{\mathrm{sn,N0}} - 0.15\,w_{\mathrm{wet}}, \\
 \alpha_{\mathrm{ice,V}} &= \Big[(1 - f_{\mathrm{sn,ice}})\big((1 - f_{p,\mathrm{rad}})\alpha_{\mathrm{si,V}} + 0.27\,f_{p,\mathrm{rad}}\big) + f_{\mathrm{sn,ice}}\alpha_{\mathrm{sn,V}}\Big](1 - d_{\mathrm{imp}}), \\
 f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ f_{\mathrm{pond,cap}}(f_i)\right), \qquad T_{f,\mathrm{ocn}}(S) = \operatorname{clamp}\!\big(T_0 - 0.054\,S,\ 268.0,\ T_0\big)
 \end{aligned} \tag{9.1}
@@ -3802,7 +3802,7 @@ $$
 z_{\mathrm{plume}} = \begin{cases} 0, & I_B \le 10\ \mathrm{kW\ m^{-1}}, \\ \operatorname{clamp}\!\left(300 + 220\sqrt{I_B / 100},\ 300,\ 3500\right)\ \mathrm{m}, & I_B > 10\ \mathrm{kW\ m^{-1}} \end{cases} \tag{10.4b}
 $$
 
-多モード Abdul-Razzak & Ghan (2000) 雲凝結核（CCN）活性化は 5 つの吸湿モード（質量比 $0.6\%$ のフィルム液滴モード $r_{g,\mathrm{film}} = 95\ \mathrm{nm}, \sigma_g = 1.6, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ と $99.4\%$ の粗大ジェット液滴モード $r_{g,\mathrm{jet}} = 0.75\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ に二峰性分割した海塩、蓄積モード硫酸塩 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1770, \kappa = 0.65$、有機炭素 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1400, \kappa = 0.10$（Petters & Kreidenweis, 2007; Liu et al., 2016）、親水化 BC $r_g = 40\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1800, \kappa = 0.10$）および任意の鉱物ダスト（$r_g = 0.35\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2650, \kappa = 0.03$）を連成して解く。同時に 3D 黒色炭素混合比から氷晶核強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）および気柱質量保存の BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗色化入力）を算出する：
+多モード Abdul-Razzak & Ghan (2000) 雲凝結核（CCN）活性化は 5 つの吸湿モード（質量比 $0.6\%$ のフィルム液滴モード $r_{g,\mathrm{film}} = 95\ \mathrm{nm}, \sigma_g = 1.6, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ と $99.4\%$ の粗大ジェット液滴モード $r_{g,\mathrm{jet}} = 0.75\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2165\ \mathrm{kg\ m^{-3}}, \kappa = 1.10$ に二峰性分割した海塩、蓄積モード硫酸塩 $r_g = 70\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1770, \kappa = 0.65$、有機炭素 $r_g = 85\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1400, \kappa = 0.10$（Petters & Kreidenweis, 2007; Liu et al., 2016）、親水化 BC $r_g = 40\ \mathrm{nm}, \sigma_g = 1.8, \rho_p = 1800, \kappa = 0.10$）および任意の鉱物ダスト（$r_g = 0.35\ \mathrm{\mu m}, \sigma_g = 2.0, \rho_p = 2650, \kappa = 0.03$）を連成して解く。同時に 3D 黒色炭素混合比から氷晶核強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）および気柱質量保存の BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗色化入力）を算出する：
 
 $$
 \begin{aligned}

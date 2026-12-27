@@ -1097,6 +1097,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "mc_seaice_crit": {"ja": "海氷被覆率が 1.0 へ達する Hibler (1979) 線形限界海氷質量 [kg m⁻²]（460.0 ≈ 氷厚 0.50 m）。", "en": "Hibler (1979) linear demarcation sea-ice mass [kg m⁻²] (460.0 ≈ 0.50 m) for 100% ice cover."},
     "alb_seaice_vis": {"ja": "裸海氷の可視域アルベド [-]（0.80）。", "en": "Bare sea-ice visible-band albedo [-] (0.80)."},
     "alb_seaice_nir": {"ja": "裸海氷の近赤外域アルベド [-]（0.50）。", "en": "Bare sea-ice near-infrared albedo [-] (0.50)."},
+    "snicar_bc_abs_m2kg": {"ja": "SNICAR 積雪・海氷表層の黒色炭素（BC）可視暗化吸収係数 [m² kg⁻¹]（既定 2.0×10⁵；半飽和質量 5×10⁻⁶ kg m⁻² ≈ 1000 ng g⁻¹）。増加で積雪アルベド低下と高緯度温暖化が強まる（Flanner et al., 2007）。", "en": "SNICAR snow/sea-ice black carbon (BC) visible darkening coefficient [m² kg⁻¹] (default 2.0e5; half-saturation load 5e-6 kg m⁻² ≈ 1000 ng g⁻¹). Increasing strengthens snow darkening and polar warming (Flanner et al., 2007)."},
+    "snicar_dust_abs_m2kg": {"ja": "SNICAR 積雪・海氷表層の鉱物ダスト可視暗化吸収係数 [m² kg⁻¹]（既定 200；半飽和質量 5×10⁻³ kg m⁻² ≈ 1000 ppmw）。増加でダスト沈着域の積雪アルベドが低下する（Flanner et al., 2007）。", "en": "SNICAR snow/sea-ice mineral dust visible darkening coefficient [m² kg⁻¹] (default 200.0; half-saturation load 5e-3 kg m⁻² ≈ 1000 ppmw). Increasing strengthens dust-induced snow darkening (Flanner et al., 2007)."},
 
     # =========================================================================
     # [biosphere] (41)

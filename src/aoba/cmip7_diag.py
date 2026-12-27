@@ -286,12 +286,15 @@ def _diagnose_clearsky_toa_sfc(
 
         s0_eff = max(float(getattr(cfg, "solar_constant", C.SOLAR_CONSTANT)), 1.0)
         rc_mu = getattr(model, "rad_cache", {})
-        if "sw_toa" in rc_mu and isinstance(rc_mu["sw_toa"], torch.Tensor):
-            s_toa_val = torch.clamp(rc_mu["sw_toa"].to(device=dev, dtype=dtype), min=1.0)
+        if "s_toa_norm" in rc_mu and isinstance(rc_mu["s_toa_norm"], torch.Tensor):
+            s_toa_val = torch.clamp(rc_mu["s_toa_norm"].to(device=dev, dtype=dtype), min=1.0)
             s_toa = s_toa_val if s_toa_val.ndim == 1 else torch.full_like(rsdt, float(s_toa_val.item()))
         else:
             s_toa = torch.full_like(rsdt, s0_eff)
-        mu0 = torch.clamp(rsdt / torch.clamp(s_toa, min=1.0), 0.0, 1.0)
+        if "mu0" in rc_mu and isinstance(rc_mu["mu0"], torch.Tensor) and rc_mu["mu0"].shape == rsdt.shape:
+            mu0 = torch.clamp(rc_mu["mu0"].to(device=dev, dtype=dtype), 0.0, 1.0)
+        else:
+            mu0 = torch.clamp(rsdt / torch.clamp(s_toa, min=1.0), 0.0, 1.0)
 
         if sd is not None:
             alb_vd = _s2c(sd.alb_vis_dir)

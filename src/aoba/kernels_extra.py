@@ -8083,6 +8083,8 @@ kernel void surface_land_pre_newton_elem(
     float l_crown_min = c_buf[31];
     float chi_min     = c_buf[32];
     float chi_max     = c_buf[33];
+    float snicar_k_bc = c_buf[34];
+    float snicar_k_du = c_buf[35];
 
     float sw_tot_vis = sw1d * (1.0f - avd) + sw1f * (1.0f - avf);
     float sw_tot_nir = sw2d * (1.0f - and_) + sw2f * (1.0f - anf);
@@ -8121,7 +8123,8 @@ kernel void surface_land_pre_newton_elem(
     if (has_imp) {
         float bc_m = max(bc_snow_in[i], 0.0f);
         float du_m = max(dust_snow_in[i], 0.0f);
-        d_frac_imp = clamp(180.0f * sqrt(bc_m) + 3.5f * sqrt(du_m), 0.0f, 0.45f);
+        float tau_imp = snicar_k_bc * bc_m + snicar_k_du * du_m;
+        d_frac_imp = 0.45f * (tau_imp / (1.0f + tau_imp));
     }
 
     // Snow + bare glacier ice + bare soil ground albedos
@@ -15682,7 +15685,8 @@ def run_surface_land_pre_newton_metal(
         sw1_dir_down, sw1_dif_down, sw2_dir_down, sw2_dif_down,
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif,
     ], dim=0).contiguous()
-    c_buf = _get_const_buf(dev, "sfc_lpre", consts)
+    consts_eff = list(consts) if len(consts) >= 36 else (list(consts) + [2.0e5, 2.0e2][: max(36 - len(consts), 0)])
+    c_buf = _get_const_buf(dev, "sfc_lpre", consts_eff)
     out30 = torch.empty((30, n), device=dev, dtype=torch.float32)
     lib.surface_land_pre_newton_elem(
         sw_alb_8,

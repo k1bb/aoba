@@ -5588,6 +5588,8 @@ def step_aoba_model(
             model.rad_cache["olr"] = _sub_to_cell(olr_sub, nc, n_sub)
             model.rad_cache["asr"] = _sub_to_cell(asr_sub, nc, n_sub)
             model.rad_cache["sw_toa"] = s_toa * mu0
+            model.rad_cache["s_toa_norm"] = s_toa
+            model.rad_cache["mu0"] = mu0
 
         _eval_radiation_into_cache()
         maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.70)

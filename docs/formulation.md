@@ -1795,11 +1795,11 @@ h_{\mathrm{exp}} &= (1 - A_{\mathrm{sn}})h_c + A_{\mathrm{sn}}\max(h_c - d_{\mat
 \end{aligned} \tag{7.32}
 $$
 
-When `enable_snow_bc_darkening = true`, SNICAR visible darkening $d_{\mathrm{frac}}$ (Flanner et al., 2007) attenuates snow visible albedo based on top-2-cm BC and dust loadings $(C_{\mathrm{BC}}, C_{\mathrm{dust}})$, while mineral-regolith bare-soil albedo transitions continuously from dry regolith ($0.20$ VIS, $0.36$ NIR) to saturated soil ($0.10$ VIS, $0.20$ NIR) with topsoil saturation $s_0$ (CLM4.5 Sec. 3.2):
+When `enable_snow_bc_darkening = true`, SNICAR visible darkening $d_{\mathrm{frac}}$ (Flanner et al., 2007, smooth Michaelis–Menten attenuation with default absorption coefficients $k_{\mathrm{BC}} = 2.0\times 10^5\ \mathrm{m^2\ kg^{-1}}$ and $k_{\mathrm{dust}} = 2.0\times 10^2\ \mathrm{m^2\ kg^{-1}}$) attenuates snow visible albedo based on top-2-cm BC and dust loadings $(C_{\mathrm{BC}}, C_{\mathrm{dust}})$, while mineral-regolith bare-soil albedo transitions continuously from dry regolith ($0.20$ VIS, $0.36$ NIR) to saturated soil ($0.10$ VIS, $0.20$ NIR) with topsoil saturation $s_0$ (CLM4.5 Sec. 3.2):
 
 $$
 \begin{aligned}
-d_{\mathrm{frac}} &= \operatorname{clamp}\!\big(180\sqrt{C_{\mathrm{BC}}} + 3.5\sqrt{C_{\mathrm{dust}}},\ 0,\ 0.45\big), \\
+\tau_{\mathrm{imp}} &= k_{\mathrm{BC}} C_{\mathrm{BC}} + k_{\mathrm{dust}} C_{\mathrm{dust}}, \qquad d_{\mathrm{frac}} = 0.45\,\frac{\tau_{\mathrm{imp}}}{1 + \tau_{\mathrm{imp}}}, \\
 \alpha_{\mathrm{soil,vis}} &= 0.10 + 0.10(1 - s_0)^{1.5}, \qquad \alpha_{\mathrm{soil,nir}} = 0.20 + 0.16(1 - s_0)^{1.5}
 \end{aligned} \tag{7.33}
 $$
@@ -2802,12 +2802,12 @@ $$
 \end{aligned} \tag{8.15c}
 $$
 
-To yield unbiased conditional expectations across heavy-tailed cloud condensate and precipitation distributions, the CRM surrogate optimizes a strictly proper MSE loss across both epistemic heads $h \in \{a, b\}$ (with per-head batch-mean-squared-bias terms preventing head anti-correlation, covering scaled profiles, PBL-weighted temperature, vertical differences $\Delta_z T, \Delta_z q_n, \Delta_z q_c, \Delta_z q_i, \Delta_z f_{\mathrm{cld}}$, scalar precipitation and $f_{\mathrm{prec}}$, column-mean $\overline{T}$ and $\overline{q_n}$, three-band altitude-mean cloud fraction $\overline{f}_{\mathrm{cld},b}$, step tendencies $\Delta q_n$ and $\Delta T$, RH-normalized upper-tropospheric water, linear LWP/IWP/RWP paths, per-level and four-band mass-integrated $\Delta q_n$ and $\Delta T$ mean biases, and column-integrated heating rate) augmented by a dead-zone logit penalty that applies zero pull inside $[-10, 10]$:
+To yield unbiased conditional expectations across heavy-tailed cloud condensate and precipitation distributions, the CRM surrogate optimizes a strictly proper MSE loss across both epistemic heads $h \in \{a, b\}$ (with per-head batch-mean-squared-bias terms preventing head anti-correlation, covering scaled profiles, PBL-weighted temperature, vertical differences $\Delta_z T, \Delta_z q_n, \Delta_z q_c, \Delta_z q_i, \Delta_z f_{\mathrm{cld}}$, scalar precipitation and $f_{\mathrm{prec}}$, column-mean $\overline{T}$ and $\overline{q_n}$, ISCCP/CALIPSO pressure-band mean cloud fraction and water paths across $p \ge 680\ \mathrm{hPa}$, $440\text{–}680\ \mathrm{hPa}$, and $p < 440\ \mathrm{hPa}$, step tendencies $\Delta q_n$ and $\Delta T$, RH-normalized upper-tropospheric water, linear LWP/IWP/RWP paths, per-level and four-band mass-integrated $\Delta q_n$ and $\Delta T$ mean biases, and column-integrated heating rate), a mass-weighted mixed-phase ice-fraction binary cross-entropy loss plus four temperature-bin mean-bias terms ($[-10,0)$, $[-20,-10)$, $[-30,-20)$, $[-40,-30)\ ^\circ\mathrm{C}$) on raw logit $r_{4,k}$ so supercooled phase gradients do not vanish as $q_{\mathrm{cld}}^2 f_{\mathrm{ice}}(1-f_{\mathrm{ice}})$, and a dead-zone logit penalty that applies zero pull inside $[-10, 10]$:
 
 $$
 \begin{aligned}
-\mathcal{L}_{\mathrm{CRM}} &= \sum_{m=0}^{7} w_m\,\mathrm{MSE}\big(\hat{P}_m, P_m^{\mathrm{tgt}}\big) + 2\,\mathrm{MSE}_w(\hat{T}, T^{\mathrm{tgt}}) + 1.2\,\mathrm{MSE}(\Delta_z\hat{T}, \Delta_z T^{\mathrm{tgt}}) + \mathcal{L}_{\Delta_z q} + \mathcal{L}_{\mathrm{scal}} + \mathcal{L}_{\mathrm{mean}} + \mathcal{L}_{\mathrm{band},f} + \mathcal{L}_{\Delta} + \mathcal{L}_{\mathrm{RH}} + \mathcal{L}_{\mathrm{path}} \\
-&\quad + 0.6\,\mathcal{L}_{\mathrm{spatial}} + 10^{-4}\Big(\overline{\max(|p_{\mathrm{both}}| - 10,\ 0)^2} + \overline{\max(|s_{\mathrm{both}}| - 10,\ 0)^2}\Big)
+\mathcal{L}_{\mathrm{CRM}} &= \sum_{m=0}^{7} w_m\,\mathrm{MSE}\big(\hat{P}_m, P_m^{\mathrm{tgt}}\big) + 2\,\mathrm{MSE}_w(\hat{T}, T^{\mathrm{tgt}}) + 1.2\,\mathrm{MSE}(\Delta_z\hat{T}, \Delta_z T^{\mathrm{tgt}}) + \mathcal{L}_{\Delta_z q} + \mathcal{L}_{\mathrm{scal}} + \mathcal{L}_{\mathrm{mean}} + \mathcal{L}_{\mathrm{band},p} + \mathcal{L}_{\Delta} + \mathcal{L}_{\mathrm{RH}} + \mathcal{L}_{\mathrm{path}} \\
+&\quad + 2.5\,\mathcal{L}_{\mathrm{BCE},f_{\mathrm{ice}}} + 4.0\,\mathcal{L}_{\mathrm{bin},f_{\mathrm{ice}}} + 0.6\,\mathcal{L}_{\mathrm{spatial}} + 10^{-4}\Big(\overline{\max(|p_{\mathrm{both}}| - 10,\ 0)^2} + \overline{\max(|s_{\mathrm{both}}| - 10,\ 0)^2}\Big)
 \end{aligned} \tag{8.15d}
 $$
 
@@ -2959,7 +2959,7 @@ $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
 f_i &= \begin{cases} \operatorname{clamp}(f_{\mathrm{ice,prog}},\ 0,\ 1), & \text{ITD active and } m_{\mathrm{ice}} > 10^{-6}\ \mathrm{kg\ m^{-2}} \\ \operatorname{clamp}(m_{\mathrm{ice}}/460,\ 0,\ 1), & \text{otherwise} \end{cases}, \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
-d_{\mathrm{imp}} &= \operatorname{clamp}\!\left(180\sqrt{m_{\mathrm{BC}}} + 3.5\sqrt{m_{\mathrm{dust}}},\ 0,\ 0.45\right), \qquad \alpha_{\mathrm{sn,V}} = \alpha_{\mathrm{sn,V0}} - 0.12\,w_{\mathrm{wet}}, \qquad \alpha_{\mathrm{sn,N}} = \alpha_{\mathrm{sn,N0}} - 0.15\,w_{\mathrm{wet}}, \\
+\tau_{\mathrm{imp}} &= k_{\mathrm{BC}}\,m_{\mathrm{BC}} + k_{\mathrm{dust}}\,m_{\mathrm{dust}}, \qquad d_{\mathrm{imp}} = 0.45\,\frac{\tau_{\mathrm{imp}}}{1 + \tau_{\mathrm{imp}}}, \qquad \alpha_{\mathrm{sn,V}} = \alpha_{\mathrm{sn,V0}} - 0.12\,w_{\mathrm{wet}}, \qquad \alpha_{\mathrm{sn,N}} = \alpha_{\mathrm{sn,N0}} - 0.15\,w_{\mathrm{wet}}, \\
 \alpha_{\mathrm{ice,V}} &= \Big[(1 - f_{\mathrm{sn,ice}})\big((1 - f_{p,\mathrm{rad}})\alpha_{\mathrm{si,V}} + 0.27\,f_{p,\mathrm{rad}}\big) + f_{\mathrm{sn,ice}}\alpha_{\mathrm{sn,V}}\Big](1 - d_{\mathrm{imp}}), \\
 f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ f_{\mathrm{pond,cap}}(f_i)\right), \qquad T_{f,\mathrm{ocn}}(S) = \operatorname{clamp}\!\big(T_0 - 0.054\,S,\ 268.0,\ T_0\big)
 \end{aligned} \tag{9.1}

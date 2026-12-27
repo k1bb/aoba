@@ -2821,6 +2821,63 @@ def test_closure_warmstart_newton_and_centered_subgrid_pdf() -> None:
             assert d_k < 5.0e-3 if key == "theta_m" else d_k < 2.0e-5, f"Closure MPS parity failed for {key}: {d_k:.3e}"
 
 
+def test_crm_distill_mixed_phase_bce_and_pressure_bands() -> None:
+    """Verify mixed-phase ice-fraction BCE prevents vanishing gradients at T=-35C and pressure bands work on 64 levels."""
+    from aoba import constants as C
+    from aoba.crm_self_distill import _compute_distill_loss
+
+    nz, b = 64, 4
+    # Pressure profile spanning 1000 hPa (surface) to ~1 hPa (90 km high-top)
+    p_1d = torch.logspace(5.0, 2.0, nz)
+    ex_1d = (p_1d / C.P_REF) ** (C.R_D / C.CP_D)
+    ex = ex_1d.unsqueeze(1).expand(nz, b).contiguous()
+    dm = torch.full((nz, b), 150.0)
+    # Place thin supercooled ice cloud (q_cld = 1e-5 kg/kg, f_ice_tgt = 1.0) at T = -35 C (~300 hPa)
+    k_ice = int(torch.argmin((p_1d - 30000.0).abs()).item())
+    t_prof = torch.full((nz, b), 260.0)
+    t_prof[k_ice] = C.T_FREEZE - 35.0
+    qi_t = torch.zeros((nz, b))
+    qc_t = torch.zeros((nz, b))
+    qi_t[k_ice] = 1.0e-5
+    qn_t = torch.full((nz, b), 1.0e-4)
+    thm_t = (t_prof / ex) * (1.0 + C.RV_OVER_RD * (qn_t - qi_t))
+    tgt_p = torch.stack([thm_t, qn_t, torch.zeros_like(qn_t), qc_t, qi_t,
+                         torch.zeros_like(qn_t), torch.zeros_like(qn_t), torch.zeros_like(qn_t)], dim=0).permute(2, 0, 1).contiguous()
+    tgt_s = torch.zeros((b, 3))
+
+    # Optimize single learnable logit initialized at sigmoid = 0.85 (logit ~ +1.7346)
+    fi_logit = torch.nn.Parameter(torch.full((nz, 2 * b), 1.7346))
+    opt = torch.optim.Adam([fi_logit], lr=0.25)
+    for _ in range(40):
+        opt.zero_grad()
+        fi_sig = torch.sigmoid(fi_logit)
+        q_cld2 = torch.cat([qc_t + qi_t, qc_t + qi_t], dim=1)
+        pred_both = {
+            "theta_m": torch.cat([thm_t, thm_t], dim=1),
+            "q_n": torch.cat([qn_t, qn_t], dim=1),
+            "q_p": torch.zeros((nz, 2 * b)),
+            "q_v": torch.cat([qn_t - q_cld2[:, :b], qn_t - q_cld2[:, :b]], dim=1),
+            "q_c": q_cld2 * (1.0 - fi_sig),
+            "q_i": q_cld2 * fi_sig,
+            "u": torch.zeros((nz, 2 * b)),
+            "v": torch.zeros((nz, 2 * b)),
+            "f_cld": torch.zeros((nz, 2 * b)),
+            "precip_rain": torch.zeros((2 * b,)),
+            "precip_snow": torch.zeros((2 * b,)),
+            "f_prec": torch.zeros((2 * b,)),
+        }
+        loss, _, _ = _compute_distill_loss(
+            None, None, tgt_p, tgt_s, ex, 720.0, dm=dm, pred_both=pred_both, f_ice_logit_both=fi_logit
+        )
+        assert torch.isfinite(loss)
+        loss.backward()
+        assert fi_logit.grad is not None and float(fi_logit.grad[k_ice].abs().mean().item()) > 0.0
+        opt.step()
+
+    fi_final = float(torch.sigmoid(fi_logit[k_ice]).mean().item())
+    assert fi_final > 0.99, f"Expected mixed-phase BCE to drive f_ice > 0.99 at -35C, got {fi_final:.4f}"
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

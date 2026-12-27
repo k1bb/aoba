@@ -137,6 +137,10 @@ EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [
 MC_SEAICE_CRIT: float = 760.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.83 m) [kg m^-2]
 ALB_SEAICE_VIS: float = 0.78       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
 ALB_SEAICE_NIR: float = 0.43       # Bare melting sea-ice near-IR albedo [-]
+# SNICAR Michaelis-Menten snow/sea-ice impurity darkening (Flanner et al., 2007, JGR, 112, D11202)
+SNICAR_BC_ABS_M2KG: float = 2.0e5  # BC visible darkening coefficient [m^2 kg^-1] (M_1/2 = 5e-6 kg m^-2 ~ 1000 ng/g)
+SNICAR_DUST_ABS_M2KG: float = 2.0e2  # Dust visible darkening coefficient [m^2 kg^-1] (M_1/2 = 5e-3 kg m^-2 ~ 1000 ppmw)
+SNICAR_D_MAX: float = 0.45         # Asymptotic visible albedo reduction fraction [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
 ALB_SOLAR_PV_VIS: float = 0.13     # Silicon PV effective thermal visible albedo (reflectance + exported power; Li et al., 2018) [-]
@@ -252,6 +256,12 @@ def step_snow_impurity_darkening(
     du_in = torch.clamp(dust_dep_kgm2s, min=0.0) if dust_dep_kgm2s is not None else torch.zeros_like(sfc.swe_land)
     sfc.bc_snow = torch.where(has_cover, torch.clamp(sfc.bc_snow * decay + bc_in * int_fac, 0.0, 5.0e-5), torch.zeros_like(sfc.bc_snow))
     sfc.dust_snow = torch.where(has_cover, torch.clamp(sfc.dust_snow * decay + du_in * int_fac, 0.0, 5.0e-2), torch.zeros_like(sfc.dust_snow))
+
+
+def _compute_snicar_darkening_frac(bc_m: torch.Tensor, du_m: torch.Tensor) -> torch.Tensor:
+    """Smooth Michaelis-Menten snow/sea-ice visible darkening fraction (Flanner et al., 2007, Eq. 7.33)."""
+    tau_imp = float(SNICAR_BC_ABS_M2KG) * bc_m + float(SNICAR_DUST_ABS_M2KG) * du_m
+    return float(SNICAR_D_MAX) * (tau_imp / (1.0 + tau_imp))
 
 
 def _kahan_add(val: torch.Tensor, delta: torch.Tensor, comp: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -745,6 +755,8 @@ def compute_surface_albedos(
                 float(CROWN_LAI_MIN),
                 float(CHI_LEAF_MIN),
                 float(CHI_LEAF_MAX),
+                float(SNICAR_BC_ABS_M2KG),
+                float(SNICAR_DUST_ABS_M2KG),
             ),
         )
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = out_8[0], out_8[1], out_8[2], out_8[3]
@@ -782,7 +794,7 @@ def compute_surface_albedos(
     if sfc.bc_snow is not None or sfc.dust_snow is not None:
         bc_m = torch.clamp(sfc.bc_snow, min=0.0) if sfc.bc_snow is not None else torch.zeros_like(mu0)
         du_m = torch.clamp(sfc.dust_snow, min=0.0) if sfc.dust_snow is not None else torch.zeros_like(mu0)
-        d_frac = torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
+        d_frac = _compute_snicar_darkening_frac(bc_m, du_m)
         imp_mult = 1.0 - d_frac
         sn_vis_dir = sn_vis_dir * imp_mult
         sn_vis_dif = sn_vis_dif * imp_mult
@@ -1553,7 +1565,7 @@ def _surface_land_pre_newton_core(
     if bc_snow is not None or dust_snow is not None:
         bc_m = torch.clamp(bc_snow, min=0.0) if bc_snow is not None else torch.zeros_like(mu0)
         du_m = torch.clamp(dust_snow, min=0.0) if dust_snow is not None else torch.zeros_like(mu0)
-        imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
+        imp_mult = 1.0 - _compute_snicar_darkening_frac(bc_m, du_m)
         sn_vis_d = sn_vis_d * imp_mult
         sn_vis_f = sn_vis_f * imp_mult
     soil_v, soil_n = compute_bare_soil_albedo_moisture(
@@ -2392,7 +2404,7 @@ def _ocean_seaice_post_core(
     if bc_snow is not None or dust_snow is not None:
         bc_m = torch.clamp(bc_snow, min=0.0) if bc_snow is not None else torch.zeros_like(mu0)
         du_m = torch.clamp(dust_snow, min=0.0) if dust_snow is not None else torch.zeros_like(mu0)
-        imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
+        imp_mult = 1.0 - _compute_snicar_darkening_frac(bc_m, du_m)
     else:
         imp_mult = 1.0
     pond_cap = 0.12 * (0.15 + 0.85 * torch.clamp((f_ice - 0.35) / 0.50, 0.0, 1.0))
@@ -2778,6 +2790,7 @@ def _land_pre_newton_consts() -> list[float]:
         float(RHO_SNOWPACK), float(EMISSIVITY_LAND),
         float(KD_PRIME_PAR / math.sqrt(1.0 - LEAF_SCAT_VIS)),
         float(CROWN_LAI_MIN), float(CHI_LEAF_MIN), float(CHI_LEAF_MAX),
+        float(SNICAR_BC_ABS_M2KG), float(SNICAR_DUST_ABS_M2KG),
     ]
 
 
@@ -3594,6 +3607,7 @@ def _step_surface_compacted_impl(
                 s_ocean_ml=s_ml_o, f_pond=fp_o, return_f_pond=True,
                 u_star_ocean=tr_ocn.u_star, c_h_ice_ocn=C_H_ICE_OCN, cool_skin_max_k=COOL_SKIN_MAX_K,
                 return_subl=want_land_water,
+                snicar_bc_abs=float(SNICAR_BC_ABS_M2KG), snicar_dust_abs=float(SNICAR_DUST_ABS_M2KG),
             )
         )
     else:

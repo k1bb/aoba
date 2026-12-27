@@ -218,6 +218,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "mc_seaice_crit": (_sfc, "MC_SEAICE_CRIT"),
         "alb_seaice_vis": (_sfc, "ALB_SEAICE_VIS"),
         "alb_seaice_nir": (_sfc, "ALB_SEAICE_NIR"),
+        "snicar_bc_abs_m2kg": (_sfc, "SNICAR_BC_ABS_M2KG"),
+        "snicar_dust_abs_m2kg": (_sfc, "SNICAR_DUST_ABS_M2KG"),
     },
     "biosphere": {
         "theta_nrh": (_bio, "THETA_NRH"),

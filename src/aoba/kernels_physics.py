@@ -2350,6 +2350,8 @@ kernel void surface_albedos_col(
     float L_CROWN_MIN = sfc_consts[11];
     float CHI_MIN     = sfc_consts[12];
     float CHI_MAX     = sfc_consts[13];
+    float SNICAR_K_BC = sfc_consts[14];
+    float SNICAR_K_DU = sfc_consts[15];
 
     int st = surf_type[col];
     bool is_ocean = (st == 0);
@@ -2378,7 +2380,8 @@ kernel void surface_albedos_col(
     if (has_imp) {
         float bc_m = max(bc_snow_in[col], 0.0f);
         float du_m = max(dust_snow_in[col], 0.0f);
-        d_frac = clamp(180.0f * sqrt(bc_m) + 3.5f * sqrt(du_m), 0.0f, 0.45f);
+        float tau_imp = SNICAR_K_BC * bc_m + SNICAR_K_DU * du_m;
+        d_frac = 0.45f * (tau_imp / (1.0f + tau_imp));
     }
 
     float alb_vd, alb_vf, alb_nd, alb_nf, f_ice;
@@ -8277,7 +8280,7 @@ kernel void surface_ocean_seaice_post_col(
     constant float4& f_p3               [[buffer(26)]],  // [rho_snow, k_snow, alb_si_v, alb_si_n]
     constant float4& f_p4               [[buffer(27)]],  // [alb_sn_v, alb_sn_n, cp_ice, c_h_ice_ocn]
     device const float* aux_2_in        [[buffer(28)]],  // [3, N]: [s_ocean_ml, f_pond, u_star_ocean_atm]
-    constant float4& f_p5               [[buffer(29)]],  // [grav, cool_skin_max_k, 0, 0]
+    constant float4& f_p5               [[buffer(29)]],  // [grav, cool_skin_max_k, snicar_bc_abs, snicar_dust_abs]
     uint i                              [[thread_position_in_grid]])
 {
     uint n_tot = uint(u_dim.x);
@@ -8407,7 +8410,10 @@ kernel void surface_ocean_seaice_post_col(
     if (has_imp) {
         float bc_m = max(bc_snow_in[i], 0.0f);
         float du_m = max(dust_snow_in[i], 0.0f);
-        d_frac_imp = clamp(180.0f * sqrt(bc_m) + 3.5f * sqrt(du_m), 0.0f, 0.45f);
+        float k_bc_sn = (f_p5.z > 0.0f) ? f_p5.z : 2.0e5f;
+        float k_du_sn = (f_p5.w > 0.0f) ? f_p5.w : 2.0e2f;
+        float tau_imp = k_bc_sn * bc_m + k_du_sn * du_m;
+        d_frac_imp = 0.45f * (tau_imp / (1.0f + tau_imp));
     }
     float f_sn_ice = tanh(swe_on_ice / 15.0f);
     float w_wet_sn = clamp((t_si - (t_frz - 1.5f)) / 1.5f, 0.0f, 1.0f);
@@ -13550,10 +13556,11 @@ def run_surface_albedos_metal(
     shape = mu0.shape
     M = mu0.numel()
     dev = mu0.device
-    c_key = (dev.type, resolve_device_index(dev), consts)
+    consts_eff = consts if len(consts) >= 16 else (tuple(consts) + (2.0e5, 2.0e2)[: max(16 - len(consts), 0)])
+    c_key = (dev.type, resolve_device_index(dev), consts_eff)
     c_buf = _SFC_CONST_CACHE.get(c_key)
     if c_buf is None:
-        c_buf = torch.tensor(consts, dtype=torch.float32, device=dev)
+        c_buf = torch.tensor(consts_eff, dtype=torch.float32, device=dev)
         _SFC_CONST_CACHE[c_key] = c_buf
     mu_flat = mu0.view(M).contiguous()
     has_chi = 1 if chi_leaf is not None else 0
@@ -16686,6 +16693,8 @@ def run_surface_ocean_seaice_post_metal(
     c_h_ice_ocn: float = 0.0012,
     cool_skin_max_k: float = 0.60,
     return_subl: bool = False,
+    snicar_bc_abs: float = 2.0e5,
+    snicar_dust_abs: float = 2.0e2,
 ) -> tuple[torch.Tensor, ...]:
     orig_shape = t_ocean_ml.shape
     n_tot = int(t_ocean_ml.numel())
@@ -16726,7 +16735,7 @@ def run_surface_ocean_seaice_post_metal(
         [float(rho_snow), float(C.K_THERM_SNOW), float(alb_si_v), float(alb_si_n)],
         [float(alb_sn_v), float(alb_sn_n), 2106.0, float(c_h_ice_ocn)],
         aux_2_buf,
-        [float(C.GRAVITY), float(cool_skin_max_k), 0.0, 0.0],
+        [float(C.GRAVITY), float(cool_skin_max_k), float(snicar_bc_abs), float(snicar_dust_abs)],
         threads=n_tot,
     )
     res_9 = tuple(ocn_out[k].view(orig_shape) for k in range(9))
