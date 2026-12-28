@@ -383,7 +383,7 @@ def apply_mesospheric_molecular_diffusion(
         else:
             slot_id = torch.arange(edges_on_cell.shape[1], device=edges_on_cell.device).unsqueeze(0)
             valid_ce = ((slot_id < 5) | (edges_on_cell != 0)).to(dtype=rho_d.dtype)
-        w_ce = 0.25 * valid_ce * (area_e[edges_on_cell] / torch.clamp(area_c.unsqueeze(1), min=1.0))  # [nc, 6]
+        w_ce = 0.50 * valid_ce * (area_e[edges_on_cell] / torch.clamp(area_c.unsqueeze(1), min=1.0))  # [nc, 6]
         dke_cell = torch.clamp((du2_e[:, edges_on_cell] * w_ce.unsqueeze(0)).sum(dim=-1), min=0.0)
         dm_c = torch.clamp(rho_s * dz_s, min=1.0e-7)
         dt_ke = dke_cell / (dm_c * C.CP_D)

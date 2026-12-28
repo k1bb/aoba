@@ -1656,6 +1656,7 @@ def _step_scvt_rk3_hevi_impl(
             )
             if stage_idx == 2:
                 u_s = u_s.clone()
+                w_s = w_s.clone()
         else:
             m_k = m0
             Thm_k = Thm0

@@ -300,11 +300,11 @@ def step_prognostic_co2(
                 ao_mean = a_mean
                 ao_norm = a_host_norm
             scale_o = float(KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12) * ao_mean
-            fgco2_t = ((fg_clean.to(torch.float32) * ao_norm).sum() * scale_o).reshape(1)
+            fgco2_t = ((fg_clean.to(device=dev, dtype=torch.float32) * ao_norm).sum() * scale_o).reshape(1)
         else:
             a_ocn = ocean_area_cell.to(device=dev, dtype=torch.float64) if ocean_area_cell is not None else a_host
             fgco2_t = (
-                (fg_clean.to(torch.float64) * a_ocn).sum() * (KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12)
+                (fg_clean.to(device=dev, dtype=torch.float64) * a_ocn).sum() * (KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12)
             ).reshape(1)
     else:
         fgco2_t = torch.zeros(1, device=dev, dtype=red_dtype)

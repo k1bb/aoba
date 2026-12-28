@@ -5607,7 +5607,7 @@ kernel void scvt_rk3_prep_cell_tz8(
         float4 m4 = sm_m[p * 32u + tx];
         float den_m = fma(m4.z, c_prev, m4.w);
         float safe_den = (fabs(den_m) < 1.0e-12f) ? ((den_m >= 0.0f) ? 1.0e-12f : -1.0e-12f) : den_m;
-        c_prev = clamp(fma(m4.x, c_prev, m4.y) / safe_den, -0.99f, 0.99f);
+        c_prev = clamp(fma(m4.x, c_prev, m4.y) / safe_den, -1.0e6f, 1.0e6f);
     }
 
     AOBA_UNROLL
@@ -11324,7 +11324,7 @@ kernel void land_carbon_cn_fire_prep_tile(
 
     // 5-layer soil environment (depths: 0.05, 0.15, 0.40, 0.80, 3.10 m = 4.50 m total)
     const float dz[5] = {0.05f, 0.15f, 0.40f, 0.80f, 3.10f};
-    const float z_mid[5] = {0.025f, 0.125f, 0.40f, 1.00f, 2.20f};
+    const float z_mid[5] = {0.025f, 0.125f, 0.40f, 1.00f, 2.95f};
     float f_t_s[5], f_frz[5], f_mst[5], env_s[5], sat_0 = 0.0f;
     float w_root_col = 0.0f;
     for (uint k = 0u; k < 5u; ++k) {
@@ -12353,7 +12353,7 @@ kernel void meso_mol_ke_heat_cell(
         int ei = eoc[c6 + d];
         bool valid = has_esgn ? (esgn[c6 + d] != 0.0f) : (d < 5u || ei != 0);
         if (valid) {
-            float w = 0.25f * (area_e[uint(ei)] * inv_ac);
+            float w = 0.50f * (area_e[uint(ei)] * inv_ac);
             dke = fma(w, du2_e[ebase + uint(ei)], dke);
         }
     }

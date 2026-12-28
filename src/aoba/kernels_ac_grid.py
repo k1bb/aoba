@@ -3138,22 +3138,28 @@ def run_scvt_agrid_fast_acoustic_metal(
     tw_c = tend_w_slow.contiguous()
 
     tr_ptr = Thm_ref.data_ptr()
+    w0_in = w0.contiguous()
+    w0_ptr = w0_in.data_ptr()
     bank_a = (ws["m_a"], ws["Thm_a"], ws["ux_a"], ws["urc_a"], ws["w_a"], ws["udz_a"])
     bank_b = (ws["m_b"], ws["Thm_b"], ws["ux_b"], ws["urc_b"], ws["w_b"], ws["udz_b"])
     bank_c = (ws["m_c"], ws["Thm_c"], ws["ux_c"], ws["urc_c"], ws["w_c"], ws["udz_c"])
-    if tr_ptr == ws["Thm_a"].data_ptr():
-        pp0, pp1 = bank_b, bank_c
-    elif tr_ptr == ws["Thm_b"].data_ptr():
-        pp0, pp1 = bank_a, bank_c
-    else:
-        pp0, pp1 = bank_a, bank_b
+    all_banks = (bank_a, bank_b, bank_c)
+    free_banks = [
+        b for b in all_banks
+        if b[1].data_ptr() != tr_ptr and b[4].data_ptr() != w0_ptr
+    ]
+    if len(free_banks) < 2:
+        w0_in = w0_in.clone()
+        w0_ptr = w0_in.data_ptr()
+        free_banks = [b for b in all_banks if b[1].data_ptr() != tr_ptr]
+    pp0, pp1 = free_banks[0], free_banks[1]
 
     cur = (
         m0.contiguous(),
         Thm0.contiguous(),
         u0_xyz.contiguous(),
         u0_rc.contiguous(),
-        w0.contiguous(),
+        w0_in,
         udotz0.contiguous(),
     )
     nxt = pp0

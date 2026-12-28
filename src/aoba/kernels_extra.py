@@ -10941,13 +10941,13 @@ kernel void crm_3d_fct_quad_bounds_ratios(
         q_min = min(q_min, min(q_fkm1, t_skm1));
         q_min = min(q_min, min(q_fkp1, t_skp1));
 
-        if (q_max == 0.0f && q_min == 0.0f) {
-            r_pm[loc_s_b] = 0u;
-            continue;
-        }
         if (f_p.w > 0.5f) { // positivity limit only: no upper bound, lower bound zero
             q_max = 1.0e30f;
             q_min = 0.0f;
+        }
+        if (q_max == 0.0f && q_min == 0.0f) {
+            r_pm[loc_s_b] = 0u;
+            continue;
         }
 
         float ax_s = ax[loc_s_b];
@@ -14160,7 +14160,14 @@ def run_crm_fct_multi_metal(
                 banks = (b0, b1)
                 _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
             b0, b1 = banks
-            outs = b1 if q0.data_ptr() == b0[0].data_ptr() else b0
+            b0_ptrs = {t.data_ptr() for t in b0}
+            b1_ptrs = {t.data_ptr() for t in b1}
+            in_b0 = any(q.data_ptr() in b0_ptrs for q in qs)
+            in_b1 = any(q.data_ptr() in b1_ptrs for q in qs)
+            if in_b0 and in_b1:
+                outs = tuple(torch.empty_like(q0) for _ in range(n_tr))
+            else:
+                outs = b1 if in_b0 else b0
         qs_c = tuple(q.contiguous() for q in qs)
         in_11 = qs_c + (qs_c[0],) * (11 - n_tr)
         out_11 = outs + (outs[0],) * (11 - n_tr)
@@ -14423,9 +14430,17 @@ def run_crm_fct_multi_metal(
             banks = (bank0, bank1, b0, b1)  # type: ignore[assignment]
             _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
         bank0, bank1, b0, b1 = banks  # type: ignore[misc]
-        use_b1 = q0.data_ptr() == b0[0].data_ptr()
-        bank_out = bank1 if use_b1 else bank0
-        outs = b1 if use_b1 else b0
+        b0_ptrs = {t.data_ptr() for t in b0}
+        b1_ptrs = {t.data_ptr() for t in b1}
+        in_b0_any = any(q.data_ptr() in b0_ptrs for q in qs)
+        in_b1_any = any(q.data_ptr() in b1_ptrs for q in qs)
+        if in_b0_any and in_b1_any:
+            bank_out = torch.empty((n_tr, nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+            outs = tuple(bank_out[i] for i in range(n_tr))
+        else:
+            use_b1 = in_b0_any
+            bank_out = bank1 if use_b1 else bank0
+            outs = b1 if use_b1 else b0
         if b_chunk == n_tr:
             in_is_b0 = all(qs[i].data_ptr() == b0[i].data_ptr() and qs[i].is_contiguous() for i in range(n_tr))
             in_is_b1 = (not in_is_b0) and all(
@@ -14833,19 +14848,25 @@ def run_scvt_fast_acoustic_metal(
     f_p = [float(dt_ac), float(beta_hevi), float(gravity), 0.0]
     u_p_edge = [nz, n_cells, n_edges, accum_u]
 
-    # Select 2 scratch banks disjoint from Thm_ref (zero pre-loop copy_ and zero stage-0/1 clone!)
+    # Select 2 scratch banks disjoint from BOTH Thm_ref and w0 (zero pre-loop copy_ and zero RAW hazard!)
     tr_ptr = Thm_ref.data_ptr()
+    w0_in = w0.contiguous()
+    w0_ptr = w0_in.data_ptr()
     bank_a = (ws["m_a"], ws["Thm_a"], ws["u_a"], ws["w_a"], ws["udz_a"])
     bank_b = (ws["m_b"], ws["Thm_b"], ws["u_b"], ws["w_b"], ws["udz_b"])
     bank_c = (ws["m_c"], ws["Thm_c"], ws["u_c"], ws["w_c"], ws["udz_c"])
-    if tr_ptr == ws["Thm_a"].data_ptr():
-        pp0, pp1 = bank_b, bank_c
-    elif tr_ptr == ws["Thm_b"].data_ptr():
-        pp0, pp1 = bank_a, bank_c
-    else:
-        pp0, pp1 = bank_a, bank_b
+    all_banks = (bank_a, bank_b, bank_c)
+    free_banks = [
+        b for b in all_banks
+        if b[1].data_ptr() != tr_ptr and b[3].data_ptr() != w0_ptr
+    ]
+    if len(free_banks) < 2:
+        w0_in = w0_in.clone()
+        w0_ptr = w0_in.data_ptr()
+        free_banks = [b for b in all_banks if b[1].data_ptr() != tr_ptr]
+    pp0, pp1 = free_banks[0], free_banks[1]
 
-    cur = (m0.contiguous(), Thm0.contiguous(), u0.contiguous(), w0.contiguous(), udotz0.contiguous())
+    cur = (m0.contiguous(), Thm0.contiguous(), u0.contiguous(), w0_in, udotz0.contiguous())
     nxt = pp0
     alt = pp1
     uh_fTh = ws["uh_fTh"]

@@ -896,6 +896,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
             )
             if is_last:
                 u_rc_s = u_rc_s.clone()
+                w_s = w_s.clone()
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
@@ -1442,6 +1443,7 @@ def _step_scvt_ac_rk3_hevi_impl(
             )
             u_c_s = u_c_new.clone() if is_last else u_c_new
             if is_last:
+                w_s = w_s.clone()
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
