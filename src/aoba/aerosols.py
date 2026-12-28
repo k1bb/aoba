@@ -168,7 +168,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 1.2e-10  # Pre-industrial biogenic SOA source (~40-45 Tg SOA/yr; AeroCom Phase II, Tsigaridis et al., 2014)
+BVOC_SOA_BASE_KGM2S: float = 2.0e-10  # Pre-industrial biogenic SOA source (~65-75 Tg SOA/yr; AeroCom Phase II, Tsigaridis et al., 2014)
 _MEGAN_CO2_ISMAX: float = 1.344
 _MEGAN_CO2_H: float = 1.4614
 _MEGAN_CO2_CSTAR: float = 585.0

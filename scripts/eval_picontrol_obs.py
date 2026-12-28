@@ -252,11 +252,20 @@ def evaluate_run(
         keep_idx = np.arange(n_mon, dtype=np.int64)
     T_atm = T_atm_raw[keep_idx]
     t_sfc = T_atm[:, 0, :]
-    nh_mid = (lat_a >= 30) & (lat_a <= 60)
-    peak_idx = int(np.argmax(np.nanmean(t_sfc[:, nh_mid], axis=1)))
-    shift = (6 - peak_idx) % 12
-    cal_idx = keep_idx[np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)]
-    cal_local = np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)
+    use_time_order = False
+    if "time" in g and len(keep_idx) == 12:
+        t_keep = np.asarray(g["time"][:], dtype=np.float64)[keep_idx]
+        if np.all(np.diff(t_keep) > 0.0) and 20.0 <= (float(t_keep[0]) % 365.0) <= 35.0:
+            use_time_order = True
+    if use_time_order:
+        cal_idx = keep_idx
+        cal_local = np.arange(len(keep_idx), dtype=np.int64)
+    else:
+        nh_mid = (lat_a >= 30) & (lat_a <= 60)
+        peak_idx = int(np.argmax(np.nanmean(t_sfc[:, nh_mid], axis=1)))
+        shift = (6 - peak_idx) % 12
+        cal_idx = keep_idx[np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)]
+        cal_local = np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)
 
     if has_ogcm:
         T3_o = np.asarray(g["ocn_temp"][:])[cal_idx]

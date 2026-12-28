@@ -96,7 +96,7 @@ def test_two_dimensional_crm_is_unchanged() -> None:
 
 
 def test_setting_reaches_the_coupled_model() -> None:
-    """The configuration selects the transport of the embedded CRM and is refused for a 2-D CRM."""
+    """The configuration selects the transport of the embedded 3-D CRM and falls back cleanly for a 2-D CRM."""
     from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
 
     small = dict(
@@ -114,5 +114,6 @@ def test_setting_reaches_the_coupled_model() -> None:
         q_n[on] = model.crm.q_n.clone()
     assert not torch.equal(q_n[False], q_n[True])
     model = init_aoba_model(AOBAConfig(crm_ny=1, enable_crm_rk3_tracer_transport=True, **small), device="cpu")
-    with pytest.raises(ValueError, match="3-D CRM"):
-        step_aoba_model(model)
+    step_aoba_model(model)
+    assert crm_rk3_tracer_transport_on() is False
+    assert model.crm is not None and torch.isfinite(model.crm.q_n).all()

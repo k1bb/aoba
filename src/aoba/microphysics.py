@@ -519,7 +519,7 @@ LIQ_DISP_KAPPA: float = 0.72         # Martin et al. (1994) droplet spectral dis
 RHO_CLOUD_ICE: float = 500.0         # Effective cloud-ice crystal bulk density [kg m^-3] (Wyser, 1998)
 RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effective radius [um]
 RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effective radius [um]
-RE_ICE_MIN_UM: float = 24.0          # Lower bound on prognostic ice effective radius [um]
+RE_ICE_MIN_UM: float = 20.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]
 INP_MIN_HET_M3: float = 3000.0       # Background heterogeneous INP floor [m^-3] (DeMott et al., 2016; McCluskey et al., 2018)
 # Physical upper-bound single-particle masses derived from RE_LIQ_MAX_UM & RE_ICE_MAX_UM (SSOT for n_c, n_i floors)

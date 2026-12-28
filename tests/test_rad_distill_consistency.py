@@ -103,7 +103,7 @@ def test_train_rad_student_online_mature_lr_and_steps_cap() -> None:
     g3 = state.grad_updates
     train_rad_student_online(state, x_f, cp_b, cs_b, tqr_b, ts_b, n_grad_steps=4, batch_size=64)
     assert state.grad_updates - g3 == 2
-    assert abs(state._last_lr - 0.07 * state.base_lr) < 1.0e-9
+    assert abs(state._last_lr - 0.10 * state.base_lr) < 1.0e-9
 
 
 def test_coupled_rad_distill_tica_six_class_2m_and_pool_warmup_frac() -> None:

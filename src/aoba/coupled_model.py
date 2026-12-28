@@ -253,7 +253,7 @@ class AOBAConfig:
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
     re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 44.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.80           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.84           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 24                         # Embedded CRM x-grid points per SCVT cell (default 3D 24x24 = 30 km)
     crm_ny: int = 24                         # Embedded CRM y-grid points (default 24 -> isotropic 3D CRM; 1 = 2D curtain)
@@ -312,7 +312,7 @@ class AOBAConfig:
     enable_superparam: bool = True           # 1:1 embedded 3D CRM in every SCVT cell
     crm_sfc_tiles: int = 4                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; 4 = 2x2 square tiles for 24x24 3D CRM)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
-    enable_crm_rk3_tracer_transport: bool = False  # 3-D CRM tracers: RK3 high-order fluxes with a positivity-only limit (Eq. 8.7j)
+    enable_crm_rk3_tracer_transport: bool = True   # 3-D CRM tracers: RK3 high-order fluxes with a positivity-only limit (Eq. 8.7j)
     enable_conv_cmt: bool = True             # Unified isotropic downgradient CMT (Gregory 1997; Wu & Yanai 1994) applied identically across 2D CRM teachers & OSSP students
     cmt_pg_factor: float = 0.40              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
     crm_orientation_mode: str = "shear"      # 2D CRM curtain azimuth orientation: "fixed" (E-W), "random" (per-column quasi-random), or "shear" (local deep tropospheric shear)
@@ -3919,9 +3919,8 @@ def step_aoba_model(
     assert model.sfc_sub is not None and model.clim_sub is not None
     cfg = model.cfg
     set_fp16_fast_dynamics_default(bool(getattr(cfg, "enable_fp16_fast_dynamics", True)))
-    if cfg.enable_crm_rk3_tracer_transport and cfg.enable_superparam and int(cfg.crm_ny) == 1 and int(cfg.crm_nx) > 1:
-        raise ValueError("enable_crm_rk3_tracer_transport needs a 3-D CRM (crm_ny > 1)")
-    set_crm_rk3_tracer_transport(bool(cfg.enable_crm_rk3_tracer_transport))
+    use_rk3_3d = bool(cfg.enable_crm_rk3_tracer_transport) and int(cfg.crm_ny) > 1
+    set_crm_rk3_tracer_transport(use_rk3_3d)
     if str(cfg.ocean_mode).strip().lower() == "ogcm_only":
         return _step_aoba_ogcm_only(
             model,
