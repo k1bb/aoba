@@ -695,7 +695,7 @@ def step_seaice_evp_itd_voronoi(
 
     if evp.v_cat_comp is None:
         evp.v_cat_comp = torch.zeros_like(evp.v_cat)
-    evp.a_cat = torch.clamp(q_all[:N_ITD_CAT] + dq_rk2[:N_ITD_CAT], min=0.0, max=1.0) * is_ocn_f.unsqueeze(0)
+    evp.a_cat = torch.clamp(q_all[:N_ITD_CAT] + dq_rk2[:N_ITD_CAT], min=0.0) * is_ocn_f.unsqueeze(0)
     v_adv, v_comp = _kahan_add(evp.v_cat, dq_rk2[N_ITD_CAT : 2 * N_ITD_CAT], evp.v_cat_comp)
     v_clamped = v_adv < 0.0
     evp.v_cat = torch.clamp(v_adv, min=0.0) * is_ocn_f.unsqueeze(0)
@@ -704,7 +704,7 @@ def step_seaice_evp_itd_voronoi(
     sfc.swe_seaice = torch.where(is_ocean, swe_next, sfc.swe_seaice)
 
     # 5. Mechanical ridging & exact ITD rebinning -> write conserved total mass back to sfc.m_seaice
-    m_adv = evp.v_cat.sum(dim=0) * C.RHO_SEAICE
+    m_adv = torch.clamp((evp.v_cat + evp.v_cat_comp).sum(dim=0), min=0.0) * C.RHO_SEAICE
     evp.a_cat, evp.v_cat = _sync_itd_from_total_mass(evp.a_cat, evp.v_cat, m_adv, m_adv, is_ocean)
     evp.v_cat_comp.zero_()
     m_final = evp.v_cat.sum(dim=0) * C.RHO_SEAICE

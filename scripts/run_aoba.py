@@ -604,13 +604,21 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         "ocn": _pub_dict_cpu(model.ocn),
         "ogcm": (
             {
-                k: (
-                    _pub_dict_cpu(v)
-                    if k in ("bgc", "seaice_evp") and v is not None
-                    else (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
-                )
-                for k, v in model.ogcm.__dict__.items()
-                if not k.startswith("_")
+                **{
+                    k: (
+                        _pub_dict_cpu(v)
+                        if k in ("bgc", "seaice_evp") and v is not None
+                        else (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
+                    )
+                    for k, v in model.ogcm.__dict__.items()
+                    if not k.startswith("_")
+                },
+                "_bgc_stride_phase": int(getattr(model.ogcm, "_bgc_stride_phase", 0)),
+                "_bgc_flux_acc": (
+                    tuple(t.detach().cpu() for t in model.ogcm._bgc_flux_acc)
+                    if isinstance(getattr(model.ogcm, "_bgc_flux_acc", None), tuple)
+                    else None
+                ),
             }
             if model.ogcm is not None
             else None
@@ -1771,6 +1779,17 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             for k, v in ck_og.items():
                 if k == "_static_cache":
                     continue
+                if k == "_bgc_stride_phase":
+                    setattr(model.ogcm, "_bgc_stride_phase", int(v) if v is not None else 0)
+                    continue
+                if k == "_bgc_flux_acc":
+                    if isinstance(v, (tuple, list)) and len(v) == 10:
+                        setattr(model.ogcm, "_bgc_flux_acc", tuple(t.to(device=ocn_dev) if isinstance(t, torch.Tensor) else t for t in v))
+                        setattr(model.ogcm, "_bgc_flux_acc_spec", (int(model.ogcm.nz_ocn), int(ocn_nc_new), int(ocn_mesh_act.n_edges), str(ocn_dev), str(model.ogcm.temp.dtype)))
+                    else:
+                        setattr(model.ogcm, "_bgc_flux_acc", None)
+                        setattr(model.ogcm, "_bgc_flux_acc_spec", None)
+                    continue
                 if k in ("bgc", "seaice_evp"):
                     sub_target = getattr(model.ogcm, k, None)
                     if v is not None and sub_target is not None:
@@ -1779,10 +1798,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             setattr(sub_target, bk, bv.to(device=ocn_dev) if isinstance(bv, torch.Tensor) else bv)
                     continue
                 setattr(model.ogcm, k, v.to(device=ocn_dev) if isinstance(v, torch.Tensor) else v)
-            model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            _t_frz_3d = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(model.ogcm.sal, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+            model.ogcm.temp = torch.clamp(torch.maximum(model.ogcm.temp, _t_frz_3d), max=348.15)
             wet0_mask = model.ogcm.wet_c[0] > 0.5
-            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
-            ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            if int(model.ocn_flux_accum.get("count", 0)) == 0:
+                ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.t_ocean_ml = torch.clamp(torch.maximum(ocn_sfc_act.t_ocean_ml, _t_frz_3d[0]), max=348.15)
             with _ocn_ctx:
                 ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
         elif (
@@ -1883,10 +1904,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             model.ogcm.seaice_evp.u_ice_e = (ev.cpu().index_select(0, og_e_idx) * og_e_sgn).to(device=ocn_dev, dtype=model.ogcm.seaice_evp.u_ice_e.dtype)
                         else:
                             model.ogcm.seaice_evp.u_ice_e.zero_()
-            model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            _t_frz_3d_p = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(model.ogcm.sal, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+            model.ogcm.temp = torch.clamp(torch.maximum(model.ogcm.temp, _t_frz_3d_p), max=348.15)
             wet0_mask = model.ogcm.wet_c[0] > 0.5
-            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
-            ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            if int(model.ocn_flux_accum.get("count", 0)) == 0:
+                ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.t_ocean_ml = torch.clamp(torch.maximum(ocn_sfc_act.t_ocean_ml, _t_frz_3d_p[0]), max=348.15)
+            setattr(model.ogcm, "_bgc_stride_phase", 0)
+            setattr(model.ogcm, "_bgc_flux_acc", None)
+            setattr(model.ogcm, "_bgc_flux_acc_spec", None)
             with _ocn_ctx:
                 ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
@@ -3163,6 +3189,17 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             for k, v in ck_og.items():
                 if k == "_static_cache":
                     continue
+                if k == "_bgc_stride_phase":
+                    setattr(model.ogcm, "_bgc_stride_phase", int(v) if v is not None else 0)
+                    continue
+                if k == "_bgc_flux_acc":
+                    if isinstance(v, (tuple, list)) and len(v) == 10:
+                        setattr(model.ogcm, "_bgc_flux_acc", tuple(t.to(device=ocn_dev) if isinstance(t, torch.Tensor) else t for t in v))
+                        setattr(model.ogcm, "_bgc_flux_acc_spec", (int(model.ogcm.nz_ocn), int(ocn_nc_new), int(ocn_mesh_act.n_edges), str(ocn_dev), str(model.ogcm.temp.dtype)))
+                    else:
+                        setattr(model.ogcm, "_bgc_flux_acc", None)
+                        setattr(model.ogcm, "_bgc_flux_acc_spec", None)
+                    continue
                 if k in ("bgc", "seaice_evp"):
                     sub_target = getattr(model.ogcm, k, None)
                     if v is not None and sub_target is not None:
@@ -3171,10 +3208,12 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
                             setattr(sub_target, bk, bv.to(device=ocn_dev) if isinstance(bv, torch.Tensor) else bv)
                     continue
                 setattr(model.ogcm, k, v.to(device=ocn_dev) if isinstance(v, torch.Tensor) else v)
-            model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            _t_frz_3d = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(model.ogcm.sal, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+            model.ogcm.temp = torch.clamp(torch.maximum(model.ogcm.temp, _t_frz_3d), max=348.15)
             wet0_mask = model.ogcm.wet_c[0] > 0.5
-            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
-            ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            if int(model.ocn_flux_accum.get("count", 0)) == 0:
+                ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.t_ocean_ml = torch.clamp(torch.maximum(ocn_sfc_act.t_ocean_ml, _t_frz_3d[0]), max=348.15)
             with _ocn_ctx:
                 ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
             print(f"  [Ocean-Only Restart] Restored 3D OGCM (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}) + sea ice; atmosphere/land kept fresh.", flush=True)

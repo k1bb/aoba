@@ -3022,8 +3022,12 @@ def _step_ogcm_voronoi_impl(
         frac_sub_use = cache["frac_sub"]
 
     pin_ocn_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
-    h0_old_eff = torch.maximum(h_c_safe[0] + (ogcm.eta * is_ocn_f), 0.5 * h_c_safe[0])
-    h_c_safe_pre = torch.cat([h0_old_eff.unsqueeze(0), h_c_safe[1:]], dim=0)
+    if enable_fct_zstar:
+        scale_z_old = torch.clamp(1.0 + (ogcm.eta * is_ocn_f) / cache["h_col_safe"], min=0.5, max=1.5)
+        h_c_safe_pre = torch.clamp(h_c_safe * scale_z_old.unsqueeze(0), min=1.0)
+    else:
+        h0_old_eff = torch.maximum(h_c_safe[0] + (ogcm.eta * is_ocn_f), 0.5 * h_c_safe[0])
+        h_c_safe_pre = torch.cat([h0_old_eff.unsqueeze(0), h_c_safe[1:]], dim=0)
     swe_prev_eff = ogcm.swe_seaice_prev if ogcm.swe_seaice_prev is not None else sfc.swe_seaice
     dm_swe_thermo = sfc.swe_seaice - swe_prev_eff
     if use_gpu_ogcm:

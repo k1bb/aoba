@@ -3364,14 +3364,17 @@ def _step_aoba_ogcm_only(
         ocn_diag.tau_x = ocn_diag.tau_x * drag_w
         ocn_diag.tau_y = ocn_diag.tau_y * drag_w
 
+    from aoba.surface import compute_ocean_albedo_briegleb as _ocn_alb_only
+
+    alb_ow_d, alb_ow_f = _ocn_alb_only(mu0_ocn)
     sw_net_ocn = (1.0 - torch.clamp(ocn_diag.f_seaice, 0.0, 1.0)) * (
-        f_atm.sw1_dir_wm2 * (1.0 - ocn_diag.alb_vis_dir)
-        + f_atm.sw1_dif_wm2 * (1.0 - ocn_diag.alb_vis_dif)
-        + f_atm.sw2_dir_wm2 * (1.0 - ocn_diag.alb_nir_dir)
-        + f_atm.sw2_dif_wm2 * (1.0 - ocn_diag.alb_nir_dif)
+        f_atm.sw1_dir_wm2 * (1.0 - alb_ow_d)
+        + f_atm.sw1_dif_wm2 * (1.0 - alb_ow_f)
+        + f_atm.sw2_dir_wm2 * (1.0 - alb_ow_d)
+        + f_atm.sw2_dif_wm2 * (1.0 - alb_ow_f)
     )
     sw_par_ocn = (
-        C.PAR_FRAC_OF_SW1 * (f_atm.sw1_dir_wm2 * (1.0 - ocn_diag.alb_vis_dir) + f_atm.sw1_dif_wm2 * (1.0 - ocn_diag.alb_vis_dif))
+        C.PAR_FRAC_OF_SW1 * (f_atm.sw1_dir_wm2 * (1.0 - alb_ow_d) + f_atm.sw1_dif_wm2 * (1.0 - alb_ow_f))
         if model.ogcm.bgc is not None
         else None
     )
@@ -7277,6 +7280,8 @@ def step_aoba_model(
                             _int_list.append(u10_ocn)
                         _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list, dim=0))
                         f_ice_ocn, sw_net_ocn = _int_ocn[0], _int_ocn[1]
+                        _p_ocn_w = coupler.parent_ocn_and_wet if coupler.parent_ocn_and_wet is not None else (coupler.atm_ocn_mask.index_select(0, coupler.ocn_to_atm_idx) & coupler.ocn_wet_mask)
+                        sw_net_ocn = torch.where(_p_ocn_w, sw_net_ocn, torch.zeros_like(sw_net_ocn))
                         _ii = 2
                         if sw_par_ocn is not None:
                             sw_par_ocn = _int_ocn[_ii]
@@ -7478,6 +7483,8 @@ def step_aoba_model(
                         r_idx += 1
                     _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list_ocn, dim=0))
                     _fi_o, _sw_o = _int_ocn[0], _int_ocn[1]
+                    _p_ocn_w = coupler.parent_ocn_and_wet if coupler.parent_ocn_and_wet is not None else (coupler.atm_ocn_mask.index_select(0, coupler.ocn_to_atm_idx) & coupler.ocn_wet_mask)
+                    _sw_o = torch.where(_p_ocn_w, _sw_o, torch.zeros_like(_sw_o))
                     _oi = 2
                     _par_o = _int_ocn[_oi] if has_sw_par else None
                     if has_sw_par:

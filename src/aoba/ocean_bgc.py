@@ -294,7 +294,7 @@ def _step_ocean_o2_omz_column(
     sc_o2 = torch.clamp(1920.4 - 135.6 * t_c[0] + 5.2122 * (t_c[0] ** 2) - 0.10939 * (t_c[0] ** 3) + 0.00093777 * (t_c[0] ** 4), min=150.0, max=2500.0)
     # k_w [m s^-1] = 0.251 [cm/h / (m/s)^2] * (0.01/3600) * u10^2 * sqrt(660/Sc)
     kw_o2 = (0.251 * (0.01 / 3600.0)) * (torch.clamp(u10_ocn, min=0.0, max=40.0) ** 2) * torch.sqrt(660.0 / sc_o2) * torch.clamp(1.0 - 0.97 * torch.clamp(f_seaice, 0.0, 1.0), 0.03, 1.0) * wet0
-    h0_safe = torch.clamp(h0_new, min=10.0)
+    h0_safe = torch.clamp(h0_new, min=1.0)
     k_ex = kw_o2 / h0_safe
     f_ex = -torch.expm1(-torch.clamp(k_ex * float(dt), min=0.0, max=20.0))
     do2_sfc = (o2_sat - bgc.o2[0]) * f_ex * wet0
@@ -407,11 +407,11 @@ def apply_atmospheric_bgc_deposition(
     """
     wet0 = ogcm.wet_c[0].to(bgc.no3.dtype)
     if h0_new is not None:
-        h0 = torch.clamp(h0_new, min=10.0)
+        h0 = torch.clamp(h0_new, min=1.0)
     else:
         eta = getattr(ogcm, "eta", None)
         h0_raw = (ogcm.h_c[0] + eta) if eta is not None else ogcm.h_c[0]
-        h0 = torch.clamp(h0_raw, min=10.0)
+        h0 = torch.clamp(h0_raw, min=1.0)
     wet_cf = ogcm.wet_c.to(bgc.no3.dtype)
     if bgc.fe is None:
         z_prof_fe = (0.25 + 0.45 * (1.0 - torch.exp(-ogcm.z_c.to(device=h0.device, dtype=h0.dtype).unsqueeze(1) / 500.0)))
@@ -1559,7 +1559,7 @@ def _bgc_ecosystem_core_impl(
     fgco2_raw = (kw_ms * (co2_sat_mol_m3 - co2_star_mol_m3)) * wet0_f
     fgco2 = torch.clamp(torch.nan_to_num(fgco2_raw, nan=0.0, posinf=5.0e-4, neginf=-5.0e-4), min=-5.0e-4, max=5.0e-4) * wet0_f
     # Convert flux [mol C m^-2 s^-1] -> Layer-0 DIC tendency [mmol C m^-3] (* 1000 * dt / h0_new)
-    ddic_gas_0 = (fgco2 * 1000.0 * dt / torch.clamp(h0_new, min=10.0)) * wet0_f
+    ddic_gas_0 = (fgco2 * 1000.0 * dt / torch.clamp(h0_new, min=1.0)) * wet0_f
     dic0_g, dic0_gc = _kahan_add(dic_new[0], ddic_gas_0, dic_c[0])
     dic0_ok = (dic0_g >= 200.0) & (dic0_g <= 3800.0) & (wet0_f > 0.5)
     dic0_g = torch.clamp(dic0_g, min=200.0, max=3800.0) * wet0_f
@@ -2391,7 +2391,10 @@ def diagnose_ocean_bgc_metrics(bgc: OceanBGCState, ogcm, mesh) -> dict[str, floa
         return {}
 
     h_eff = ogcm.h_c.detach().cpu().to(torch.float64).clone()
-    h_eff[0] = torch.where(wet0, torch.clamp(h_eff[0] + ogcm.eta.detach().cpu().to(torch.float64), min=10.0), torch.zeros_like(area))
+    eta_64 = ogcm.eta.detach().cpu().to(torch.float64)
+    h_col_64 = torch.clamp(h_eff.sum(dim=0), min=1.0)
+    scale_z_64 = torch.clamp(1.0 + eta_64 / h_col_64, min=0.5, max=1.5)
+    h_eff = torch.where(ogcm.wet_c.detach().cpu() > 0.5, torch.clamp(h_eff * scale_z_64.unsqueeze(0), min=1.0), torch.zeros_like(h_eff))
     vol = h_eff * area.unsqueeze(0)
     v_tot = float(vol.sum().item())
 

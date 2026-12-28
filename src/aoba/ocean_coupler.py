@@ -713,8 +713,8 @@ def apply_atm_surface_increments_to_ocn_sfc(
     )
     t_raw_eff = t_raw + comp_raw
     pin_low = is_wet & (t_raw_eff < t_frz_tensor)
-    pin_high = is_wet & (t_raw_eff >= 313.15)
-    t_next = torch.where(pin_low, t_frz_tensor, torch.where(pin_high, torch.full_like(t_raw, 313.15), torch.clamp(torch.maximum(t_raw, t_frz_tensor), max=313.15)))
+    pin_high = is_wet & (t_raw_eff >= 348.15)
+    t_next = torch.where(pin_low, t_frz_tensor, torch.where(pin_high, torch.full_like(t_raw, 348.15), torch.clamp(torch.maximum(t_raw, t_frz_tensor), max=348.15)))
     comp_next = torch.where(is_wet & (~pin_low) & (~pin_high), comp_raw, torch.zeros_like(comp_raw))
 
     # Map snow-on-sea-ice accumulation/melt conservatively onto sea-ice-covered fine cells
@@ -754,7 +754,14 @@ def apply_atm_surface_increments_to_ocn_sfc(
     swe_orphan_melt = torch.where(is_wet & (~has_ice_fine) & (swe_old > 0.0), swe_old, torch.zeros_like(swe_old))
     if swe_orphan_melt.any() if False else True:
         t_next, comp_sw = _kahan_add(t_next, -(C.L_F0 * swe_orphan_melt) / c_ml_ocn, comp_next)
-        pin_sw_low = is_wet & ((t_next + comp_sw) < t_frz_tensor)
+        t_sw_eff = t_next + comp_sw
+        pin_sw_low = is_wet & (t_sw_eff < t_frz_tensor)
+        m_frz_sw = torch.where(
+            pin_sw_low,
+            c_ml_ocn * torch.clamp(t_frz_tensor - t_sw_eff, min=0.0) / C.L_F0,
+            torch.zeros_like(m_next),
+        )
+        m_next = m_next + m_frz_sw
         t_next = torch.where(pin_sw_low, t_frz_tensor, t_next)
         comp_next = torch.where(is_wet & (~pin_sw_low) & (~pin_high), comp_sw, torch.zeros_like(comp_sw))
 

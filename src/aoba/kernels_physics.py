@@ -5138,7 +5138,7 @@ kernel void ocean_bgc_column_col(
     float fgco2_raw = kw_ms * (co2_sat_m3 - co2_star_m3);
     float fgco2 = (fgco2_raw >= -5.0e-4f && fgco2_raw <= 5.0e-4f) ? fgco2_raw : ((fgco2_raw == fgco2_raw) ? clamp(fgco2_raw, -5.0e-4f, 5.0e-4f) : 0.0f);
 
-    float ddic_gas = (fgco2 * 1000.0f * dt) / max(h0_new, 10.0f);
+    float ddic_gas = (fgco2 * 1000.0f * dt) / max(h0_new, 1.0f);
     {
         float d_eff = ddic_gas + dic0_cmp;
         float t = dic0_val + d_eff;
@@ -6292,6 +6292,11 @@ kernel void ogcm_kpp_vdiff_col(
     float n2_r[64];
     float s2_r[64];
     float drho_r[64];
+    for (uint m = 0u; m < nzo; ++m) {
+        n2_r[m] = 0.0f;
+        s2_r[m] = 0.0f;
+        drho_r[m] = 0.0f;
+    }
     float T_prev = T0;
     float S_prev = S0;
     float u_prev = u0;
