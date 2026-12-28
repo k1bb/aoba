@@ -1766,6 +1766,52 @@ def test_crm_column_blocking_keeps_w_with_fp16(device: str, n_sub_grp: int, nz: 
             assert (got - ref).abs().max().item() < 1.0e-2 * ref.abs().max().item()
 
 
+# With `n_sub_grp > 1` FP16 only runs from separate copies, so that pair would compare two precisions
+@pytest.mark.parametrize("n_sub_grp, fp16", [(1, False), (1, True), (2, False)])
+@pytest.mark.parametrize("n_col", [4, 33])
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_crm_step_uses_fields_updated_outside_the_workspace(device: str, n_col: int, n_sub_grp: int, fp16: bool) -> None:
+    """A step started from workspace `rho_d` but updated `theta_m, u, v, w` must equal the same step from separate copies.
+
+    This is the first call of the second moist subcycle (`dt_crm > 360 s`): density is still in the workspace, while the
+    physics has replaced the other fields. The native loop once read their old values from the workspace.
+    """
+    nz, ny, nx = 40, 24, 24
+    vg = build_vertical_grid(nz=nz, z_top=30000.0, device=device)
+    x = torch.linspace(0.0, 2.0 * math.pi, nx + 1, device=device)[:-1]
+    wave = torch.sin(x).view(1, 1, 1, nx) * torch.cos(x[:ny]).view(1, 1, ny, 1)
+    prof = torch.sin(math.pi * vg.zeta_w / vg.zeta_w[-1]).view(nz + 1, 1, 1, 1)
+    z = vg.zeta_c.view(nz, 1, 1, 1)
+    amp = torch.linspace(0.2, 1.0, n_col, device=device).view(1, n_col, 1, 1)
+    shape = (nz, n_col, ny, nx)
+    zero = torch.zeros(shape, device=device)
+
+    def _second_step(separate: bool) -> list[torch.Tensor]:
+        crm = CRMState(
+            rho_d=(1.15 * torch.exp(-z / 8500.0)).expand(shape).clone(),
+            u=(5.0 + amp * wave).expand(shape).clone(), v=(amp * wave).expand(shape).clone(),
+            w=(prof * amp * wave).clone(), theta_m=(300.0 + 0.004 * z + 0.1 * amp * wave).expand(shape).clone(),
+            q_n=zero.clone(), q_p=zero.clone(), q_v=zero.clone(), q_c=zero.clone(), q_i=zero.clone(),
+            qke=zero.clone(), dx=1250.0, dy=1250.0,
+        )
+        step_crm_rk3_hevi(crm, vg, 22.5, clone_out=False, n_sub_grp=n_sub_grp, enable_fp16_fast=fp16)
+        if separate:
+            crm.rho_d = crm.rho_d.clone()
+        crm.theta_m = crm.theta_m + 0.5 * amp * wave
+        crm.u = crm.u + 1.0 + 0.5 * amp * wave
+        crm.v = crm.v - 1.0
+        crm.w = 0.5 * crm.w
+        rho_in, rho_ref = crm.rho_d, crm.rho_d.clone()
+        flux = step_crm_rk3_hevi(crm, vg, 22.5, clone_out=False, n_sub_grp=n_sub_grp, enable_fp16_fast=fp16)
+        if n_sub_grp == 1:  # The caller's tracer transport still needs the density of the start of the step
+            assert torch.equal(rho_in, rho_ref)
+        return [a.clone() for a in (crm.rho_d, crm.theta_m, crm.u, crm.v, crm.w, *flux)]
+
+    for got, ref in zip(_second_step(False), _second_step(True)):
+        spread = (ref - ref.mean(dim=(2, 3), keepdim=True)).abs().max().item()
+        assert (got - ref).abs().max().item() < 1.0e-4 * max(spread, 1.0e-3)
+
+
 @pytest.mark.parametrize("device", _gpu_devices())
 def test_ogcm_fct_col_and_kahan_parity(device: str) -> None:
     """Verify `ogcm_fct_limit_kahan_col` matches `ogcm_fct_limit_kahan` (< 1e-5) and CPU FCT+z* conservation."""
