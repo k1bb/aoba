@@ -1173,6 +1173,16 @@ def _push_all_lightning_dual(
         gate_all_t = gate_all_t.index_select(0, perm)
         b = ring_cap
 
+    # Uniform random shuffle BEFORE splitting ring vs reservoir so OOD tail slots
+    # placed after base_sel never concentrate in the long-horizon reservoir.
+    perm_all = torch.randperm(b, device=dev)
+    x_t = x_t.index_select(0, perm_all)
+    hit_t = hit_t.index_select(0, perm_all)
+    ccd_norm_t = ccd_norm_t.index_select(0, perm_all)
+    all_valid_t = all_valid_t.index_select(0, perm_all)
+    fl_norm_t = fl_norm_t.index_select(0, perm_all)
+    gate_all_t = gate_all_t.index_select(0, perm_all)
+
     n_ring = max(1, (3 * b) // 4) if res_cap > 0 else b
     w0 = int(distill_state.all_ptr) % ring_cap
     first = min(n_ring, ring_cap - w0)
@@ -1193,17 +1203,25 @@ def _push_all_lightning_dual(
     distill_state.all_ptr = (w0 + n_ring) % ring_cap
     distill_state.all_ring_size = min(ring_cap, int(distill_state.all_ring_size) + n_ring)
 
-    n_res = min(b - n_ring, res_cap)
+    res_cand_m = all_valid_t[n_ring:] > 0.5
+    n_res_cand = int(res_cand_m.sum().item()) if int(res_cand_m.numel()) > 0 else 0
+    n_res = min(n_res_cand, res_cap)
     if n_res > 0 and res_cap > 0:
+        xr_s = x_t[n_ring:][res_cand_m]
+        hr_s = hit_t[n_ring:][res_cand_m]
+        cr_s = ccd_norm_t[n_ring:][res_cand_m]
+        vr_s = all_valid_t[n_ring:][res_cand_m]
+        fr_s = fl_norm_t[n_ring:][res_cand_m]
+        gr_s = gate_all_t[n_ring:][res_cand_m]
         if distill_state.all_res_size < res_cap:
             take = min(n_res, res_cap - int(distill_state.all_res_size))
             r0 = ring_cap + int(distill_state.all_res_size)
-            distill_state.all_x[r0 : r0 + take].copy_(x_t[n_ring : n_ring + take])
-            distill_state.all_hit[r0 : r0 + take].copy_(hit_t[n_ring : n_ring + take])
-            distill_state.all_ccd[r0 : r0 + take].copy_(ccd_norm_t[n_ring : n_ring + take])
-            distill_state.all_valid[r0 : r0 + take].copy_(all_valid_t[n_ring : n_ring + take])
-            distill_state.all_fl[r0 : r0 + take].copy_(fl_norm_t[n_ring : n_ring + take])
-            distill_state.all_gate[r0 : r0 + take].copy_(gate_all_t[n_ring : n_ring + take])
+            distill_state.all_x[r0 : r0 + take].copy_(xr_s[:take])
+            distill_state.all_hit[r0 : r0 + take].copy_(hr_s[:take])
+            distill_state.all_ccd[r0 : r0 + take].copy_(cr_s[:take])
+            distill_state.all_valid[r0 : r0 + take].copy_(vr_s[:take])
+            distill_state.all_fl[r0 : r0 + take].copy_(fr_s[:take])
+            distill_state.all_gate[r0 : r0 + take].copy_(gr_s[:take])
             distill_state.all_res_size = int(distill_state.all_res_size) + take
         else:
             stride = int(distill_state.all_res_stride)
@@ -1216,12 +1234,12 @@ def _push_all_lightning_dual(
             distill_state.all_res_ptr = (int(distill_state.all_res_ptr) + n_res * stride) % res_cap
             p_acc = max(min(1.0, float(res_cap) / float(max(int(distill_state.all_res_seen) + n_res, 1))), 0.02)
             accept = torch.rand((n_res,), device=dev) < p_acc
-            _reservoir_blend(distill_state.all_x, idx_r, x_t[n_ring : n_ring + n_res], accept)
-            _reservoir_blend(distill_state.all_hit, idx_r, hit_t[n_ring : n_ring + n_res], accept)
-            _reservoir_blend(distill_state.all_ccd, idx_r, ccd_norm_t[n_ring : n_ring + n_res], accept)
-            _reservoir_blend(distill_state.all_valid, idx_r, all_valid_t[n_ring : n_ring + n_res], accept)
-            _reservoir_blend(distill_state.all_fl, idx_r, fl_norm_t[n_ring : n_ring + n_res], accept)
-            _reservoir_blend(distill_state.all_gate, idx_r, gate_all_t[n_ring : n_ring + n_res], accept)
+            _reservoir_blend(distill_state.all_x, idx_r, xr_s[:n_res], accept)
+            _reservoir_blend(distill_state.all_hit, idx_r, hr_s[:n_res], accept)
+            _reservoir_blend(distill_state.all_ccd, idx_r, cr_s[:n_res], accept)
+            _reservoir_blend(distill_state.all_valid, idx_r, vr_s[:n_res], accept)
+            _reservoir_blend(distill_state.all_fl, idx_r, fr_s[:n_res], accept)
+            _reservoir_blend(distill_state.all_gate, idx_r, gr_s[:n_res], accept)
         distill_state.all_res_seen = int(distill_state.all_res_seen) + n_res
     distill_state.all_size = int(distill_state.all_ring_size) + int(distill_state.all_res_size)
 
@@ -1312,28 +1330,43 @@ def _ring_push_masked_active(
             min=0.02,
             max=1.0,
         )
-        m_r_1d = m_1d & (torch.rand((k_top,), device=dev) < p_acc)
+        m_r_1d_raw = m_1d & (torch.rand((k_top,), device=dev) < p_acc)
+        # Front-pack accepted storms during reservoir growth (eliminates empty holes when p_acc < 1)
+        # and use coprime stride replacement once full (eliminates duplicate-index write races).
+        _, perm_r = torch.sort(m_r_1d_raw.to(torch.float32), dim=0, descending=True)
+        m_r_1d = m_r_1d_raw.index_select(0, perm_r)
         m_r_2d = m_r_1d.unsqueeze(-1)
-        # Sequential fill while reservoir is growing; uniform random slot replacement once full
-        # (eliminates repeated-slot overwrite bias across scattered True entries in m_r_1d).
+        tx_r = tx_s.index_select(0, perm_r)
+        ty_r = ty_s.index_select(0, perm_r)
+        tf_r = tf_s.index_select(0, perm_r)
+        tc_r = tc_s.index_select(0, perm_r)
+        tg_r = tg_s.index_select(0, perm_r) if tg_s is not None else None
+        from aoba.crm_self_distill import _pick_coprime_stride
+        stride_a = _pick_coprime_stride(res_cap)
         dst_seq = ring_cap + ((distill_state.act_res_ptr_gpu + ar_k) % res_cap)
-        dst_rand = ring_cap + torch.randint(0, res_cap, (k_top,), device=dev, dtype=torch.int64)
-        dst_r = torch.where(distill_state.act_res_size_gpu < res_cap, dst_seq, dst_rand)
-        distill_state.act_x.index_copy_(0, dst_r, torch.where(m_r_2d, tx_s, distill_state.act_x.index_select(0, dst_r)))
-        distill_state.act_y.index_copy_(0, dst_r, torch.where(m_r_1d, ty_s, distill_state.act_y.index_select(0, dst_r)))
-        distill_state.act_fcg.index_copy_(0, dst_r, torch.where(m_r_1d, tf_s, distill_state.act_fcg.index_select(0, dst_r)))
-        distill_state.act_valid.index_copy_(0, dst_r, torch.where(m_r_1d, v_s, distill_state.act_valid.index_select(0, dst_r)))
+        dst_rand = ring_cap + ((distill_state.act_res_ptr_gpu + ar_k * stride_a) % res_cap)
+        is_growing = distill_state.act_res_size_gpu < res_cap
+        dst_r = torch.where(is_growing, dst_seq, dst_rand)
+        distill_state.act_x.index_copy_(0, dst_r, torch.where(m_r_2d, tx_r, distill_state.act_x.index_select(0, dst_r)))
+        distill_state.act_y.index_copy_(0, dst_r, torch.where(m_r_1d, ty_r, distill_state.act_y.index_select(0, dst_r)))
+        distill_state.act_fcg.index_copy_(0, dst_r, torch.where(m_r_1d, tf_r, distill_state.act_fcg.index_select(0, dst_r)))
+        distill_state.act_valid.index_copy_(0, dst_r, torch.where(m_r_1d, v_s.index_select(0, perm_r), distill_state.act_valid.index_select(0, dst_r)))
         if distill_state.act_ccd is not None:
-            distill_state.act_ccd.index_copy_(0, dst_r, torch.where(m_r_1d, tc_s, distill_state.act_ccd.index_select(0, dst_r)))
-        if distill_state.act_gate is not None and tg_s is not None:
-            distill_state.act_gate.index_copy_(0, dst_r, torch.where(m_r_1d, tg_s, distill_state.act_gate.index_select(0, dst_r)))
+            distill_state.act_ccd.index_copy_(0, dst_r, torch.where(m_r_1d, tc_r, distill_state.act_ccd.index_select(0, dst_r)))
+        if distill_state.act_gate is not None and tg_r is not None:
+            distill_state.act_gate.index_copy_(0, dst_r, torch.where(m_r_1d, tg_r, distill_state.act_gate.index_select(0, dst_r)))
         n_acc_r = m_r_1d.sum().to(torch.int64)
         n_res_add = torch.where(
-            distill_state.act_res_size_gpu < res_cap,
+            is_growing,
             n_acc_r,
             torch.zeros((), device=dev, dtype=torch.int64),
         )
-        distill_state.act_res_ptr_gpu.copy_((distill_state.act_res_ptr_gpu + n_res_add) % res_cap)
+        n_res_ptr_step = torch.where(
+            is_growing,
+            n_acc_r,
+            torch.full((), int(k_top) * int(stride_a), device=dev, dtype=torch.int64),
+        )
+        distill_state.act_res_ptr_gpu.copy_((distill_state.act_res_ptr_gpu + n_res_ptr_step) % res_cap)
         distill_state.act_res_size_gpu.copy_(torch.clamp(distill_state.act_res_size_gpu + n_res_add, max=res_cap))
     distill_state.act_seen_gpu.copy_(distill_state.act_seen_gpu + n_add)
 
@@ -2202,7 +2235,13 @@ def step_ossp_distilled_lightning(
             hit_i = (fl_i > 1.0e-14).to(torch.float32)
             ccd_norm_i = torch.clamp(ccd_i / 15.0, 0.0, 1.0)
 
-            is_act_i = (fl_i > 1.0e-14) & (mature_i > 0.5)
+            if strat_mask is not None:
+                _base_coh_m = strat_mask.to(device=dev, dtype=torch.bool).reshape(-1)[:n_t]
+            elif n_base_cohort is not None and 0 < int(n_base_cohort) < n_t:
+                _base_coh_m = torch.arange(n_t, device=dev) < int(n_base_cohort)
+            else:
+                _base_coh_m = torch.ones((n_t,), device=dev, dtype=torch.bool)
+            is_act_i = (fl_i > 1.0e-14) & (mature_i > 0.5) & _base_coh_m
             rand_key_i = torch.where(is_act_i, torch.rand_like(fl_i) + 1.0, torch.zeros_like(fl_i))
             top_key_i, top_idx_i = torch.topk(rand_key_i, k=_k_top_lt, dim=0)
             top_valid_i = (top_key_i > 0.5).to(torch.float32)

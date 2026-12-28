@@ -1717,6 +1717,7 @@ def _train_and_shadow_rad_distill_from_teachers(
     train_fn: Any,
     cloud_sw_inhomog_use: float | None = None,
     q_rad_lw_t: torch.Tensor | None = None,
+    is_strat_t: torch.Tensor | None = None,
 ) -> None:
     """Extract optically scaled features, shadow-eval, and train `rad_distill` on matched 1D-ICA targets."""
     m_tot = int(pres_t.shape[1])
@@ -1747,6 +1748,7 @@ def _train_and_shadow_rad_distill_from_teachers(
     qd_s = qd_t[:, tr_s] if qd_t is not None else None
     o3_s = o3_t[:, tr_s] if o3_t is not None else None
     ao_s = tuple(a[:, tr_s] for a in ao_t) if ao_t is not None else None
+    is_strat_s = is_strat_t[tr_s] if is_strat_t is not None else None
 
     x_rt, cp_rt_raw, s_inc_rt = extract_fn(
         pres_s, temp_s, dz_s, rho_s, qv_s, qc_s, qi_lw_s,
@@ -1803,6 +1805,7 @@ def _train_and_shadow_rad_distill_from_teachers(
             t_cell_idx_sub=(t_cell_sub_t[tr_s] if t_cell_sub_t is not None else None),
             step_count=step_count,
             mu0=mu0_s,
+            is_strat=is_strat_s,
         )
 
     cp_rt, cs_rt, tqr_rt, ts_rt = pack_fn(
@@ -1811,7 +1814,7 @@ def _train_and_shadow_rad_distill_from_teachers(
         qr_tgt, s1d_tgt, s1f_tgt, s2d_tgt, s2f_tgt, lwd_tgt, olr_tgt, asr_tgt,
         mu0=mu0_s,
     )
-    train_fn(rad_state, x_rt, cp_rt, cs_rt, tqr_rt, ts_rt, n_grad_steps=n_grad_steps)
+    train_fn(rad_state, x_rt, cp_rt, cs_rt, tqr_rt, ts_rt, n_grad_steps=n_grad_steps, is_strat_fresh=is_strat_s)
 
 
 # ---------------------------------------------------------------------------
@@ -4658,6 +4661,11 @@ def step_aoba_model(
                         train_fn=train_rad_student_online,
                         cloud_sw_inhomog_use=chi_rad_full,
                         q_rad_lw_t=q_rad_lw_t,
+                        is_strat_t=(
+                            _get_pool_strat_mask(pool, model.crm_distill, n_tr, dev_r).unsqueeze(1).expand(n_tr, n_crm_full).reshape(-1)
+                            if (pool is not None and model.crm_distill is not None)
+                            else None
+                        ),
                     )
 
                     if _r_ready:
@@ -9394,6 +9402,7 @@ def step_aoba_model(
                             ccn_aero_m3=(ccn_3d_s_i if ccn_3d_s_i is not None else ccn_a_s_i),
                             q_dust=q_dust_s_i,
                             inp_bc=inp_bc_s_i,
+                            k_top_crm=k_top_crm_sp,
                         )
                         thm_pls = athm_i + dt * qr_cp * (1.0 + C.RV_OVER_RD * aqv_i) / torch.clamp(ex_all, min=1.0e-3)
                         u_m, v_m, thm_m, qn_m, qke_m, _, kh_m, qv_m, qc_m, qi_m = step_mynn_level25(
@@ -9512,6 +9521,7 @@ def step_aoba_model(
                                 ccn_aero_m3=(ccn_3d_t_i if ccn_3d_t_i is not None else ccn_a_t_i),
                                 q_dust=q_dust_t_i,
                                 inp_bc=inp_bc_t_i,
+                                k_top_crm=k_top_crm_sp,
                             )
                             thm_plst = thm_tp + dt * qrad_tc * (1.0 + C.RV_OVER_RD * qv_tp) / torch.clamp(ex_tp, min=1.0e-3)
                             u_mt, v_mt, thm_mt, qn_mt, _, _, _, qv_mt, qc_mt, qi_mt = step_mynn_level25(
@@ -9974,6 +9984,7 @@ def step_aoba_model(
                         ccn_aero_m3=(ccn_3d_i if ccn_3d_i is not None else ccn_a_i),
                         q_dust=q_dust_i,
                         inp_bc=inp_bc_i,
+                        k_top_crm=k_top_crm_sp,
                     )
                     thm_pls = athm_i + dt * qr_cp * (1.0 + C.RV_OVER_RD * aqv_i) / torch.clamp(ex_all, min=1.0e-3)
                     qke_hi = cqke_mean_i
@@ -10042,6 +10053,7 @@ def step_aoba_model(
                         ),
                         q_dust=(q_dust_i[:, t_idx_i] if q_dust_i is not None else None),
                         inp_bc=(inp_bc_i[:, t_idx_i] if inp_bc_i is not None else None),
+                        k_top_crm=k_top_crm_sp,
                     )
                     thm_plst = thm_tp + dt * qrad_tc * (1.0 + C.RV_OVER_RD * qv_tp) / torch.clamp(ex_tp, min=1.0e-3)
                     u_mt, v_mt, thm_mt, qn_mt, _, _, _, qv_mt, qc_mt, qi_mt = step_mynn_level25(
@@ -10331,6 +10343,7 @@ def step_aoba_model(
                     ccn_aero_m3=(ccn_aero_3d if ccn_aero_3d is not None else ccn_aero_cell),
                     q_dust=(atmos.q_dust if (cfg.enable_dust and atmos.q_dust is not None) else None),
                     inp_bc=inp_bc_3d,
+                    k_top_crm=k_top_crm_sp,
                 )
                 thm_post_ls_sd = thm_pre_sd + dt * q_rad_cell_pre * (1.0 + C.RV_OVER_RD * qv_pre_sd) / torch.clamp(exner_all_sd, min=1.0e-3)
                 sparse_warmup_crm = (ny > 1 and nx > 1 and m_crm > 100_000)
@@ -10479,6 +10492,7 @@ def step_aoba_model(
                             ),
                             q_dust=(atmos.q_dust[:, t_idx] if (cfg.enable_dust and atmos.q_dust is not None) else None),
                             inp_bc=(inp_bc_3d[:, t_idx] if inp_bc_3d is not None else None),
+                            k_top_crm=k_top_crm_sp,
                         )
                         thm_post_ls_t = thm_t_pre + dt * q_rad_t_cell * (1.0 + C.RV_OVER_RD * qv_t_pre) / torch.clamp(exner_t_pre, min=1.0e-3)
                         (
@@ -11127,6 +11141,8 @@ def step_aoba_model(
                     _ug_stu = stu_out.get("u_gust")
                     if _has_stu_2d_cache and _qke_col_cache is not None:
                         _qke_col_cache.copy_(qke_mynn_sd)
+                        if getattr(crm, "qke", None) is not None and int(crm.qke.shape[0]) == int(qke_mynn_sd.shape[0]) and int(crm.qke.shape[1]) == int(qke_mynn_sd.shape[1]):
+                            crm.qke.copy_(qke_mynn_sd.unsqueeze(-1).unsqueeze(-1).expand_as(crm.qke))
                     if (
                         (not _need_full_stu_4d)
                         and _has_stu_2d_cache

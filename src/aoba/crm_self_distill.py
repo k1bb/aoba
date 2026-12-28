@@ -351,9 +351,16 @@ def extract_crm_distill_features(
     ccn_aero_m3: torch.Tensor | None = None,     # [nz, N] or [N] activated aerosol CCN [m^-3]
     q_dust: torch.Tensor | None = None,          # [nz, N] mineral dust mixing ratio [kg kg^-1]
     inp_bc: torch.Tensor | None = None,          # [nz, N] black-carbon INP enhancement factor [-]
+    k_top_crm: int | None = None,                # CRM rigid-lid level index (zeros LS forcing above)
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Build flat dimensionless map-free input `[N, 17*nz + 23]` plus `(exner, temp)` `[nz, N]`."""
     nz, n_col = rho_d.shape
+    # Enforce exact train/inference feature parity above the CRM rigid lid:
+    # teachers zero dthm_ls/dqn_ls for k >= k_top_crm, so students must see the exact same zeros.
+    if k_top_crm is not None and 0 < int(k_top_crm) < nz:
+        _k_mask_ls = (torch.arange(nz, device=dthm_ls.device, dtype=torch.int64) < int(k_top_crm)).to(dthm_ls.dtype).unsqueeze(1)
+        dthm_ls = dthm_ls * _k_mask_ls
+        dqn_ls = dqn_ls * _k_mask_ls
     if subgrid_struct is None:
         struct_mat = torch.zeros((n_col, _N_STRUCT_IN), device=rho_d.device, dtype=rho_d.dtype)
         if sub_org_qn_std is not None:
@@ -3176,7 +3183,7 @@ def train_student_online(
             and state.steps_seen >= state.warmup_steps
         )
         rt_src = state.shadow_metrics_gpu[0].detach() if use_shadow_eval else last_rthm.detach()
-        rq_src = state.shadow_metrics_gpu[2].detach() if use_shadow_eval else last_rqn.detach()
+        rq_src = state.shadow_metrics_gpu[2].detach() if use_shadow_eval else (last_rqn.detach() * 1.0e3)
         lv, rt, rq = torch.stack([last_loss.detach(), rt_src, rq_src]).cpu().tolist()
         if math.isfinite(lv) and math.isfinite(rt) and math.isfinite(rq):
             alpha = 0.2
@@ -3908,11 +3915,13 @@ def evaluate_crm_shadow_on_teachers(
             if tv is not None:
                 live_in.append(tv)
 
-        infer_net = state.ema_net if state.ema_net is not None else state.net
+        use_ema_sh = (state.ema_net is not None) and (int(state.steps_seen) >= int(state.warmup_steps))
+        infer_net = state.ema_net if use_ema_sh else state.net
         g_key = (
             "crm_shadow_eval",
             get_obj_cuda_graph_uid(state),
             get_obj_cuda_graph_uid(infer_net),
+            bool(use_ema_sh),
             n_t,
             int(x_t.shape[1]),
             int(rho_d.shape[0]),
@@ -3975,9 +3984,9 @@ def evaluate_crm_shadow_on_teachers(
 
     if valid_mask is not None and state.shadow_metrics_gpu is not None:
         _has_vm_any = valid_mask.to(device=res_sh[0].device, dtype=torch.bool).any()
-        state.shadow_metrics_gpu = torch.where(_has_vm_any, res_sh[0], state.shadow_metrics_gpu)
+        state.shadow_metrics_gpu = torch.where(_has_vm_any, res_sh[0], state.shadow_metrics_gpu).clone()
     else:
-        state.shadow_metrics_gpu = res_sh[0]
+        state.shadow_metrics_gpu = res_sh[0].clone()
     state.shadow_step = int(step_count)
     if _do_map:
         state.shadow_map_sum = res_sh[1]
@@ -4010,6 +4019,7 @@ def evaluate_rad_shadow_on_teachers(
     step_count: int = 0,
     max_eval_cols: int = 2048,
     mu0: torch.Tensor | None = None,
+    is_strat: torch.Tensor | None = None,  # [M_t] bool/float spatially stratified mask (excludes OOD tails)
 ) -> None:
     """Evaluate the pre-update radiation student in shadow mode on teacher RRTMGP/CKD subcolumns.
 
@@ -4037,6 +4047,8 @@ def evaluate_rad_shadow_on_teachers(
             t_cell_idx_sub = t_cell_idx_sub[sl]
         if mu0 is not None:
             mu0 = mu0[sl]
+        if is_strat is not None:
+            is_strat = is_strat[sl]
 
     # Skip CUDA Graph capture because radiation shadow evaluation runs on varying mature subcolumn counts (<= 2048)
     out_s, unc_s = predict_rad_student_columns(
@@ -4046,12 +4058,18 @@ def evaluate_rad_shadow_on_teachers(
 
     # --- 1. Host Atmosphere radiative fidelity (TOA + cp-weighted column heating) ---
     d_olr = out_s["olr"] - olr_t
-    rad_rmse_olr = torch.sqrt(torch.clamp((d_olr * d_olr).mean(), min=0.0))
-    rad_bias_olr = d_olr.mean()
-
     d_asr = out_s["asr"] - asr_t
-    rad_rmse_asr = torch.sqrt(torch.clamp((d_asr * d_asr).mean(), min=0.0))
-    rad_bias_asr = d_asr.mean()
+    if is_strat is not None:
+        _sm_raw = (is_strat.to(device=d_olr.device, dtype=torch.bool)).to(d_olr.dtype)
+        _sm_cnt = _sm_raw.sum()
+        _w_st = torch.where(_sm_cnt > 0.5, _sm_raw / torch.clamp(_sm_cnt, min=1.0), torch.full_like(d_olr, 1.0 / max(int(d_olr.numel()), 1)))
+    else:
+        _w_st = torch.full_like(d_olr, 1.0 / max(int(d_olr.numel()), 1))
+    rad_rmse_olr = torch.sqrt(torch.clamp((_w_st * d_olr * d_olr).sum(), min=0.0))
+    rad_bias_olr = (_w_st * d_olr).sum()
+
+    rad_rmse_asr = torch.sqrt(torch.clamp((_w_st * d_asr * d_asr).sum(), min=0.0))
+    rad_bias_asr = (_w_st * d_asr).sum()
 
     w_cp = cp_rt / torch.clamp(cp_rt.sum(), min=1.0)
     d_qr = (out_s["q_rad"] - q_rad_t) * C.SECONDS_PER_DAY
@@ -4509,6 +4527,7 @@ class GPURadReplayBuffer:
         self.tgt_qrad = torch.zeros((self.capacity, self.nz), device=device, dtype=torch.float32)
         # Scalar flux targets: [sw1_dir, sw1_dif, sw2_dir, sw2_dif, lw_dn, olr, asr]
         self.tgt_s = torch.zeros((self.capacity, 7), device=device, dtype=torch.float32)
+        self.is_strat = torch.ones((self.capacity,), device=device, dtype=torch.bool)
 
     @property
     def size(self) -> int:
@@ -4539,6 +4558,8 @@ class GPURadReplayBuffer:
             "tgt_qrad_res": self.tgt_qrad[rc : rc + r1].detach().cpu(),
             "tgt_s_ring": self.tgt_s[:r0].detach().cpu(),
             "tgt_s_res": self.tgt_s[rc : rc + r1].detach().cpu(),
+            "is_strat_ring": self.is_strat[:r0].detach().cpu(),
+            "is_strat_res": self.is_strat[rc : rc + r1].detach().cpu(),
         }
 
     @torch.no_grad()
@@ -4557,12 +4578,20 @@ class GPURadReplayBuffer:
             self.ctx_s[:r0].copy_(sd["ctx_s_ring"][:r0].to(device=self.device, dtype=self.ctx_s.dtype))
             self.tgt_qrad[:r0].copy_(sd["tgt_qrad_ring"][:r0].to(device=self.device, dtype=self.tgt_qrad.dtype))
             self.tgt_s[:r0].copy_(sd["tgt_s_ring"][:r0].to(device=self.device, dtype=self.tgt_s.dtype))
+            if "is_strat_ring" in sd and isinstance(sd["is_strat_ring"], torch.Tensor):
+                self.is_strat[:r0].copy_(sd["is_strat_ring"][:r0].to(device=self.device, dtype=torch.bool))
+            else:
+                self.is_strat[:r0].fill_(True)
         if r1 > 0:
             self.x[rc : rc + r1].copy_(sd["x_res"][:r1].to(device=self.device, dtype=self.x.dtype))
             self.cp_layer[rc : rc + r1].copy_(sd["cp_res"][:r1].to(device=self.device, dtype=self.cp_layer.dtype))
             self.ctx_s[rc : rc + r1].copy_(sd["ctx_s_res"][:r1].to(device=self.device, dtype=self.ctx_s.dtype))
             self.tgt_qrad[rc : rc + r1].copy_(sd["tgt_qrad_res"][:r1].to(device=self.device, dtype=self.tgt_qrad.dtype))
             self.tgt_s[rc : rc + r1].copy_(sd["tgt_s_res"][:r1].to(device=self.device, dtype=self.tgt_s.dtype))
+            if "is_strat_res" in sd and isinstance(sd["is_strat_res"], torch.Tensor):
+                self.is_strat[rc : rc + r1].copy_(sd["is_strat_res"][:r1].to(device=self.device, dtype=torch.bool))
+            else:
+                self.is_strat[rc : rc + r1].fill_(True)
         self.ring_size = r0
         self.res_size = r1
         self.write_ptr = int(sd.get("write_ptr", r0)) % max(self.ring_cap, 1)
@@ -4576,13 +4605,37 @@ class GPURadReplayBuffer:
         self,
         x: torch.Tensor,          # [B, d_in]
         cp_layer: torch.Tensor,   # [B, nz]
-        ctx_s: torch.Tensor,      # [B, 7]
+        ctx_s: torch.Tensor,      # [B, 8]
         tgt_qrad: torch.Tensor,   # [B, nz]
         tgt_s: torch.Tensor,      # [B, 7]
+        is_strat: torch.Tensor | None = None,  # [B] bool mask (True=spatially stratified, False=OOD tail)
     ) -> None:
         b = int(x.shape[0])
         if b == 0:
             return
+        # Guard permanent reservoir & ring against any non-finite subcolumns (NaN/Inf).
+        fin = (
+            torch.isfinite(x).all(dim=1)
+            & torch.isfinite(cp_layer).all(dim=1)
+            & torch.isfinite(ctx_s).all(dim=1)
+            & torch.isfinite(tgt_qrad).all(dim=1)
+            & torch.isfinite(tgt_s).all(dim=1)
+        )
+        if not bool(fin.any().item()):
+            return
+        is_strat_b = (
+            is_strat.to(device=x.device, dtype=torch.bool).reshape(-1)
+            if is_strat is not None
+            else torch.ones((b,), device=x.device, dtype=torch.bool)
+        )
+        if not bool(fin.all().item()):
+            x = x[fin]
+            cp_layer = cp_layer[fin]
+            ctx_s = ctx_s[fin]
+            tgt_qrad = tgt_qrad[fin]
+            tgt_s = tgt_s[fin]
+            is_strat_b = is_strat_b[fin]
+            b = int(x.shape[0])
         # Uniform random shuffle BEFORE splitting ring vs reservoir so OOD tail columns
         # never concentrate in the long-horizon reservoir.
         perm = torch.randperm(b, device=self.device)
@@ -4591,6 +4644,7 @@ class GPURadReplayBuffer:
         ctx_s = ctx_s.index_select(0, perm)
         tgt_qrad = tgt_qrad.index_select(0, perm)
         tgt_s = tgt_s.index_select(0, perm)
+        is_strat_b = is_strat_b.index_select(0, perm)
         # Resolution-invariant steady-state replay horizon: once the ring is warmed up (>= 4096),
         # cap single-step push to 128 randomly subsampled teacher columns so Glevel-5/6 (160-640
         # teachers/step) retain a multi-day recency ring (~4+ days across 8+ cohort rotations)
@@ -4601,6 +4655,7 @@ class GPURadReplayBuffer:
             ctx_s = ctx_s[:128]
             tgt_qrad = tgt_qrad[:128]
             tgt_s = tgt_s[:128]
+            is_strat_b = is_strat_b[:128]
             b = 128
         if b > self.ring_cap:
             x = x[: self.ring_cap]
@@ -4608,6 +4663,7 @@ class GPURadReplayBuffer:
             ctx_s = ctx_s[: self.ring_cap]
             tgt_qrad = tgt_qrad[: self.ring_cap]
             tgt_s = tgt_s[: self.ring_cap]
+            is_strat_b = is_strat_b[: self.ring_cap]
             b = int(x.shape[0])
 
         x_f16 = torch.clamp(x, -100.0, 100.0).to(torch.float16)
@@ -4618,19 +4674,29 @@ class GPURadReplayBuffer:
         self.ctx_s[idx_ring] = ctx_s[:n_ring]
         self.tgt_qrad[idx_ring] = tgt_qrad[:n_ring]
         self.tgt_s[idx_ring] = tgt_s[:n_ring]
+        self.is_strat[idx_ring] = is_strat_b[:n_ring]
         self.write_ptr = (self.write_ptr + n_ring) % self.ring_cap
         self.ring_size = min(self.ring_cap, self.ring_size + n_ring)
 
-        n_res = min(b - n_ring, self.res_cap)
+        # Restrict long-horizon reservoir strictly to spatially stratified (non-OOD) rows
+        res_cand_mask = is_strat_b[n_ring:]
+        n_res_cand = int(res_cand_mask.sum().item()) if int(res_cand_mask.numel()) > 0 else 0
+        n_res = min(n_res_cand, self.res_cap)
         if n_res > 0 and self.res_cap > 0:
+            x_rc = x_f16[n_ring:][res_cand_mask]
+            cp_rc = cp_layer[n_ring:][res_cand_mask]
+            cs_rc = ctx_s[n_ring:][res_cand_mask]
+            tqr_rc = tgt_qrad[n_ring:][res_cand_mask]
+            ts_rc = tgt_s[n_ring:][res_cand_mask]
             if self.res_size < self.res_cap:
                 take = min(n_res, self.res_cap - self.res_size)
                 idx_r = torch.arange(self.res_size, self.res_size + take, device=self.device) + self.ring_cap
-                self.x[idx_r] = x_f16[n_ring : n_ring + take]
-                self.cp_layer[idx_r] = cp_layer[n_ring : n_ring + take]
-                self.ctx_s[idx_r] = ctx_s[n_ring : n_ring + take]
-                self.tgt_qrad[idx_r] = tgt_qrad[n_ring : n_ring + take]
-                self.tgt_s[idx_r] = tgt_s[n_ring : n_ring + take]
+                self.x[idx_r] = x_rc[:take]
+                self.cp_layer[idx_r] = cp_rc[:take]
+                self.ctx_s[idx_r] = cs_rc[:take]
+                self.tgt_qrad[idx_r] = tqr_rc[:take]
+                self.tgt_s[idx_r] = ts_rc[:take]
+                self.is_strat[idx_r] = True
                 self.res_size += take
             else:
                 idx_r = self.ring_cap + _replay_stride_indices(
@@ -4639,16 +4705,22 @@ class GPURadReplayBuffer:
                 self.res_ptr = (self.res_ptr + n_res * self.res_stride) % self.res_cap
                 p_acc = max(min(1.0, float(self.res_cap) / float(max(self.res_seen + n_res, 1))), 0.02)
                 accept = torch.rand((n_res,), device=self.device) < p_acc
-                _reservoir_blend(self.x, idx_r, x_f16[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.cp_layer, idx_r, cp_layer[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.ctx_s, idx_r, ctx_s[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.tgt_qrad, idx_r, tgt_qrad[n_ring : n_ring + n_res], accept)
-                _reservoir_blend(self.tgt_s, idx_r, tgt_s[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.x, idx_r, x_rc[:n_res], accept)
+                _reservoir_blend(self.cp_layer, idx_r, cp_rc[:n_res], accept)
+                _reservoir_blend(self.ctx_s, idx_r, cs_rc[:n_res], accept)
+                _reservoir_blend(self.tgt_qrad, idx_r, tqr_rc[:n_res], accept)
+                _reservoir_blend(self.tgt_s, idx_r, ts_rc[:n_res], accept)
+                self.is_strat[idx_r] = True
             self.res_seen += n_res
 
         self.total_seen += b
 
-    def sample(self, batch_size: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def sample(
+        self,
+        batch_size: int,
+        *,
+        return_strat: bool = False,
+    ) -> tuple[torch.Tensor, ...]:
         # Always sample exact `batch_size` (with replacement when buffer is still filling)
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
         n = max(int(batch_size), 1)
@@ -4666,13 +4738,16 @@ class GPURadReplayBuffer:
             idx = torch.randint(0, self.ring_size, (n,), device=self.device)
         else:
             idx = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n,), device=self.device)
-        return (
+        out = (
             self.x.index_select(0, idx).to(torch.float32),
             self.cp_layer.index_select(0, idx),
             self.ctx_s.index_select(0, idx),
             self.tgt_qrad.index_select(0, idx),
             self.tgt_s.index_select(0, idx),
         )
+        if return_strat:
+            return (*out, self.is_strat.index_select(0, idx))
+        return out
 
 
 @dataclass
@@ -4822,6 +4897,7 @@ def _compute_rad_distill_loss(
     tgt_s: torch.Tensor,      # [B, 7] [W m^-2]
     cp_layer: torch.Tensor,   # [nz, B]
     pred_both: dict[str, torch.Tensor] | None = None,
+    strat_mask: torch.Tensor | None = None,  # [B] bool/float unbiased stratified mask
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Multi-scale heating-rate + TOA/surface flux loss across both epistemic heads (batched)."""
     if pred_both is None:
@@ -4842,18 +4918,25 @@ def _compute_rad_distill_loss(
     # Strictly proper MSE scoring (eliminates Huber conditional-median bias on extreme clouds/heating)
     # balanced between mass-weighted column heating and TOA/surface fluxes.
     b_loc = int(tgt_s.shape[0])
+    if strat_mask is not None:
+        _sm_r = (strat_mask.to(device=tgt_s.device, dtype=torch.bool).reshape(-1)).to(tgt_s.dtype)
+        _sm_s = _sm_r.sum()
+        _use_sm = _sm_s >= 4.0
+        _w_sm = torch.where(_use_sm, _sm_r / torch.clamp(_sm_s, min=1.0), torch.full_like(_sm_r, 1.0 / max(b_loc, 1)))
+    else:
+        _w_sm = torch.full((b_loc,), 1.0 / max(b_loc, 1), device=tgt_s.device, dtype=tgt_s.dtype)
     qr_err = qr_p2 - qr_t2
     l_qr_unif = F.mse_loss(qr_p2, qr_t2)
     l_qr_mass = (cp_w2 * qr_err.square()).sum(dim=0).mean()
-    # Per-head mean-squared-bias terms prevent head_a and head_b from anti-correlating.
+    # Per-head mean-squared-bias terms (restricted to stratified non-OOD rows) prevent head_a/b anti-correlation.
     l_qr_mean = (
         0.5 * (
-            (cp_w2[:, :b_loc] * qr_err[:, :b_loc]).sum(dim=0).mean().square()
-            + (cp_w2[:, b_loc:] * qr_err[:, b_loc:]).sum(dim=0).mean().square()
+            ((cp_w2[:, :b_loc] * qr_err[:, :b_loc]).sum(dim=0) * _w_sm).sum().square()
+            + ((cp_w2[:, b_loc:] * qr_err[:, b_loc:]).sum(dim=0) * _w_sm).sum().square()
         ) * 4.0
         + 0.5 * (
-            qr_err[:, :b_loc].mean(dim=1).square().mean()
-            + qr_err[:, b_loc:].mean(dim=1).square().mean()
+            (qr_err[:, :b_loc] * _w_sm.unsqueeze(0)).sum(dim=1).square().mean()
+            + (qr_err[:, b_loc:] * _w_sm.unsqueeze(0)).sum(dim=1).square().mean()
         ) * 0.2
     )
 
@@ -4865,9 +4948,10 @@ def _compute_rad_distill_loss(
     w_s = _cached_loss_weights("rad_scal_v7", (2.0, 2.0, 2.0, 2.0, 16.0, 6.0, 6.0), (1, 7), tgt_s.device, tgt_s.dtype)
     sp_err = sp2 - st2
     l_scal = (sp_err.square() * w_s).mean(dim=0).sum() * 100.0
+    _w_sm2 = _w_sm.unsqueeze(1)
     l_scal_mean = (
         0.5 * (
-            (sp_err[:b_loc].mean(dim=0).square() + sp_err[b_loc:].mean(dim=0).square())
+            ((sp_err[:b_loc] * _w_sm2).sum(dim=0).square() + (sp_err[b_loc:] * _w_sm2).sum(dim=0).square())
             * w_s.squeeze(0)
         ).sum() * 200.0
     )
@@ -4917,9 +5001,15 @@ def train_rad_student_online(
     *,
     n_grad_steps: int = 3,
     batch_size: int = 512,
+    is_strat_fresh: torch.Tensor | None = None,
 ) -> None:
     """Push fresh teacher ICA radiation pairs to GPU replay buffer and run online AdamW updates."""
-    state.replay.push(x_fresh, cp_fresh, ctx_s_fresh, tgt_qr_fresh, tgt_s_fresh)
+    _sf = (
+        is_strat_fresh.to(device=x_fresh.device, dtype=torch.bool).reshape(-1)
+        if is_strat_fresh is not None
+        else torch.ones((int(x_fresh.shape[0]),), device=x_fresh.device, dtype=torch.bool)
+    )
+    state.replay.push(x_fresh, cp_fresh, ctx_s_fresh, tgt_qr_fresh, tgt_s_fresh, is_strat=_sf)
     # On restart resume (`steps_seen >= warmup_steps`), refill the empty GPU replay buffer with
     # globally diverse teacher samples before running AdamW updates on pretrained weights.
     min_replay = 2048 if (state.steps_seen >= state.warmup_steps and state.replay.capacity >= 4096) else 64
@@ -4985,7 +5075,7 @@ def train_rad_student_online(
     amp_dtype = None
 
     def _one_rad_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
-        xb_i, cpb_i, csb_i, tqb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
+        xb_i, cpb_i, csb_i, tqb_i, tsb_i, smb_i = inp[0], inp[1], inp[2], inp[3], inp[4], inp[5]
         if amp_dtype is not None:
             with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
                 qa_raw, sa_raw, qb_raw, sb_raw = state.net(xb_i)
@@ -5005,7 +5095,7 @@ def train_rad_student_online(
             t_col_max=t_max_b.repeat(2),
         )
         loss_i, r_olr_i, r_asr_i = _compute_rad_distill_loss(
-            None, None, tqb_i, tsb_i, cpb_i, pred_both=pred_both,
+            None, None, tqb_i, tsb_i, cpb_i, pred_both=pred_both, strat_mask=smb_i,
         )
         # Gauge-fix the constant-shift nullspace of column radiative flux-divergence closure
         loss_i = loss_i + 0.005 * (qa_raw.mean(dim=-1).square().mean() + qb_raw.mean(dim=-1).square().mean())
@@ -5034,14 +5124,15 @@ def train_rad_student_online(
     _prev_grad_updates = int(state.grad_updates)
     for _ in range(n_steps):
         f_idx = torch.randint(0, b_fresh, (half_b,), device=x_fresh.device)
-        xr, cpr, csr, tqr, tsr = state.replay.sample(eff_batch - half_b)
+        xr, cpr, csr, tqr, tsr, smr = state.replay.sample(eff_batch - half_b, return_strat=True)
         xb = torch.cat([x_fresh[f_idx], xr], dim=0)
         cpb = torch.cat([cp_fresh[f_idx], cpr], dim=0).transpose(0, 1).contiguous()  # [nz, B]
         csb = torch.cat([ctx_s_fresh[f_idx], csr], dim=0)
         tqb = torch.cat([tgt_qr_fresh[f_idx], tqr], dim=0).transpose(0, 1).contiguous()  # [nz, B]
         tsb = torch.cat([tgt_s_fresh[f_idx], tsr], dim=0)
+        smb = torch.cat([_sf[f_idx], smr], dim=0)
 
-        step_in = [xb, cpb, csb, tqb, tsb]
+        step_in = [xb, cpb, csb, tqb, tsb, smb]
         if use_cg_rad:
             g_key = ("rad_ml_train", get_obj_cuda_graph_uid(state.net), int(xb.shape[0]), int(xb.shape[1]), int(cpb.shape[0]))
             loss, r_olr, r_asr = run_cuda_graph_train_step(

@@ -819,11 +819,14 @@ def test_ossp_lightning_unbiased_poisson_expectation_and_base_cohort() -> None:
         precomputed_teacher_out=(fake_diag, None), n_base_cohort=2,
     )
     ring_cap = st.all_x.shape[0] // 2
-    assert st.all_valid[:2].sum().item() == pytest.approx(2.0)
-    assert st.all_valid[2].item() == pytest.approx(0.0)
-    assert st.all_valid[ring_cap].item() == pytest.approx(0.0)
-    assert st.all_fl[2].item() == pytest.approx(5.0e-12 / LIGHTNING_FLASH_LOG_SCALE, rel=1e-4)
-    assert st.all_fl[ring_cap].item() == pytest.approx(8.0e-12 / LIGHTNING_FLASH_LOG_SCALE, rel=1e-4)
+    n_ring_in = int(st.all_ring_size)
+    n_res_in = int(st.all_res_size)
+    # Shuffled ring holds 3 slots; permanent reservoir strictly admits only valid (base-cohort) rows
+    assert n_ring_in == 3
+    assert st.all_valid[:n_ring_in].sum().item() + st.all_valid[ring_cap : ring_cap + n_res_in].sum().item() == pytest.approx(2.0)
+    if n_res_in > 0:
+        assert bool((st.all_valid[ring_cap : ring_cap + n_res_in] > 0.5).all().item())
+        assert st.all_fl[ring_cap : ring_cap + n_res_in].sum().item() == pytest.approx(0.0)
     assert st.act_valid[: st.act_x.shape[0] // 2].sum().item() == pytest.approx(0.0)
     assert st.act_valid[st.act_x.shape[0] // 2 :].sum().item() == pytest.approx(0.0)
 

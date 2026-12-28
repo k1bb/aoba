@@ -449,12 +449,30 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
 
 
 def _ossp_forcing_signature(cfg: AOBAConfig) -> dict[str, Any]:
-    """Return compact GHG/aerosol/SST forcing signature for OSSP forcing-shift detection."""
+    """Return compact GHG/aerosol/solar/orbital/volcanic/SST forcing signature for OSSP forcing-shift detection."""
     return {
         "co2_ppmv": float(getattr(cfg, "co2_ppmv", 284.317)),
         "ch4_ppmv": float(getattr(cfg, "ch4_ppmv", 0.80825)),
         "n2o_ppmv": float(getattr(cfg, "n2o_ppmv", 0.27302)),
+        "cfc12eq_ppbv": float(getattr(cfg, "cfc12eq_ppbv", 0.0)),
+        "co2_mode": str(getattr(cfg, "co2_mode", "constant")),
+        "co2_scenario": str(getattr(cfg, "co2_scenario", "")),
+        "ghg_mode": str(getattr(cfg, "ghg_mode", "constant")),
+        "ghg_scenario": str(getattr(cfg, "ghg_scenario", "")),
         "anthro_aerosol_scenario": str(getattr(cfg, "anthro_aerosol_scenario", "constant_1850")),
+        "enable_anthro_aerosols": bool(getattr(cfg, "enable_anthro_aerosols", True)),
+        "enable_aerosol_rad_forcing": bool(getattr(cfg, "enable_aerosol_rad_forcing", True)),
+        "enable_volcanic_aerosols": bool(getattr(cfg, "enable_volcanic_aerosols", False)),
+        "volcanic_mode": str(getattr(cfg, "volcanic_mode", "")),
+        "volcanic_so2_tg": float(getattr(cfg, "volcanic_so2_tg", 0.0)),
+        "sai_so2_tg_yr": float(getattr(cfg, "sai_so2_tg_yr", 0.0)),
+        "solar_constant": float(getattr(cfg, "solar_constant", 1361.0)),
+        "enable_solar_cycle": bool(getattr(cfg, "enable_solar_cycle", False)),
+        "solar_mode": str(getattr(cfg, "solar_mode", "")),
+        "obliquity_deg": float(getattr(cfg, "obliquity_deg", 23.44)),
+        "eccentricity": float(getattr(cfg, "eccentricity", 0.0167)),
+        "perihelion_deg": float(getattr(cfg, "perihelion_deg", 102.9)),
+        "insolation_mode": str(getattr(cfg, "insolation_mode", "")),
         "amip_sst_offset_k": float(getattr(cfg, "amip_sst_offset_k", 0.0)),
     }
 
@@ -468,6 +486,8 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
     turb = cur.get("turbulence", {})
     rad = cur.get("radiation", {})
     lgt = cur.get("lightning", {})
+    dust = cur.get("dust", {})
+    fund = cur.get("constants", {}) if isinstance(cur.get("constants"), dict) else {}
     crm_sig: dict[str, Any] = {
         "crm_nx": int(getattr(cfg, "crm_nx", 0)),
         "crm_ny": int(getattr(cfg, "crm_ny", 0)),
@@ -479,23 +499,35 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
         "enable_conv_cmt": bool(getattr(cfg, "enable_conv_cmt", True)),
         "cmt_pg_factor": float(getattr(cfg, "cmt_pg_factor", 0.4)),
         "enable_2d_crm_cmt": bool(getattr(cfg, "enable_2d_crm_cmt", False)),
+        "enable_microsurface_24": bool(getattr(cfg, "enable_microsurface_24", False)),
         "crm_orientation_mode": str(getattr(cfg, "crm_orientation_mode", "shear")),
+        "planet_preset": str(getattr(cfg, "planet_preset", "earth")),
     }
     crm_sig.update(mp)
     crm_sig.update(turb)
+    for k in ("gravity", "r_d", "cp_d", "r_v", "l_v0", "l_f0", "t_freeze", "t_ice_all", "t_liq_all", "omega"):
+        if k in fund:
+            crm_sig[k] = fund[k]
 
     rad_sig: dict[str, Any] = {
+        "crm_dx": float(getattr(cfg, "crm_dx", 0.0)),
         "rad_scheme": str(getattr(cfg, "rad_scheme", "")),
+        "microphysics_scheme": str(getattr(cfg, "microphysics_scheme", "")),
         "enable_rad_3d_tica": bool(getattr(cfg, "enable_rad_3d_tica", True)),
         "o3_lw_coupling": bool(getattr(cfg, "o3_lw_coupling", True)),
         "re_liq_um": float(getattr(cfg, "re_liq_um", 10.8)),
         "re_ice_um": float(getattr(cfg, "re_ice_um", 44.0)),
         "cloud_sw_inhomog": float(getattr(cfg, "cloud_sw_inhomog", 0.84)),
+        "planet_preset": str(getattr(cfg, "planet_preset", "earth")),
     }
     rad_sig.update(rad)
+    rad_sig.update({f"dust_{dk}": dv for dk, dv in dust.items() if "k_ext" in dk or "ssa" in dk or "k_abs" in dk})
     for k in ("liq_disp_kappa", "re_liq_min_um", "re_liq_max_um", "re_ice_min_um", "re_ice_max_um"):
         if k in mp:
             rad_sig[k] = mp[k]
+    for k in ("cp_d", "stefan_boltzmann", "o2_mixing_ratio"):
+        if k in fund:
+            rad_sig[k] = fund[k]
 
     lgt_sig: dict[str, Any] = {
         "crm_nx": int(getattr(cfg, "crm_nx", 0)),
@@ -506,6 +538,7 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
         "microphysics_scheme": str(getattr(cfg, "microphysics_scheme", "")),
     }
     lgt_sig.update(lgt)
+    lgt_sig.update({f"mp_{mk}": mv for mk, mv in mp.items()})
     return {"crm": crm_sig, "rad": rad_sig, "lightning": lgt_sig}
 
 
@@ -516,7 +549,7 @@ def _is_physics_shifted(old_sig: Any, new_sig: dict[str, Any]) -> list[str]:
     changed: list[str] = []
     for k, nv in new_sig.items():
         if k not in old_sig:
-            changed.append(k)
+            # Backward compatibility: skip newly added signature keys absent from older checkpoints
             continue
         ov = old_sig[k]
         if isinstance(nv, bool) or isinstance(ov, bool):
@@ -535,23 +568,41 @@ def _is_physics_shifted(old_sig: Any, new_sig: dict[str, Any]) -> list[str]:
 
 
 def _is_ossp_forcing_shifted(old_sig: Any, cfg: AOBAConfig) -> bool:
-    """Return True when GHG, aerosol scenario, or prescribed SST offset shifted meaningfully."""
+    """Return True when GHG, aerosol, solar, orbital, volcanic, or SST forcing shifted meaningfully."""
     if not isinstance(old_sig, dict):
         return False
     co2_old = max(float(old_sig.get("co2_ppmv", 284.317)), 1.0)
     co2_new = max(float(getattr(cfg, "co2_ppmv", 284.317)), 1.0)
     ch4_old = max(float(old_sig.get("ch4_ppmv", 0.80825)), 1.0e-3)
     ch4_new = max(float(getattr(cfg, "ch4_ppmv", 0.80825)), 1.0e-3)
+    n2o_old = max(float(old_sig.get("n2o_ppmv", 0.27302)), 1.0e-3)
+    n2o_new = max(float(getattr(cfg, "n2o_ppmv", 0.27302)), 1.0e-3)
     aer_old = str(old_sig.get("anthro_aerosol_scenario", "constant_1850"))
     aer_new = str(getattr(cfg, "anthro_aerosol_scenario", "constant_1850"))
     sst_old = float(old_sig.get("amip_sst_offset_k", 0.0))
     sst_new = float(getattr(cfg, "amip_sst_offset_k", 0.0))
-    return (
+    if (
         abs(math.log(co2_new / co2_old)) > 0.05
         or aer_new != aer_old
         or abs(math.log(ch4_new / ch4_old)) > 0.10
+        or ("n2o_ppmv" in old_sig and abs(math.log(n2o_new / n2o_old)) > 0.10)
         or abs(sst_new - sst_old) > 0.5
-    )
+    ):
+        return True
+    # Check extended forcing keys ONLY when present in old_sig (backward compatible with 5-key restarts)
+    for sk in ("co2_mode", "co2_scenario", "ghg_mode", "ghg_scenario", "volcanic_mode", "solar_mode", "insolation_mode"):
+        if sk in old_sig and str(old_sig[sk]) != str(getattr(cfg, sk, "")):
+            return True
+    for bk in ("enable_anthro_aerosols", "enable_aerosol_rad_forcing", "enable_volcanic_aerosols", "enable_solar_cycle"):
+        if bk in old_sig and bool(old_sig[bk]) != bool(getattr(cfg, bk, False)):
+            return True
+    for fk, tol in (
+        ("cfc12eq_ppbv", 0.05), ("volcanic_so2_tg", 0.5), ("sai_so2_tg_yr", 0.5),
+        ("solar_constant", 1.0), ("obliquity_deg", 0.2), ("eccentricity", 0.005), ("perihelion_deg", 5.0),
+    ):
+        if fk in old_sig and abs(float(old_sig[fk]) - float(getattr(cfg, fk, 0.0))) > tol:
+            return True
+    return False
 
 
 def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] | None = None) -> None:
@@ -740,6 +791,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "crm": _pub_dict_cpu(model.sparse_crm_pool.crm),
                 "q_rad": model.sparse_crm_pool.q_rad.detach().cpu(),
                 "slot_cell_ids": model.sparse_crm_pool.slot_cell_ids.detach().cpu(),
+                "slot_age_cpu": (
+                    model.sparse_crm_pool.slot_age_cpu.detach().cpu()
+                    if isinstance(getattr(model.sparse_crm_pool, "slot_age_cpu", None), torch.Tensor)
+                    else None
+                ),
                 "ny_full": int(model.sparse_crm_pool.ny_full),
                 "nx_full": int(model.sparse_crm_pool.nx_full),
                 "n_pool": int(model.sparse_crm_pool.n_pool),
@@ -2228,6 +2284,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 )
             else:
                 _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
+                if getattr(model.lightning_distill, "opt", None) is not None and model.lightning_distill.opt.param_groups:
+                    model.lightning_distill._last_lr = float(model.lightning_distill.opt.param_groups[0]["lr"])
                 for _lk in ("slot_cell_ids", "slot_dwell_age"):
                     _lv = ck_ld.get(_lk)
                     if isinstance(_lv, torch.Tensor):
@@ -2745,14 +2803,19 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
 
         def _load_ossp_net_warm(net_mod: Any, sd_raw: dict[str, Any], dev_t: torch.device) -> tuple[bool, bool]:
             cur_sd = net_mod.state_dict()
+            cur_keys = set(cur_sd.keys())
+            raw_keys = set(sd_raw.keys())
+            unexpected = raw_keys - cur_keys
+            missing = cur_keys - raw_keys
+            if unexpected or not missing.issubset(_ALLOWED_NEW_CLOS_KEYS):
+                return False, bool(missing)
             sd_dev = {}
             for _k, _v in sd_raw.items():
-                if _k in cur_sd and isinstance(_v, torch.Tensor) and tuple(_v.shape) != tuple(cur_sd[_k].shape):
+                if isinstance(_v, torch.Tensor) and tuple(_v.shape) != tuple(cur_sd[_k].shape):
                     return False, False
                 sd_dev[_k] = _v.to(device=dev_t) if isinstance(_v, torch.Tensor) else _v
-            missing, unexpected = net_mod.load_state_dict(sd_dev, strict=False)
-            ok = (not unexpected) and set(missing).issubset(_ALLOWED_NEW_CLOS_KEYS)
-            return ok, bool(missing)
+            net_mod.load_state_dict(sd_dev, strict=False)
+            return True, bool(missing)
 
         def _is_forcing_shifted(old_sig: Any) -> bool:
             return _is_ossp_forcing_shifted(old_sig, model.cfg)
@@ -2836,10 +2899,10 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             if ck_cd.get("replay_state") is not None:
                                 model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
                             if _is_forcing_shifted(ck_cd.get("forcing_sig")):
-                                model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.45)
+                                model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.85)
                                 print(
                                     "  [OSSP Forcing Shift] Detected GHG/aerosol forcing change on CRM resume: "
-                                    "retained converged recency ring/reservoir/weights and raised ema_val_rmse_thm to >= 0.45.",
+                                    "retained converged recency ring/reservoir/weights and raised ema_val_rmse_thm to >= 0.85.",
                                     flush=True,
                                 )
                             if not _miss_c:
@@ -2966,6 +3029,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             and int(_s_rd.get("closure_version", -1)) == _cur_rad_ver
                             and int(_s_rd.get("grad_updates", 0)) >= 1000
                             and float(_s_rd.get("ema_val_rmse_olr", 99.0)) <= 6.0
+                            and not _is_forcing_shifted(_s_rd.get("forcing_sig"))
+                            and not _is_physics_shifted(_s_rd.get("physics_sig"), _cur_phys_sigs["rad"])
                             and isinstance(_s_rd.get("net_state"), dict)
                         ):
                             _rd_h.net.load_state_dict({k: v.to(device=device) for k, v in _s_rd["net_state"].items()}, strict=False)
@@ -3012,6 +3077,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             and isinstance(_s_ld, dict)
                             and int(_s_ld.get("lgt_version", 1)) == int(__import__("aoba.lightning_explicit", fromlist=["LIGHTNING_DISTILL_VERSION"]).LIGHTNING_DISTILL_VERSION)
                             and int(_s_ld.get("grad_updates", 0)) >= 200
+                            and not _is_forcing_shifted(_s_ld.get("forcing_sig"))
+                            and not _is_physics_shifted(_s_ld.get("physics_sig"), _cur_phys_sigs["lightning"])
                             and isinstance(_s_ld.get("net_state"), dict)
                         ):
                             _ld_h.net.load_state_dict({k: v.to(device=device) for k, v in _s_ld["net_state"].items()}, strict=False)
@@ -3068,6 +3135,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     else:
                         _sp_sids = torch.full_like(_sp_sids, -1)
                 pool_dst.slot_cell_ids = _sp_sids.to(device=device, dtype=torch.int64)
+                _sp_age = ck_sp.get("slot_age_cpu")
+                if isinstance(_sp_age, torch.Tensor) and int(_sp_age.numel()) == int(pool_dst.n_pool):
+                    pool_dst.slot_age_cpu = _sp_age.detach().cpu().to(dtype=torch.int64).clone()
                 pool_dst.q_rad_valid = bool(ck_sp.get("q_rad_valid", False)) and bool((_sp_sids >= 0).any())
                 restored_pool = True
             except Exception:
