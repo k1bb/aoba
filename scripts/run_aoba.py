@@ -448,6 +448,112 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
         pass
 
 
+def _ossp_forcing_signature(cfg: AOBAConfig) -> dict[str, Any]:
+    """Return compact GHG/aerosol/SST forcing signature for OSSP forcing-shift detection."""
+    return {
+        "co2_ppmv": float(getattr(cfg, "co2_ppmv", 284.317)),
+        "ch4_ppmv": float(getattr(cfg, "ch4_ppmv", 0.80825)),
+        "n2o_ppmv": float(getattr(cfg, "n2o_ppmv", 0.27302)),
+        "anthro_aerosol_scenario": str(getattr(cfg, "anthro_aerosol_scenario", "constant_1850")),
+        "amip_sst_offset_k": float(getattr(cfg, "amip_sst_offset_k", 0.0)),
+    }
+
+
+def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
+    """Return per-component physics/discretization parameter signatures for OSSP replay validation."""
+    from aoba.params import extract_current_config_dict
+
+    cur = extract_current_config_dict(cfg)
+    mp = cur.get("microphysics", {})
+    turb = cur.get("turbulence", {})
+    rad = cur.get("radiation", {})
+    lgt = cur.get("lightning", {})
+    crm_sig: dict[str, Any] = {
+        "crm_nx": int(getattr(cfg, "crm_nx", 0)),
+        "crm_ny": int(getattr(cfg, "crm_ny", 0)),
+        "crm_dx": float(getattr(cfg, "crm_dx", 0.0)),
+        "dt_host": float(getattr(cfg, "dt_host", 0.0)),
+        "n_crm_dyn_substeps": int(getattr(cfg, "n_crm_dyn_substeps", 0)),
+        "microphysics_scheme": str(getattr(cfg, "microphysics_scheme", "")),
+        "enable_crm_rk3_tracer_transport": bool(getattr(cfg, "enable_crm_rk3_tracer_transport", True)),
+        "enable_conv_cmt": bool(getattr(cfg, "enable_conv_cmt", True)),
+        "cmt_pg_factor": float(getattr(cfg, "cmt_pg_factor", 0.4)),
+        "enable_2d_crm_cmt": bool(getattr(cfg, "enable_2d_crm_cmt", False)),
+        "crm_orientation_mode": str(getattr(cfg, "crm_orientation_mode", "shear")),
+    }
+    crm_sig.update(mp)
+    crm_sig.update(turb)
+
+    rad_sig: dict[str, Any] = {
+        "rad_scheme": str(getattr(cfg, "rad_scheme", "")),
+        "enable_rad_3d_tica": bool(getattr(cfg, "enable_rad_3d_tica", True)),
+        "o3_lw_coupling": bool(getattr(cfg, "o3_lw_coupling", True)),
+        "re_liq_um": float(getattr(cfg, "re_liq_um", 10.8)),
+        "re_ice_um": float(getattr(cfg, "re_ice_um", 44.0)),
+        "cloud_sw_inhomog": float(getattr(cfg, "cloud_sw_inhomog", 0.84)),
+    }
+    rad_sig.update(rad)
+    for k in ("liq_disp_kappa", "re_liq_min_um", "re_liq_max_um", "re_ice_min_um", "re_ice_max_um"):
+        if k in mp:
+            rad_sig[k] = mp[k]
+
+    lgt_sig: dict[str, Any] = {
+        "crm_nx": int(getattr(cfg, "crm_nx", 0)),
+        "crm_ny": int(getattr(cfg, "crm_ny", 0)),
+        "crm_dx": float(getattr(cfg, "crm_dx", 0.0)),
+        "dt_host": float(getattr(cfg, "dt_host", 0.0)),
+        "lightning_scheme": str(getattr(cfg, "lightning_scheme", "")),
+        "microphysics_scheme": str(getattr(cfg, "microphysics_scheme", "")),
+    }
+    lgt_sig.update(lgt)
+    return {"crm": crm_sig, "rad": rad_sig, "lightning": lgt_sig}
+
+
+def _is_physics_shifted(old_sig: Any, new_sig: dict[str, Any]) -> list[str]:
+    """Return sorted parameter names that differ between saved and active OSSP physics signatures."""
+    if not isinstance(old_sig, dict):
+        return []
+    changed: list[str] = []
+    for k, nv in new_sig.items():
+        if k not in old_sig:
+            changed.append(k)
+            continue
+        ov = old_sig[k]
+        if isinstance(nv, bool) or isinstance(ov, bool):
+            if bool(ov) != bool(nv):
+                changed.append(k)
+        elif isinstance(nv, float) or isinstance(ov, float):
+            try:
+                if not math.isclose(float(ov), float(nv), rel_tol=1.0e-9, abs_tol=1.0e-15):
+                    changed.append(k)
+            except Exception:
+                if ov != nv:
+                    changed.append(k)
+        elif ov != nv:
+            changed.append(k)
+    return sorted(changed)
+
+
+def _is_ossp_forcing_shifted(old_sig: Any, cfg: AOBAConfig) -> bool:
+    """Return True when GHG, aerosol scenario, or prescribed SST offset shifted meaningfully."""
+    if not isinstance(old_sig, dict):
+        return False
+    co2_old = max(float(old_sig.get("co2_ppmv", 284.317)), 1.0)
+    co2_new = max(float(getattr(cfg, "co2_ppmv", 284.317)), 1.0)
+    ch4_old = max(float(old_sig.get("ch4_ppmv", 0.80825)), 1.0e-3)
+    ch4_new = max(float(getattr(cfg, "ch4_ppmv", 0.80825)), 1.0e-3)
+    aer_old = str(old_sig.get("anthro_aerosol_scenario", "constant_1850"))
+    aer_new = str(getattr(cfg, "anthro_aerosol_scenario", "constant_1850"))
+    sst_old = float(old_sig.get("amip_sst_offset_k", 0.0))
+    sst_new = float(getattr(cfg, "amip_sst_offset_k", 0.0))
+    return (
+        abs(math.log(co2_new / co2_old)) > 0.05
+        or aer_new != aer_old
+        or abs(math.log(ch4_new / ch4_old)) > 0.10
+        or abs(sst_new - sst_old) > 0.5
+    )
+
+
 def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] | None = None) -> None:
     """Save complete prognostic `AOBAState` (including subgrid `sfc_sub`) via atomic temp file + rename."""
     from aoba.coupled_model import harvest_pending_async_teacher
@@ -466,6 +572,8 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         sys.exit(2)
     if getattr(model, "lightning_distill", None) is not None and hasattr(model.lightning_distill, "sync_cpu_metrics"):
         model.lightning_distill.sync_cpu_metrics()
+    _phys_sigs = _ossp_physics_signatures(model.cfg)
+    _forc_sig = _ossp_forcing_signature(model.cfg)
     def _pub_dict_cpu(obj: Any) -> dict[str, Any]:
         return {
             k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
@@ -545,6 +653,8 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "all_res_size": int(getattr(model.lightning_distill, "all_res_size", 0)),
                 "all_res_ptr": int(getattr(model.lightning_distill, "all_res_ptr", 0)),
                 "all_res_seen": int(getattr(model.lightning_distill, "all_res_seen", 0)),
+                "forcing_sig": _forc_sig,
+                "physics_sig": _phys_sigs["lightning"],
                 **{
                     _ak: (
                         getattr(model.lightning_distill, _ak).detach().cpu()
@@ -584,13 +694,8 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ema_loss": float(model.crm_distill.ema_loss),
                 "ema_val_rmse_thm": float(model.crm_distill.ema_val_rmse_thm),
                 "ema_val_rmse_qn": float(model.crm_distill.ema_val_rmse_qn),
-                "forcing_sig": {
-                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
-                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
-                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
-                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
-                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
-                },
+                "forcing_sig": _forc_sig,
+                "physics_sig": _phys_sigs["crm"],
             }
             if getattr(model, "crm_distill", None) is not None
             else None
@@ -616,13 +721,8 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ema_val_rmse_olr": float(model.rad_distill.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(model.rad_distill.ema_val_rmse_asr),
                 "feature_version": int(getattr(model.rad_distill, "feature_version", 4)),
-                "forcing_sig": {
-                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
-                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
-                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
-                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
-                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
-                },
+                "forcing_sig": _forc_sig,
+                "physics_sig": _phys_sigs["rad"],
             }
             if getattr(model, "rad_distill", None) is not None
             else None
@@ -749,6 +849,8 @@ def _save_ossp_weights_snapshot(
         return
     if ld is not None and hasattr(ld, "sync_cpu_metrics"):
         ld.sync_cpu_metrics()
+    _phys_sigs_s = _ossp_physics_signatures(model.cfg)
+    _forc_sig_s = _ossp_forcing_signature(model.cfg)
     payload: dict[str, Any] = {
         "sim_year": int(sim_year),
         "mon_num": int(mon_num),
@@ -770,13 +872,8 @@ def _save_ossp_weights_snapshot(
                 "ema_loss": float(cd.ema_loss),
                 "ema_val_rmse_thm": float(cd.ema_val_rmse_thm),
                 "ema_val_rmse_qn": float(cd.ema_val_rmse_qn),
-                "forcing_sig": {
-                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
-                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
-                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
-                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
-                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
-                },
+                "forcing_sig": _forc_sig_s,
+                "physics_sig": _phys_sigs_s["crm"],
             }
             if cd is not None
             else None
@@ -796,13 +893,8 @@ def _save_ossp_weights_snapshot(
                 "ema_val_rmse_olr": float(rd.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(rd.ema_val_rmse_asr),
                 "feature_version": int(getattr(rd, "feature_version", 4)),
-                "forcing_sig": {
-                    "co2_ppmv": float(getattr(model.cfg, "co2_ppmv", 284.317)),
-                    "ch4_ppmv": float(getattr(model.cfg, "ch4_ppmv", 0.80825)),
-                    "n2o_ppmv": float(getattr(model.cfg, "n2o_ppmv", 0.27302)),
-                    "anthro_aerosol_scenario": str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850")),
-                    "amip_sst_offset_k": float(getattr(model.cfg, "amip_sst_offset_k", 0.0)),
-                },
+                "forcing_sig": _forc_sig_s,
+                "physics_sig": _phys_sigs_s["rad"],
             }
             if rd is not None
             else None
@@ -822,6 +914,8 @@ def _save_ossp_weights_snapshot(
                 "ema_loss": float(ld.ema_loss),
                 "ema_val_corr": float(ld.ema_val_corr),
                 "act_seen": int(ld.act_seen_gpu.detach().cpu().item()) if getattr(ld, "act_seen_gpu", None) is not None else 0,
+                "forcing_sig": _forc_sig_s,
+                "physics_sig": _phys_sigs_s["lightning"],
             }
             if ld is not None
             else None
@@ -2045,6 +2139,10 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             setattr(model.explicit_lightning, k, v.to(device=device))
                         else:
                             setattr(model.explicit_lightning, k, v)
+    _cur_phys_sigs = _ossp_physics_signatures(model.cfg)
+    _crm_phys_shifted = False
+    _rad_phys_shifted = False
+    _lgt_phys_shifted = False
     if (
         ckpt.get("lightning_distill") is not None
         and bool(getattr(model.cfg, "enable_lightning", False))
@@ -2081,44 +2179,74 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.lightning_distill.ema_net.load_state_dict(
                         model.lightning_distill.net.state_dict(), strict=False
                     )
-            _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
-            for _lk in ("slot_cell_ids", "slot_dwell_age"):
-                _lv = ck_ld.get(_lk)
-                if isinstance(_lv, torch.Tensor):
-                    if _lk == "slot_cell_ids" and is_same_res_atm_perm:
-                        _lv_c = _lv.cpu().to(torch.int64)
-                        if inv_atm_h_idx is not None:
-                            _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
-                        else:
-                            _lv = torch.full_like(_lv_c, -1)
-                    setattr(model.lightning_distill, _lk, _lv.to(device=device))
-            model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
-            model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
-            model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
-            restored_loss = float(ck_ld.get("ema_loss", 0.0))
-            restored_corr = float(ck_ld.get("ema_val_corr", 0.0))
-            model.lightning_distill.ema_loss = restored_loss
-            model.lightning_distill.ema_val_corr = restored_corr
-            if getattr(model.lightning_distill, "ema_loss_gpu", None) is not None and restored_loss != 0.0:
-                model.lightning_distill.ema_loss_gpu.fill_(restored_loss)
-                if getattr(model.lightning_distill, "ema_loss_valid_gpu", None) is not None:
-                    model.lightning_distill.ema_loss_valid_gpu.fill_(1.0)
-            if getattr(model.lightning_distill, "ema_val_corr_gpu", None) is not None and restored_corr != 0.0:
-                model.lightning_distill.ema_val_corr_gpu.fill_(restored_corr)
-                if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
-                    model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
-            for _ak in (
-                "all_x", "all_hit", "all_ccd", "all_valid", "all_fl", "all_gate",
-                "act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_gate",
-                "act_ptr_gpu", "act_size_gpu", "act_res_ptr_gpu", "act_res_size_gpu", "act_seen_gpu",
-            ):
-                _av = ck_ld.get(_ak)
-                _cur_a = getattr(model.lightning_distill, _ak, None)
-                if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
-                    _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
-            for _sk in ("all_ptr", "all_size", "all_ring_size", "all_res_size", "all_res_ptr", "all_res_seen"):
-                if _sk in ck_ld:
-                    setattr(model.lightning_distill, _sk, int(ck_ld.get(_sk, 0)))
+            _lgt_changed = _is_physics_shifted(ck_ld.get("physics_sig"), _cur_phys_sigs["lightning"])
+            if _lgt_changed:
+                _lgt_phys_shifted = True
+                model.lightning_distill.steps_seen = 0
+                model.lightning_distill.grad_updates = 60
+                model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
+                model.lightning_distill.ema_loss = 1.5
+                model.lightning_distill.ema_val_corr = 0.0
+                if getattr(model.lightning_distill, "ema_loss_gpu", None) is not None:
+                    model.lightning_distill.ema_loss_gpu.fill_(1.5)
+                    if getattr(model.lightning_distill, "ema_loss_valid_gpu", None) is not None:
+                        model.lightning_distill.ema_loss_valid_gpu.fill_(1.0)
+                if getattr(model.lightning_distill, "ema_val_corr_gpu", None) is not None:
+                    model.lightning_distill.ema_val_corr_gpu.fill_(0.0)
+                    if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
+                        model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
+                print(
+                    f"  [OSSP Physics Shift] Lightning parameters changed ({', '.join(_lgt_changed[:8])}): "
+                    "retained warm weights, flushed stale replay/opt state, and reset OOD adaptation triggers.",
+                    flush=True,
+                )
+            else:
+                _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
+                for _lk in ("slot_cell_ids", "slot_dwell_age"):
+                    _lv = ck_ld.get(_lk)
+                    if isinstance(_lv, torch.Tensor):
+                        if _lk == "slot_cell_ids" and is_same_res_atm_perm:
+                            _lv_c = _lv.cpu().to(torch.int64)
+                            if inv_atm_h_idx is not None:
+                                _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
+                            else:
+                                _lv = torch.full_like(_lv_c, -1)
+                        setattr(model.lightning_distill, _lk, _lv.to(device=device))
+                model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
+                model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
+                model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
+                restored_loss = float(ck_ld.get("ema_loss", 0.0))
+                restored_corr = float(ck_ld.get("ema_val_corr", 0.0))
+                if _is_ossp_forcing_shifted(ck_ld.get("forcing_sig"), model.cfg):
+                    restored_corr = min(restored_corr, 0.35)
+                    print(
+                        "  [LGT-OSSP Forcing Shift] Detected GHG/aerosol forcing change on Lightning resume: "
+                        "retained warm weights and long-term reservoir, lowered ema_val_corr to <= 0.35.",
+                        flush=True,
+                    )
+                model.lightning_distill.ema_loss = restored_loss
+                model.lightning_distill.ema_val_corr = restored_corr
+                if getattr(model.lightning_distill, "ema_loss_gpu", None) is not None and restored_loss != 0.0:
+                    model.lightning_distill.ema_loss_gpu.fill_(restored_loss)
+                    if getattr(model.lightning_distill, "ema_loss_valid_gpu", None) is not None:
+                        model.lightning_distill.ema_loss_valid_gpu.fill_(1.0)
+                if getattr(model.lightning_distill, "ema_val_corr_gpu", None) is not None:
+                    if restored_corr != 0.0 or _is_ossp_forcing_shifted(ck_ld.get("forcing_sig"), model.cfg):
+                        model.lightning_distill.ema_val_corr_gpu.fill_(restored_corr)
+                        if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
+                            model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
+                for _ak in (
+                    "all_x", "all_hit", "all_ccd", "all_valid", "all_fl", "all_gate",
+                    "act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_gate",
+                    "act_ptr_gpu", "act_size_gpu", "act_res_ptr_gpu", "act_res_size_gpu", "act_seen_gpu",
+                ):
+                    _av = ck_ld.get(_ak)
+                    _cur_a = getattr(model.lightning_distill, _ak, None)
+                    if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
+                        _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
+                for _sk in ("all_ptr", "all_size", "all_ring_size", "all_res_size", "all_res_ptr", "all_res_seen"):
+                    if _sk in ck_ld:
+                        setattr(model.lightning_distill, _sk, int(ck_ld.get(_sk, 0)))
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:
@@ -2601,22 +2729,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             return ok, bool(missing)
 
         def _is_forcing_shifted(old_sig: Any) -> bool:
-            if not isinstance(old_sig, dict):
-                return False
-            co2_old = max(float(old_sig.get("co2_ppmv", 284.317)), 1.0)
-            co2_new = max(float(getattr(model.cfg, "co2_ppmv", 284.317)), 1.0)
-            ch4_old = max(float(old_sig.get("ch4_ppmv", 0.80825)), 1.0e-3)
-            ch4_new = max(float(getattr(model.cfg, "ch4_ppmv", 0.80825)), 1.0e-3)
-            aer_old = str(old_sig.get("anthro_aerosol_scenario", "constant_1850"))
-            aer_new = str(getattr(model.cfg, "anthro_aerosol_scenario", "constant_1850"))
-            sst_old = float(old_sig.get("amip_sst_offset_k", 0.0))
-            sst_new = float(getattr(model.cfg, "amip_sst_offset_k", 0.0))
-            return (
-                abs(math.log(co2_new / co2_old)) > 0.05
-                or aer_new != aer_old
-                or abs(math.log(ch4_new / ch4_old)) > 0.10
-                or abs(sst_new - sst_old) > 0.5
-            )
+            return _is_ossp_forcing_shifted(old_sig, model.cfg)
 
         if ckpt.get("crm_distill") is not None and getattr(model, "crm_distill", None) is not None:
             ck_cd = ckpt["crm_distill"]
@@ -2675,24 +2788,38 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.crm_distill.ema_val_rmse_thm = 2.0
                         model.crm_distill.ema_val_rmse_qn = 1.0e-3
                     else:
-                        model.crm_distill.steps_seen = int(ck_cd.get("steps_seen", model.crm_distill.warmup_steps))
-                        model.crm_distill.grad_updates = int(ck_cd.get("grad_updates", 0))
-                        model.crm_distill.ema_loss = float(ck_cd.get("ema_loss", 1.0))
-                        model.crm_distill.ema_val_rmse_thm = float(ck_cd.get("ema_val_rmse_thm", 1.0))
-                        model.crm_distill.ema_val_rmse_qn = float(ck_cd.get("ema_val_rmse_qn", 1.0e-3))
-                        if ck_cd.get("replay_state") is not None:
-                            model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
-                        if _is_forcing_shifted(ck_cd.get("forcing_sig")):
-                            model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.45)
+                        _crm_changed = _is_physics_shifted(ck_cd.get("physics_sig"), _cur_phys_sigs["crm"])
+                        if _crm_changed:
+                            _crm_phys_shifted = True
+                            model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps)
+                            model.crm_distill.grad_updates = 900
+                            model.crm_distill.ema_loss = 0.5
+                            model.crm_distill.ema_val_rmse_thm = 1.5
+                            model.crm_distill.ema_val_rmse_qn = 1.5e-4
                             print(
-                                "  [OSSP Forcing Shift] Detected GHG/aerosol forcing change on CRM resume: "
-                                "retained converged recency ring/reservoir/weights and raised ema_val_rmse_thm to >= 0.45.",
+                                f"  [OSSP Physics Shift] CRM parameters changed ({', '.join(_crm_changed[:8])}): "
+                                "retained warm weights, flushed stale replay/opt state, and raised RMSE triggers.",
                                 flush=True,
                             )
-                        if not _miss_c:
-                            _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
-                        if getattr(model.crm_distill, "optimizer", None) is not None and model.crm_distill.optimizer.param_groups:
-                            model.crm_distill._last_lr = float(model.crm_distill.optimizer.param_groups[0]["lr"])
+                        else:
+                            model.crm_distill.steps_seen = int(ck_cd.get("steps_seen", model.crm_distill.warmup_steps))
+                            model.crm_distill.grad_updates = int(ck_cd.get("grad_updates", 0))
+                            model.crm_distill.ema_loss = float(ck_cd.get("ema_loss", 1.0))
+                            model.crm_distill.ema_val_rmse_thm = float(ck_cd.get("ema_val_rmse_thm", 1.0))
+                            model.crm_distill.ema_val_rmse_qn = float(ck_cd.get("ema_val_rmse_qn", 1.0e-3))
+                            if ck_cd.get("replay_state") is not None:
+                                model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
+                            if _is_forcing_shifted(ck_cd.get("forcing_sig")):
+                                model.crm_distill.ema_val_rmse_thm = max(float(model.crm_distill.ema_val_rmse_thm), 0.45)
+                                print(
+                                    "  [OSSP Forcing Shift] Detected GHG/aerosol forcing change on CRM resume: "
+                                    "retained converged recency ring/reservoir/weights and raised ema_val_rmse_thm to >= 0.45.",
+                                    flush=True,
+                                )
+                            if not _miss_c:
+                                _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
+                            if getattr(model.crm_distill, "optimizer", None) is not None and model.crm_distill.optimizer.param_groups:
+                                model.crm_distill._last_lr = float(model.crm_distill.optimizer.param_groups[0]["lr"])
                         for _ck_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
                             _cv = ck_cd.get(_ck_arr)
                             _cur_v = getattr(model.crm_distill, _ck_arr, None)
@@ -2737,27 +2864,41 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.rad_distill.ema_val_rmse_olr = 99.0
                         model.rad_distill.ema_val_rmse_asr = 99.0
                     else:
-                        model.rad_distill.steps_seen = int(ck_rd.get("steps_seen", model.rad_distill.warmup_steps))
-                        model.rad_distill.grad_updates = int(ck_rd.get("grad_updates", 0))
-                        model.rad_distill.ema_loss = float(ck_rd.get("ema_loss", 1.0))
-                        model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 99.0))
-                        model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
-                        if ck_rd.get("replay_state") is not None:
-                            model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
-                        if _is_forcing_shifted(ck_rd.get("forcing_sig")):
-                            model.rad_distill.replay.ring_size = 0
-                            model.rad_distill.replay.write_ptr = 0
-                            model.rad_distill.ema_val_rmse_olr = max(float(model.rad_distill.ema_val_rmse_olr), 15.0)
-                            model.rad_distill.ema_val_rmse_asr = max(float(model.rad_distill.ema_val_rmse_asr), 20.0)
+                        _rad_changed = _is_physics_shifted(ck_rd.get("physics_sig"), _cur_phys_sigs["rad"])
+                        if _rad_changed:
+                            _rad_phys_shifted = True
+                            model.rad_distill.steps_seen = int(model.rad_distill.warmup_steps)
+                            model.rad_distill.grad_updates = 900
+                            model.rad_distill.ema_loss = 0.5
+                            model.rad_distill.ema_val_rmse_olr = 15.0
+                            model.rad_distill.ema_val_rmse_asr = 20.0
                             print(
-                                "  [RAD-OSSP Forcing Shift] Detected GHG/aerosol forcing change on Rad resume: "
-                                "cleared recency ring (reservoir & weights retained) and raised OLR/ASR RMSE triggers.",
+                                f"  [OSSP Physics Shift] Rad parameters changed ({', '.join(_rad_changed[:8])}): "
+                                "retained warm weights, flushed stale replay/opt state, and raised OLR/ASR RMSE triggers.",
                                 flush=True,
                             )
-                        if not _miss_r:
-                            _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
-                        if getattr(model.rad_distill, "optimizer", None) is not None and model.rad_distill.optimizer.param_groups:
-                            model.rad_distill._last_lr = float(model.rad_distill.optimizer.param_groups[0]["lr"])
+                        else:
+                            model.rad_distill.steps_seen = int(ck_rd.get("steps_seen", model.rad_distill.warmup_steps))
+                            model.rad_distill.grad_updates = int(ck_rd.get("grad_updates", 0))
+                            model.rad_distill.ema_loss = float(ck_rd.get("ema_loss", 1.0))
+                            model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 99.0))
+                            model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
+                            if ck_rd.get("replay_state") is not None:
+                                model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
+                            if _is_forcing_shifted(ck_rd.get("forcing_sig")):
+                                model.rad_distill.replay.ring_size = 0
+                                model.rad_distill.replay.write_ptr = 0
+                                model.rad_distill.ema_val_rmse_olr = max(float(model.rad_distill.ema_val_rmse_olr), 15.0)
+                                model.rad_distill.ema_val_rmse_asr = max(float(model.rad_distill.ema_val_rmse_asr), 20.0)
+                                print(
+                                    "  [RAD-OSSP Forcing Shift] Detected GHG/aerosol forcing change on Rad resume: "
+                                    "cleared recency ring (reservoir & weights retained) and raised OLR/ASR RMSE triggers.",
+                                    flush=True,
+                                )
+                            if not _miss_r:
+                                _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
+                            if getattr(model.rad_distill, "optimizer", None) is not None and model.rad_distill.optimizer.param_groups:
+                                model.rad_distill._last_lr = float(model.rad_distill.optimizer.param_groups[0]["lr"])
                         for _rk_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
                             _rv = ck_rd.get(_rk_arr)
                             _cur_r = getattr(model.rad_distill, _rk_arr, None)
@@ -2774,14 +2915,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             _cd_h = getattr(model, "crm_distill", None)
             _ld_h = getattr(model, "lightning_distill", None)
             _need_rad_heal = (
-                _rd_h is not None
+                (not _rad_phys_shifted)
+                and _rd_h is not None
                 and int(getattr(_rd_h, "steps_seen", 0)) < 500
                 and (
                     float(getattr(_rd_h, "ema_val_rmse_olr", 99.0)) > 4.0
                     or float(getattr(_rd_h, "ema_val_rmse_asr", 99.0)) > 6.0
                 )
             )
-            _need_lgt_heal = _ld_h is not None and int(getattr(_ld_h, "grad_updates", 0)) < 50
+            _need_lgt_heal = (not _lgt_phys_shifted) and _ld_h is not None and int(getattr(_ld_h, "grad_updates", 0)) < 50
             if (_need_rad_heal or _need_lgt_heal) and path.parent.exists():
                 _snaps = sorted(path.parent.glob("ossp_weights_M*.pt"))
                 if _snaps:
@@ -2818,7 +2960,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         _s_cd = _snap.get("crm_distill") if isinstance(_snap, dict) else None
                         _cur_crm_ver = int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 59))
                         if (
-                            _cd_h is not None
+                            (not _crm_phys_shifted)
+                            and _cd_h is not None
                             and int(getattr(_cd_h, "steps_seen", 0)) < 500
                             and isinstance(_s_cd, dict)
                             and int(_s_cd.get("closure_version", -1)) == _cur_crm_ver

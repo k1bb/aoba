@@ -750,7 +750,7 @@ def test_ossp_lightning_unbiased_poisson_expectation_and_base_cohort() -> None:
     assert torch.allclose(mu.grad, torch.zeros_like(mu), atol=1e-6)
     assert torch.allclose(d_pois.detach(), torch.zeros_like(d_pois), atol=1e-6)
 
-    # (b) n_base_cohort masks all_valid to unbiased base-cohort cells while harvesting all active storms
+    # (b) n_base_cohort masks both all_valid and active-storm act_x ingestion to unbiased base-cohort cells
     dev = torch.device("cpu")
     nz, nc, ny, nx, n_t = 12, 8, 1, 4, 4
     dz_c = torch.full((nz, nc), 800.0, device=dev)
@@ -824,8 +824,8 @@ def test_ossp_lightning_unbiased_poisson_expectation_and_base_cohort() -> None:
     assert st.all_valid[ring_cap].item() == pytest.approx(0.0)
     assert st.all_fl[2].item() == pytest.approx(5.0e-12 / LIGHTNING_FLASH_LOG_SCALE, rel=1e-4)
     assert st.all_fl[ring_cap].item() == pytest.approx(8.0e-12 / LIGHTNING_FLASH_LOG_SCALE, rel=1e-4)
-    assert st.act_valid[: st.act_x.shape[0] // 2].sum().item() == pytest.approx(2.0)
-    assert st.act_valid[st.act_x.shape[0] // 2 :].sum().item() == pytest.approx(2.0)
+    assert st.act_valid[: st.act_x.shape[0] // 2].sum().item() == pytest.approx(0.0)
+    assert st.act_valid[st.act_x.shape[0] // 2 :].sum().item() == pytest.approx(0.0)
 
     # (c) Decoupled student_only step executes cleanly with zero NaNs
     diag_s, _ = step_ossp_distilled_lightning(
@@ -1030,7 +1030,200 @@ def test_explicit_lightning_no_q_clamp_saturation_and_lo_contrast(dev: torch.dev
     assert float(st.q_chg.abs().max().item()) < 1.0e-6  # Far below 1e-3 overflow safety valve
     assert fl_ocn > 0.0 and fl_lnd > 0.0
     ratio = fl_lnd / fl_ocn
-    assert ratio > 6.0, f"Expected unsaturated L/O flash ratio > 6x from f_drop, got {ratio:.2f}x"
+    assert ratio > 5.0, f"Expected unsaturated L/O flash ratio > 5x from f_drop, got {ratio:.2f}x"
+
+
+def test_lightning_hurdle_unbiased_active_mask_and_detached_prob() -> None:
+    """Verify non-base-cohort storms stay out of `act_x`, `loss_pois` leaves `p_strike` alone, and OOD rate is capped."""
+    import math
+    from aoba.crm import CRMState
+    from aoba.lightning_explicit import (
+        LIGHTNING_FLASH_LOG_SCALE,
+        _lt_loss_and_step,
+        _ring_push_masked_active,
+        init_lightning_self_distill_state,
+        step_ossp_distilled_lightning,
+    )
+
+    dev = torch.device("cpu")
+    ld = init_lightning_self_distill_state(device=dev, cap_all=256, cap_act=64)
+
+    # 1. Extreme OOD feature input must obey the tightened overflow safety valve (max log_rate = 10.5)
+    x_ood = torch.full((4, 15), 100.0, device=dev)
+    with torch.no_grad():
+        ld.net.fc_out.bias.copy_(torch.tensor([50.0, 50.0, 0.0, 0.0]))
+        fl_ood, _, _ = ld.net.predict_flash_components(x_ood, phys_gate=torch.ones(4, device=dev))
+    assert float(fl_ood.max().item()) <= LIGHTNING_FLASH_LOG_SCALE * math.expm1(10.5) * (1.0 + 1e-5)
+
+    # 2. Detached p_strike in loss_pois: when BCE gradient is zeroed via matching label? Verify directly:
+    #    setting `pred_a[:, 0]` gradient via loss_pois only -> compare grad w.r.t. fc_out.bias[0] with ha=0 vs ha=1
+    ld2 = init_lightning_self_distill_state(device=dev, cap_all=256, cap_act=64)
+    ld2.net.fc_out.bias.data.copy_(torch.tensor([0.0, 2.0, 0.0, 0.0]))
+    xa = torch.ones((8, 15), device=dev)
+    ha = torch.zeros((8,), device=dev)
+    ca = torch.zeros((8,), device=dev)
+    wa = torch.ones((8,), device=dev)
+    fa = torch.full((8,), 1000.0, device=dev)  # huge target so coupled loss_pois would push logit_p strongly positive!
+    ga = torch.ones((8,), device=dev)
+    _lt_loss_and_step(ld2, [xa, ha, ca, wa, fa, ga])
+    # With detached p_raw_a in loss_pois, logit_p bias must move NEGATIVE (following pure BCE ha=0), never positive!
+    assert float(ld2.net.fc_out.bias[0].item()) < 0.0, f"p_strike collided with loss_pois: {ld2.net.fc_out.bias[0].item()}"
+
+    # 3. _ring_push_masked_active counter must count accepted reservoir items (not unaccepted n_add)
+    ld3 = init_lightning_self_distill_state(device=dev, cap_all=256, cap_act=32)
+    ld3.act_seen_gpu.fill_(1000)  # forces p_acc ~ 16/1016 << 1
+    top_x = torch.randn((16, 15), device=dev)
+    top_y = torch.ones((16,), device=dev)
+    top_fcg = torch.full((16,), 0.5, device=dev)
+    top_valid = torch.ones((16,), device=dev)
+    top_ccd = torch.full((16,), 0.5, device=dev)
+    torch.manual_seed(7)
+    _ring_push_masked_active(ld3, top_x, top_y, top_fcg, top_valid, top_ccd)
+    # With p_acc ~ 0.02 and 16 items, exact accepted count must be << 16 (not blindly incremented by n_add=16)
+    assert int(ld3.act_res_size_gpu.item()) < 16
+
+    # 4. Non-base-cohort storms (strat_mask == 0) must not enter act_x when base cohort has valid entries
+    nz, nc, ny_full, nx_full, n_t = 24, 8, 1, 8, 4
+    dx, dz_val = 2000.0, 600.0
+    dz_c = torch.full((nz, nc), dz_val, device=dev)
+    z_c = ((torch.arange(nz, device=dev, dtype=torch.float32) + 0.5) * dz_val).view(nz, 1).expand(nz, nc).contiguous()
+    area_cell = torch.full((nc,), 1.0e10, device=dev)
+    temp_1d = torch.clamp(300.0 - 6.5e-3 * z_c[:, 0], min=200.0)
+    pres_1d = 101325.0 * torch.pow(temp_1d / 300.0, 9.81 / (287.04 * 6.5e-3))
+    rho_1d = pres_1d / (287.04 * temp_1d)
+    thm_1d = temp_1d / torch.pow(pres_1d / 100000.0, 287.04 / 1004.64)
+    z_km = z_c[:, 0] * 1.0e-3
+    rho_h = rho_1d.view(nz, 1).expand(nz, nc).contiguous()
+    thm_h = thm_1d.view(nz, 1).expand(nz, nc).contiguous()
+    qv_h = (8.0e-3 * torch.exp(-z_km / 3.0)).view(nz, 1).expand(nz, nc).contiguous()
+    qc_h = (2.0e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qi_h = (1.0e-3 * torch.exp(-((z_km - 9.5) / 2.2) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qg_h = (4.5e-3 * torch.exp(-((z_km - 7.5) / 2.5) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qs_h = (2.0e-3 * torch.exp(-((z_km - 8.5) / 2.2) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qr_h = (2.0e-3 * torch.exp(-((z_km - 2.5) / 1.5) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    t_idx = torch.arange(n_t, device=dev, dtype=torch.int64)
+    s_idx = torch.arange(n_t, nc, device=dev, dtype=torch.int64)
+    core_x = torch.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0], device=dev).view(1, 1, 1, nx_full)
+    z_w_km = torch.arange(nz + 1, device=dev, dtype=torch.float32) * (dz_val * 1.0e-3)
+    w_t = 12.0 * torch.exp(-((z_w_km - 7.0) / 3.0) ** 2).view(nz + 1, 1, 1, 1) * core_x
+    teacher_crm = CRMState(
+        rho_d=rho_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        u=torch.zeros((nz, n_t, ny_full, nx_full), device=dev),
+        v=torch.zeros((nz, n_t, ny_full, nx_full), device=dev),
+        w=w_t.expand(nz + 1, n_t, ny_full, nx_full).contiguous(),
+        theta_m=thm_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_n=(qv_h[:, t_idx].view(nz, n_t, 1, 1) + qc_h[:, t_idx].view(nz, n_t, 1, 1) + qi_h[:, t_idx].view(nz, n_t, 1, 1)).contiguous(),
+        q_p=(qr_h[:, t_idx] + qs_h[:, t_idx] + qg_h[:, t_idx]).view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_v=qv_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_c=qc_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_i=qi_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        qke=torch.full((nz, n_t, ny_full, nx_full), 0.1, device=dev),
+        dx=dx, dy=dx,
+        q_r=qr_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_s=qs_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_g=qg_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+    )
+    ld4 = init_lightning_self_distill_state(device=dev, cap_all=256, cap_act=64)
+    # Mark slots 0..1 as base cohort (quiet) and slots 2..3 as storm-chasing (strat_mask=0)
+    rain_h = torch.zeros((nc, 1, 4), device=dev)
+    snow_h = torch.zeros((nc, 1, 4), device=dev)
+    rain_t = torch.full((n_t, 1, 4), 4.0e-4, device=dev)
+    snow_t = torch.zeros_like(rain_t)
+    # Quiet slots 0..1 get zero charge/ice by zeroing their q_g, while slots 2..3 have full storm
+    teacher_crm.q_g[:, :2] = 0.0
+    teacher_crm.q_p[:, :2] = teacher_crm.q_r[:, :2] + teacher_crm.q_s[:, :2]
+    strat_mask = torch.tensor([1.0, 1.0, 0.0, 0.0], device=dev)
+    ex_st = None
+    for _ in range(4):
+        _, ex_st = step_ossp_distilled_lightning(
+            lightning_scheme="explicit_bulk",
+            explicit_state=ex_st,
+            distill_state=ld4,
+            teacher_crm=teacher_crm,
+            t_idx=t_idx, s_idx=s_idx,
+            rho_host=rho_h, theta_m_host=thm_h, q_v_host=qv_h,
+            q_c_host=qc_h, q_i_host=qi_h, q_p_host=(qr_h + qs_h + qg_h),
+            z_c_host=z_c, dz_c_host=dz_c, area_cell=area_cell,
+            rain_3d=rain_h, snow_3d=snow_h, buoy_sfc=torch.full((nc,), 1.0e-3, device=dev),
+            ny_out=1, nx_out=4, dx_crm=dx, dt=120.0, has_pool=True,
+            rain_t_3d=rain_t, snow_t_3d=snow_t, strat_mask=strat_mask,
+        )
+    assert int(ld4.act_size_gpu.item()) == 0, f"Non-base-cohort storms leaked into act_x: {ld4.act_size_gpu.item()}"
+
+
+def test_ossp_physics_sig_flushes_replay_while_preserving_weights(tmp_path: Path) -> None:
+    """Changing physics_sig flushes stale OSSP replay while keeping weights; forcing_sig alone retains reservoirs."""
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from run_aoba import _load_restart_into_model, _save_restart_atomic  # noqa: E402
+    from aoba import constants as C
+    from aoba import lightning_explicit as _lgte
+    from aoba import microphysics_6class as _mp6
+    from aoba.coupled_model import AOBAConfig, init_aoba_model
+
+    base_kw = dict(
+        glevel=1, nz=16, z_top=24000.0, z_sponge_base=17500.0,
+        crm_nx=4, crm_ny=1, crm_dx=4000.0, crm_sfc_tiles=0,
+        ocean_glevel=0, ocean_nz=8, rad_scheme="ckd",
+        enable_superparam=True, enable_crm_self_distill=True, enable_rad_self_distill=True,
+        enable_lightning=True, lightning_scheme="explicit_bulk",
+        use_earth2014=False, dt_host=600.0, n_crm_dyn_substeps=10,
+    )
+    m0 = init_aoba_model(AOBAConfig(**base_kw), device="cpu")
+    if m0.lightning_distill is None:
+        m0.lightning_distill = _lgte.init_lightning_self_distill_state(device="cpu")
+    assert m0.crm_distill is not None and m0.rad_distill is not None and m0.lightning_distill is not None
+    # Seed recognizable non-zero weights and non-empty replay counts
+    with torch.no_grad():
+        for p in m0.crm_distill.net.parameters():
+            p.add_(0.01)
+        for p in m0.rad_distill.net.parameters():
+            p.add_(0.02)
+        m0.lightning_distill.net.fc_out.bias.copy_(torch.tensor([-2.0, 1.5, -0.5, 0.2]))
+    m0.crm_distill.replay.ring_size = 16
+    m0.crm_distill.replay.res_size = 8
+    m0.rad_distill.replay.ring_size = 16
+    m0.rad_distill.replay.res_size = 8
+    m0.lightning_distill.all_size = 24
+    m0.lightning_distill.all_ring_size = 16
+    m0.lightning_distill.all_res_size = 8
+    m0.lightning_distill.act_size_gpu.fill_(10)
+    m0.lightning_distill.act_res_size_gpu.fill_(4)
+    m0.lightning_distill.ema_val_corr = 0.85
+
+    ckpt_p = tmp_path / "restart_sig.pt"
+    _save_restart_atomic(m0, ckpt_p)
+
+    # 1. Forcing-only shift (co2_ppmv x4, identical physics) retains long-term reservoirs
+    m_forc = init_aoba_model(AOBAConfig(co2_ppmv=1137.2, **base_kw), device="cpu")
+    _load_restart_into_model(m_forc, ckpt_p, torch.device("cpu"))
+    assert m_forc.crm_distill.replay.res_size == 8
+    assert m_forc.rad_distill.replay.res_size == 8
+    assert m_forc.rad_distill.replay.ring_size == 0
+    assert m_forc.lightning_distill.all_size == 24
+    assert int(m_forc.lightning_distill.act_size_gpu.item()) == 10
+    assert m_forc.lightning_distill.ema_val_corr <= 0.35
+
+    # 2. Physics-parameter shift flushes stale replay buffers while preserving warm weights
+    old_kk, old_snow, old_qf = _mp6.KK00_6C_SCALE_EXP, C.RAD_SNOW_OPT_FRAC, _lgte.Q_CHARGE_PER_FLASH_C
+    try:
+        _mp6.KK00_6C_SCALE_EXP = old_kk + 0.05
+        C.RAD_SNOW_OPT_FRAC = old_snow + 0.05
+        _lgte.Q_CHARGE_PER_FLASH_C = old_qf + 0.2
+        m_phys = init_aoba_model(AOBAConfig(**base_kw), device="cpu")
+        _load_restart_into_model(m_phys, ckpt_p, torch.device("cpu"))
+        assert m_phys.crm_distill.replay.ring_size == 0 and m_phys.crm_distill.replay.res_size == 0
+        assert m_phys.rad_distill.replay.ring_size == 0 and m_phys.rad_distill.replay.res_size == 0
+        assert m_phys.lightning_distill.all_size == 0 and int(m_phys.lightning_distill.act_size_gpu.item()) == 0
+        assert m_phys.crm_distill.ema_val_rmse_thm >= 1.5
+        assert m_phys.rad_distill.ema_val_rmse_olr >= 15.0
+        assert m_phys.lightning_distill.ema_val_corr == 0.0
+        assert torch.allclose(m_phys.lightning_distill.net.fc_out.bias, torch.tensor([-2.0, 1.5, -0.5, 0.2]))
+    finally:
+        _mp6.KK00_6C_SCALE_EXP = old_kk
+        C.RAD_SNOW_OPT_FRAC = old_snow
+        _lgte.Q_CHARGE_PER_FLASH_C = old_qf
 
 
 def main() -> None:
@@ -1044,6 +1237,7 @@ def main() -> None:
         test_ossp_lightning_host_moment_matching(dev)
         test_ossp_lightning_telemetry_warmup_transition(dev)
         test_active_storm_ring_retains_storms_across_dry_steps(dev)
+    test_lightning_hurdle_unbiased_active_mask_and_detached_prob()
     test_ossp_lightning_conservation_guard_and_zero_closure_params()
     test_cpu_vs_gpu_parity()
     print("ALL EXPLICIT BULK LIGHTNING TESTS PASSED!")

@@ -803,7 +803,7 @@ class LightningSelfDistillNet(nn.Module):
         out_s = self.forward(x)
         hard_guard = self.compute_mixed_phase_guard(x, phys_gate=phys_gate)
         p_strike = hard_guard * torch.sigmoid(out_s[:, 0].float())
-        log_rate = torch.clamp(F.softplus(out_s[:, 1].float()), max=14.0)
+        log_rate = torch.clamp(F.softplus(out_s[:, 1].float()), max=10.5)
         f_cg_s = torch.sigmoid(out_s[:, 2].float())
         ccd_s = 15.0 * torch.sigmoid(out_s[:, 3].float())
         raw_flash = p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
@@ -1068,9 +1068,9 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
         loss_hit = has_g * (
             F.binary_cross_entropy_with_logits(pred_a[:, 0].float(), ha.float(), reduction="none") * w_g
         ).sum() / w_g_sum
-        raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=14.0)
-        mu_a = p_raw_a * torch.expm1(raw_rate_a)
-        y_a = torch.clamp(fa.float(), min=0.0, max=1.2e6)
+        raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=10.5)
+        mu_a = p_raw_a.detach() * torch.expm1(raw_rate_a)
+        y_a = torch.clamp(fa.float(), min=0.0, max=4.0e4)
         eps_a = 1.0e-2
         d_pois = (mu_a - y_a) - (y_a + eps_a) * torch.log((mu_a + eps_a) / (y_a + eps_a))
         y_a_mean = torch.clamp((y_a * w_g).sum() / w_g_sum, min=0.5).detach()
@@ -1084,9 +1084,9 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
             pred_p = distill_state.net(xp.float())
             w_p_sum = torch.clamp(wp.float().sum(), min=1.0)
             has_p = (wp.float().sum() > 0.5).to(torch.float32)
-            pred_y_p = torch.clamp(F.softplus(pred_p[:, 1].float()), max=14.0)
+            pred_y_p = torch.clamp(F.softplus(pred_p[:, 1].float()), max=10.5)
             mu_pos = torch.expm1(pred_y_p)
-            y_pos = torch.clamp(torch.expm1(torch.clamp(yp.float(), min=0.0, max=14.0)), min=0.0, max=1.2e6)
+            y_pos = torch.clamp(torch.expm1(torch.clamp(yp.float(), min=0.0, max=10.5)), min=0.0, max=4.0e4)
             eps_pos = 1.0
             d_pos = (mu_pos - y_pos) - (y_pos + eps_pos) * torch.log((mu_pos + eps_pos) / (y_pos + eps_pos))
             y_pos_mean = torch.clamp((y_pos * wp.float()).sum() / w_p_sum, min=5.0).detach()
@@ -1327,13 +1327,14 @@ def _ring_push_masked_active(
             distill_state.act_ccd.index_copy_(0, dst_r, torch.where(m_r_1d, tc_s, distill_state.act_ccd.index_select(0, dst_r)))
         if distill_state.act_gate is not None and tg_s is not None:
             distill_state.act_gate.index_copy_(0, dst_r, torch.where(m_r_1d, tg_s, distill_state.act_gate.index_select(0, dst_r)))
+        n_acc_r = m_r_1d.sum().to(torch.int64)
         n_res_add = torch.where(
             distill_state.act_res_size_gpu < res_cap,
-            n_add,
+            n_acc_r,
             torch.zeros((), device=dev, dtype=torch.int64),
         )
         distill_state.act_res_ptr_gpu.copy_((distill_state.act_res_ptr_gpu + n_res_add) % res_cap)
-        distill_state.act_res_size_gpu.copy_(torch.clamp(distill_state.act_res_size_gpu + n_add, max=res_cap))
+        distill_state.act_res_size_gpu.copy_(torch.clamp(distill_state.act_res_size_gpu + n_res_add, max=res_cap))
     distill_state.act_seen_gpu.copy_(distill_state.act_seen_gpu + n_add)
 
 
@@ -1894,7 +1895,7 @@ def step_ossp_distilled_lightning(
 
         _push_all_lightning_dual(distill_state, x_t, hit_t, ccd_norm_t, all_valid_t, fl_norm_t, gate_all_t)
 
-        is_act = (fl_t > 1.0e-14) & (mature_f > 0.5)
+        is_act = (fl_t > 1.0e-14) & (all_valid_t > 0.5)
         k_top = min(max(32, n_t // 4), n_t)
         rand_key = torch.where(is_act, torch.rand_like(fl_t) + 1.0, torch.zeros_like(fl_t))
         top_key, top_idx = torch.topk(rand_key, k=k_top, dim=0)
@@ -2375,7 +2376,7 @@ def step_ossp_distilled_lightning(
         # rank active flashing teacher cells by a uniform random key in [1, 2) rather than by `fl_t`,
         # eliminating upper-tail `topk` selection bias at high resolution (e.g. AG6 n_t=640 where 100+
         # cells flash per step and `topk(fl_t, 16)` would train only on the top-2% extreme supercells!).
-        is_act = (fl_t > 1.0e-14) & (mature_f > 0.5)
+        is_act = (fl_t > 1.0e-14) & (all_valid_t > 0.5)
         k_top = min(max(32, n_t // 4), n_t)
         rand_key = torch.where(is_act, torch.rand_like(fl_t) + 1.0, torch.zeros_like(fl_t))
         top_key, top_idx = torch.topk(rand_key, k=k_top, dim=0)
