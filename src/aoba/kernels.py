@@ -6318,6 +6318,12 @@ def run_crm_rk3_hevi_metal(
             init_slot = 2
         else:
             init_slot = 3
+        if init_slot < 3 and sm_loop_fn is not None:
+            # The native loop reads all five fields from the bank that holds `rho_d`. Fields updated since the last call
+            # (physics between two moist subcycles) live elsewhere: bring them into that bank first.
+            for bank_f, cur_f in zip(banks[init_slot][1:], (Thm0_c, u0_c, v0_c, w0_c)):
+                if cur_f.data_ptr() != bank_f.data_ptr():
+                    bank_f.copy_(cur_f)
 
         if sm_loop_fn is not None:
             from aoba.autotune import launch_1d_tuned
