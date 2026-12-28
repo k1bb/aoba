@@ -573,10 +573,11 @@ def evaluate_run(
             except Exception as exc:
                 print(f"  [warn] failed to parse distill_shadow.csv: {exc}")
 
-    hcan_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(hcan_m, axis=0), lat_gpcp, lon_gpcp) if hcan_m is not None else np.full_like(pr_obs_ann, np.nan)
-    fevg_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fevg_m, axis=0), lat_gpcp, lon_gpcp) if fevg_m is not None else np.full_like(pr_obs_ann, np.nan)
-    fc4_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fc4_m, axis=0), lat_gpcp, lon_gpcp) if fc4_m is not None else np.full_like(pr_obs_ann, np.nan)
-    lai_reg_gpcp = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_gpcp, lon_gpcp) if lai_m is not None else np.full_like(pr_obs_ann, np.nan)
+    land_gpcp = _regrid_to_regular(lat_a, lon_a, land_a.astype(float), lat_gpcp, lon_gpcp) > 0.5
+    hcan_reg = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(hcan_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if hcan_m is not None else np.full_like(pr_obs_ann, np.nan)
+    fevg_reg = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(fevg_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if fevg_m is not None else np.full_like(pr_obs_ann, np.nan)
+    fc4_reg = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(fc4_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if fc4_m is not None else np.full_like(pr_obs_ann, np.nan)
+    lai_reg_gpcp = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if lai_m is not None else np.full_like(pr_obs_ann, np.nan)
     flash_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fl_m, axis=0), lat_gpcp, lon_gpcp) if fl_m is not None else np.full_like(pr_obs_ann, np.nan)
     clt_obs_ann = np.nanmean(cer_obs["clt"], axis=0)
     bundle = dict(

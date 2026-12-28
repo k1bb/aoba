@@ -958,7 +958,7 @@ q_i &\leftarrow q_i - \Delta q_{\mathrm{sub},i}, \qquad q_v \leftarrow q_{v,\mat
 \end{aligned} \tag{5.13a}
 $$
 
-雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 1.6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 2.0\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、INP 依存の Bigg (1953) / DeMott et al. (2010) 不均一浸漬凍結（基準速度定数 $r_{\mathrm{imm}} = 2.0\times 10^{-6}\ \mathrm{s^{-1}}$ [`mp6_imm_freeze_rate`]、過冷却指数傾き $s_{\mathrm{imm}} = 0.45\ \mathrm{K^{-1}}$ [`mp6_imm_freeze_slope`]）で $T < 268.15\ \mathrm{K}$ の過冷却液水を雲氷へ変換したうえで、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
+雲氷凝集（閾値 $q_{i,\mathrm{th,6c}} = \max(q_{io}, 1.0\times 10^{-6})\ \mathrm{kg\ kg^{-1}}$、既定 $q_{io} = 1.6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 2.0\times 10^{-3}\ \mathrm{s^{-1}}$）に続き、INP 依存の Bigg (1953) / DeMott et al. (2010) 不均一浸漬凍結（基準速度定数 $r_{\mathrm{imm}} = 8.5\times 10^{-7}\ \mathrm{s^{-1}}$ [`mp6_imm_freeze_rate`]、過冷却指数傾き $s_{\mathrm{imm}} = 0.40\ \mathrm{K^{-1}}$ [`mp6_imm_freeze_slope`]）で $T < 268.15\ \mathrm{K}$ の過冷却液水を雲氷へ変換したうえで、氷結晶静電容量・数濃度依存の 2 モーメント Wegener–Bergeron–Findeisen（WBF）蒸気沈着成長（数濃度 $n_{i,\mathrm{m^{-3}}} = \operatorname{clamp}(N_i\rho_d, 10, 2\times 10^6)$、湿球分母 $D_{\mathrm{wb},i} = 1 + L_{s0}^2 q_{\mathrm{sat},i}/(c_{pd} R_v T^2)$）を適用する：
 
 $$
 \begin{aligned}
