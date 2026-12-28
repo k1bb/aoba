@@ -582,7 +582,8 @@ def sample_cmip7_fields(
     prw = (atmos.rho_d * atmos.q_v * atmos.dz_c).sum(dim=0)
     lwp_4 = crm.rho_d * crm.q_c * dz_4
     lwp_sub = lwp_4.sum(dim=0)
-    qs_4_raw = getattr(crm, "q_s", None)
+    has_crm_stu = bool(getattr(model.cfg, "enable_crm_self_distill", False)) and (getattr(model, "crm_distill", None) is not None)
+    qs_4_raw = None if has_crm_stu else getattr(crm, "q_s", None)
     qs_4 = (
         qs_4_raw
         if qs_4_raw is not None
@@ -604,7 +605,8 @@ def sample_cmip7_fields(
             f_prev = torch.zeros_like(c_acc)
             for k_sc in range(int(f_cld_2.shape[0]) - 1, -1, -1):
                 f_k = f_cld_2[k_sc]
-                u_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                u_norm = torch.clamp((r_cur - f_prev) / torch.clamp(1.0 - f_prev, min=1.0e-6), 0.0, 1.0 - 1.0e-7)
+                u_ind = torch.frac(u_norm + 0.61803399 * float(k_sc + 1))
                 r_ind = f_prev + (1.0 - f_prev) * u_ind
                 r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
                 tau_abv = tau_abv + (r_cur < f_k).to(tas.dtype) * tau_in_2[k_sc]
@@ -814,7 +816,13 @@ def sample_cmip7_fields(
             fields["zostoga"] = (steric_vol64 / (rho_ref_denom * wet_area_64)).to(device=tas.device, dtype=tas.dtype)
         del S_REF_PSU
         hfds_raw = (rsds - rsus) + (rlds - rlus) - hfss - hfls
-        q_calve_c = C.L_F0 * (_s2c(sd.runoff_ice) if sd is not None else torch.zeros_like(tas))
+        q_calve_raw = C.L_F0 * (_s2c(sd.runoff_ice) if sd is not None else torch.zeros_like(tas))
+        if getattr(mesh, "coastal_ocean_idx", None) is not None:
+            q_calve_c = torch.zeros_like(tas)
+            q_calve_c.scatter_add_(0, mesh.coastal_ocean_idx, mesh.area_cell * torch.clamp(q_calve_raw, min=0.0))
+            q_calve_c = q_calve_c / torch.clamp(mesh.area_cell, min=1.0)
+        else:
+            q_calve_c = q_calve_raw
         q_sn_ow = C.L_F0 * snow * torch.clamp(1.0 - f_ice, 0.0, 1.0)
         if model.ocn_coupler is not None:
             from aoba.ocean_coupler import ocn_to_atm_mean
@@ -913,7 +921,7 @@ def sample_cmip7_fields(
     is_terr_f = is_terr.to(tas.dtype)
     is_land_f = is_land.to(tas.dtype)
     dz_soil = torch.tensor(SOIL_LAYER_DEPTHS, device=tas.device, dtype=tas.dtype).unsqueeze(1)
-    soil_mass = (sfc.w_liq_soil + sfc.w_ice_soil) * dz_soil * 1000.0  # [n_soil, nc] [kg m^-2]
+    soil_mass = (sfc.w_liq_soil * _sfc.RHO_WATER + sfc.w_ice_soil * _sfc.RHO_ICE_SOLID) * dz_soil  # [n_soil, nc] [kg m^-2]
     fields["snc"] = torch.clamp(f_snow, 0.0, 1.0) * 100.0 * is_terr_f
     fields["snw"] = torch.clamp(sfc.swe_land, min=0.0) * is_terr_f
     fields["mrso"] = soil_mass.sum(dim=0) * is_terr_f
@@ -1017,9 +1025,16 @@ def sample_cmip7_fields(
         from aoba.satellite_sim import run_aoba_cosp2
 
         f_cld_host = rc["f_cld"][:nz] if "f_cld" in rc else None
-        q_r_c = getattr(crm, "q_r", None)
-        q_s_c = getattr(crm, "q_s", None)
-        q_g_c = getattr(crm, "q_g", None)
+        if has_crm_stu:
+            qp_sub = crm.q_p[:nz]
+            t_cold = temp_c[:nz, :, None, None] < 263.15
+            q_r_c = torch.where(t_cold, torch.zeros_like(qp_sub), qp_sub)
+            q_s_c = torch.where(t_cold, qp_sub, torch.zeros_like(qp_sub))
+            q_g_c = None
+        else:
+            q_r_c = getattr(crm, "q_r", None)
+            q_s_c = getattr(crm, "q_s", None)
+            q_g_c = getattr(crm, "q_g", None)
         re_liq_fb = float(getattr(model.cfg, "re_liq_um", 10.8))
         re_ice_fb = float(getattr(model.cfg, "re_ice_um", 44.0))
         re_liq_cosp: float | torch.Tensor = re_liq_fb
@@ -1479,8 +1494,13 @@ class CMIP7DailyAccumulator:
         prw = (atmos.rho_d * atmos.q_v * atmos.dz_c).sum(dim=0)
         dz_4 = atmos.dz_c[:, :, None, None]
         lwp_4 = crm.rho_d * crm.q_c * dz_4
-        qs_4_raw = getattr(crm, "q_s", None)
-        qs_4 = qs_4_raw if qs_4_raw is not None else torch.zeros_like(crm.q_i)
+        has_crm_stu_d = bool(getattr(model.cfg, "enable_crm_self_distill", False)) and (getattr(model, "crm_distill", None) is not None)
+        qs_4_raw = None if has_crm_stu_d else getattr(crm, "q_s", None)
+        qs_4 = (
+            qs_4_raw
+            if qs_4_raw is not None
+            else torch.where(temp_c[: lwp_4.shape[0], :, None, None] < 263.15, crm.q_p, torch.zeros_like(crm.q_p))
+        )
         iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
         clwvi = (lwp_4.sum(dim=0) + iwp_sub).reshape(nc, -1).mean(dim=-1)
         clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
@@ -1488,7 +1508,7 @@ class CMIP7DailyAccumulator:
         clt = ((tau_4.sum(dim=0) > 0.30).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
         is_terr_f = (mesh.surf_type != SURF_OCEAN).to(tas.dtype)
         dz_soil = torch.tensor(SOIL_LAYER_DEPTHS, device=tas.device, dtype=tas.dtype).unsqueeze(1)
-        soil_mass = (sfc.w_liq_soil + sfc.w_ice_soil) * dz_soil * 1000.0
+        soil_mass = (sfc.w_liq_soil * _sfc.RHO_WATER + sfc.w_ice_soil * _sfc.RHO_ICE_SOLID) * dz_soil
         mrsos = (soil_mass[0] + (0.05 / SOIL_LAYER_DEPTHS[1]) * soil_mass[1]) * is_terr_f
         mrro = (_s2c(sd.runoff_total) if sd is not None else torch.zeros_like(tas)) * is_terr_f
 

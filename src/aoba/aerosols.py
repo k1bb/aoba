@@ -871,7 +871,13 @@ def aerosol_plume_transport(
     q: torch.Tensor, rho_d: torch.Tensor, dz_c: torch.Tensor, water_flux: torch.Tensor, r_scav: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`_aerosol_plume_transport_core` on the fused GPU kernel when available."""
-    if get_active_gpu_backend(q.device) in ("mps", "cuda") and q.dtype == torch.float32:
+    if (
+        get_active_gpu_backend(q.device) in ("mps", "cuda")
+        and q.dtype == torch.float32
+        and int(q.shape[0]) <= 8
+        and int(q.shape[1]) <= 64
+        and not q.requires_grad
+    ):
         return dispatch_aerosol_plume_metal(
             q, rho_d, dz_c, water_flux.to(q.dtype), r_scav, MAX_AEROSOL_PLUME_SUBSTEPS,
             (float(C.T_FREEZE), RAINOUT_T_ICE_K, PLUME_R_ICE, 0.0),
@@ -949,7 +955,13 @@ def aerosol_rainout(
     c_wash: torch.Tensor, dt: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """`_aerosol_rainout_core` on the fused GPU kernel when available."""
-    if get_active_gpu_backend(q.device) in ("mps", "cuda") and q.dtype == torch.float32:
+    if (
+        get_active_gpu_backend(q.device) in ("mps", "cuda")
+        and q.dtype == torch.float32
+        and int(q.shape[0]) <= 8
+        and int(q.shape[1]) <= 64
+        and not q.requires_grad
+    ):
         temp_only_flag = 1.0 if str(RAINOUT_L_CLOUD_MODE).strip().lower() == "temperature" else 0.0
         return dispatch_aerosol_rainout_metal(
             q, rho_d, dz_c, water_flux.to(q.dtype), r_phase, c_wash,
@@ -1208,7 +1220,12 @@ def step_natural_aerosols_column(
     want_budget = aero.budget_acc is not None and aero.budget_acc_s is not None
     q_pre_4 = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0).clamp(min=0.0) if want_budget else None
     emis_4 = torch.stack([emis_ss, emis_so4, emis_bc, emis_oc], dim=0)
-    if get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda"):
+    if (
+        get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda")
+        and aero.q_ss.dtype == torch.float32
+        and int(aero.q_ss.shape[0]) <= 64
+        and not aero.q_ss.requires_grad
+    ):
         q_in = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0)
         q_out, aod_out = dispatch_natural_aerosol_4sp_metal(
             q_in=q_in,

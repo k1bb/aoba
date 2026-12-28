@@ -179,8 +179,9 @@ def build_cosp_subcolumns(
     # so realized subcolumn cloud fraction matches f_k without colliding with existing cloud.
     for k in range(nz - 1, -1, -1):
         fk = fc[k]
-        u_ind = torch.frac(r_cur + 0.61803399 * float(k + 1))
         fp_u = f_prev.unsqueeze(0)
+        u_norm = torch.clamp((r_cur - fp_u) / torch.clamp(1.0 - fp_u, min=1.0e-6), 0.0, 1.0 - 1.0e-7)
+        u_ind = torch.frac(u_norm + 0.61803399 * float(k + 1))
         r_ind = fp_u + (1.0 - fp_u) * u_ind
         r_cur = torch.where(
             fk.unsqueeze(0) <= fp_u,
@@ -349,8 +350,14 @@ def simulate_isccp_modis(
     rad_toa = (trans_abv * emiss_k * b_k).sum(dim=0) + torch.exp(-tau_ir_k.sum(dim=0)) * b_sfc
     t_eq = _inv_planck_10p5(rad_toa)                        # [ns, nc]
 
-    # ISCCP equivalent cloud-top pressure: first level from TOA where T >= T_eq
-    t_ge = temp_td.unsqueeze(1) >= t_eq.unsqueeze(0)
+    # ISCCP equivalent cloud-top pressure: first level from cold-point tropopause downward where T >= T_eq
+    trop_mask = pres_td >= 5000.0
+    has_trop = trop_mask.any(dim=0, keepdim=True)
+    t_for_trop = torch.where(trop_mask | (~has_trop), temp_td, torch.full_like(temp_td, 1.0e9))
+    k_trop = torch.argmin(t_for_trop, dim=0)  # [nc]
+    k_idx = torch.arange(nz, device=dev, dtype=torch.int64).view(nz, 1, 1)
+    in_trop = k_idx >= k_trop.view(1, 1, nc)
+    t_ge = in_trop & (temp_td.unsqueeze(1) >= t_eq.unsqueeze(0))
     idx_isccp = torch.where(
         t_ge.any(dim=0),
         torch.argmax(t_ge.to(torch.int64), dim=0),
@@ -545,6 +552,8 @@ def run_aoba_cosp2(
         "tau_modis": torch.empty(nc, device=dev, dtype=dtype),
     }
     cfad_acc = torch.zeros((15, 15), device=dev, dtype=dtype)
+    alt_acc = torch.zeros(15, device=dev, dtype=dtype)
+    a_edges_alt = torch.tensor(COSP_ALT15_EDGES_M, device=dev, dtype=dtype)
 
     for c0 in range(0, nc, chunk):
         c1 = min(c0 + chunk, nc)
@@ -598,8 +607,11 @@ def run_aoba_cosp2(
         valid_masks["iwp_modis"][sl] = isc["_iwp_modis_valid"]
         valid_masks["tau_modis"][sl] = isc["_tau_modis_valid"]
         cfad_acc += cfad_ch
+        in_alt = (z_td >= 0.0) & (z_td < 20000.0)
+        a_bin_alt = torch.bucketize(torch.clamp(z_td, 0.0, 19999.0), a_edges_alt[1:-1]).clamp(0, 14)
+        alt_acc.scatter_add_(0, a_bin_alt.reshape(-1), in_alt.to(dtype).reshape(-1) * float(max(int(n_sub), 1)))
 
-    # Normalize CFAD into percentage per altitude level (sum across dbze15 == % in range)
-    row_tot = torch.clamp(cfad_acc.sum(dim=1, keepdim=True), min=1.0)
+    # Normalize CFAD into percentage of total subcolumn samples per altitude level (COSP2 convention)
+    row_tot = torch.clamp(alt_acc.unsqueeze(1), min=1.0)
     out_fields["cfadDbze94"] = (cfad_acc / row_tot) * 100.0
     return out_fields, valid_masks

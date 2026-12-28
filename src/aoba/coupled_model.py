@@ -7063,9 +7063,12 @@ def step_aoba_model(
                 from aoba.river_routing import step_river_routing_voronoi
 
                 assert model.river is not None
+                _use_deep_gw = bool(getattr(cfg, "enable_deep_groundwater_dams", False))
+                _gw_recharge_frac = 0.15 if _use_deep_gw else 0.0
+                _runoff_liq_riv = runoff_liq_cell * (1.0 - _gw_recharge_frac)
                 river_mouth_flux = step_river_routing_voronoi(
                     model.river,
-                    runoff_liq_cell,
+                    _runoff_liq_riv,
                     mesh.area_cell,
                     dt,
                     lake_state=model.lakes if bool(cfg.enable_dynamic_lakes) else None,
@@ -7120,7 +7123,12 @@ def step_aoba_model(
                     _gw_doy = int(model.calendar.date_at(model.sim_time_sec).day_of_year) if hasattr(model.calendar.date_at(model.sim_time_sec), "day_of_year") else 180
                     step_deep_groundwater_and_dams(
                         model.river, mesh.area_cell, dt,
-                        recharge_kgm2s=torch.clamp(runoff_liq_cell * 0.15, min=0.0),
+                        recharge_kgm2s=torch.clamp(
+                            runoff_liq_cell
+                            * _gw_recharge_frac
+                            * (omf_lake_c if (bool(cfg.enable_dynamic_lakes) and model.lakes is not None) else 1.0),
+                            min=0.0,
+                        ),
                         nation_id=_se_nid,
                         gw_extract_cap_frac=_gw_cap,
                         transboundary_release_share=_tb_rel,
@@ -12493,6 +12501,7 @@ def step_aoba_model(
                     dtype=crm.rho_d.dtype,
                 )
             dx_lt = float(cfg.crm_dx) if bool(cfg.enable_superparam) else float(dx_host_m)
+            _has_crm_stu_lt = bool(cfg.enable_crm_self_distill) and (model.crm_distill is not None)
             light_diag = step_explicit_bulk_lightning_and_lnox(
                 state=model.explicit_lightning,
                 rho_d=crm.rho_d,
@@ -12510,20 +12519,21 @@ def step_aoba_model(
                 dy=dx_lt,
                 u_stag=getattr(crm, "u", None),
                 v_stag=getattr(crm, "v", None),
-                q_r_prog=getattr(crm, "q_r", None),
-                q_s_prog=getattr(crm, "q_s", None),
-                q_g_prog=getattr(crm, "q_g", None),
+                q_r_prog=None if _has_crm_stu_lt else getattr(crm, "q_r", None),
+                q_s_prog=None if _has_crm_stu_lt else getattr(crm, "q_s", None),
+                q_g_prog=None if _has_crm_stu_lt else getattr(crm, "q_g", None),
                 n_c_prog=getattr(crm, "n_c", None),
                 n_i_prog=getattr(crm, "n_i", None),
-                n_s_prog=getattr(crm, "n_s", None),
-                n_g_prog=getattr(crm, "n_g", None),
+                n_s_prog=None if _has_crm_stu_lt else getattr(crm, "n_s", None),
+                n_g_prog=None if _has_crm_stu_lt else getattr(crm, "n_g", None),
             )
         else:
             from aoba.lightning import LightningDiagnostics, compute_crm_lightning_and_lnox
 
+            _has_crm_stu_lt = bool(cfg.enable_crm_self_distill) and (model.crm_distill is not None)
             if can_use_cuda_graph(crm.rho_d.device):
-                _has_qg_l = getattr(crm, "q_g", None) is not None
-                _has_qs_l = getattr(crm, "q_s", None) is not None
+                _has_qg_l = (not _has_crm_stu_lt) and (getattr(crm, "q_g", None) is not None)
+                _has_qs_l = (not _has_crm_stu_lt) and (getattr(crm, "q_s", None) is not None)
                 _lt_in: list[torch.Tensor] = [
                     crm.rho_d, crm.theta_m, crm.q_v, crm.q_i, crm.q_p,
                     crm.w, atmos.z_c, atmos.dz_c, mesh.area_cell,
@@ -12581,8 +12591,8 @@ def step_aoba_model(
                     z_c=atmos.z_c,
                     dz_c=atmos.dz_c,
                     area_cell=mesh.area_cell,
-                    q_g_prog=getattr(crm, "q_g", None),
-                    q_s_prog=getattr(crm, "q_s", None),
+                    q_g_prog=None if _has_crm_stu_lt else getattr(crm, "q_g", None),
+                    q_s_prog=None if _has_crm_stu_lt else getattr(crm, "q_s", None),
                 )
         model.last_lightning = light_diag
     if _use_split_lt and atmos.rho_d.device.type != "cuda":

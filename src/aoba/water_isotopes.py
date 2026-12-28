@@ -316,7 +316,9 @@ def pack_land_water(
         torch.stack([rain, snow], dim=0), flux[:n_lf],
         torch.stack([runoff_sfc, runoff_total - runoff_ice - runoff_sfc, runoff_ice], dim=0), flux[n_lf:],
     ], dim=0) * float(dt)
-    return torch.cat([w_old, w_new, f if land_share is None else f * land_share], dim=0)
+    if land_share is not None:
+        return torch.cat([w_old * land_share, w_new * land_share, f * land_share], dim=0)
+    return torch.cat([w_old, w_new, f], dim=0)
 
 
 def lake_water_record(

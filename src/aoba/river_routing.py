@@ -914,7 +914,7 @@ def apply_irrigation_withdrawal(
                 amount_cell / torch.clamp(withdrawn_cell_kg, min=1.0e-6),
                 torch.zeros_like(amount_cell),
             )
-            add_v = conc.unsqueeze(1).expand(nc, n_sub).reshape(-1) * actual_sub_kgm2 * is_land
+            add_v = conc.unsqueeze(1).expand(nc, n_sub).reshape(-1) * river_used_sub_kgm2 * is_land
         elif int(tgt.shape[0]) == nc:
             add_v = amount_cell / torch.clamp(area_cell, min=1.0)
         else:

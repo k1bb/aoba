@@ -866,8 +866,18 @@ def step_soil_microbes_mimics_fun(
     n_mr, n_mr_comp = _kahan_add(n_mr, n_gr_r, n_mr_comp)
     n_mk, n_mk_comp = _kahan_add(n_mk, n_gr_k, n_mk_comp)
 
-    rh_mic_kg = r_tot_r + r_tot_k
-    dn_min_mic = dn_min_r + dn_min_k
+    slow_acc_f = max(float(slow_acc), 1.0)
+    if slow_acc_f > 1.0:
+        inv_sa = 1.0 / slow_acc_f
+        f_sr = (c_ls_r + c_sa_r) / torch.clamp(c_in_r, min=1.0e-30)
+        f_sk = (c_ls_k + c_sa_k) / torch.clamp(c_in_k, min=1.0e-30)
+        rh_mic_kg = r_tot_r * ((1.0 - f_sr) + f_sr * inv_sa) + r_tot_k * ((1.0 - f_sk) + f_sk * inv_sa)
+        fn_sr = (n_ls_r + n_sa_r) / torch.clamp(n_in_r, min=1.0e-30)
+        fn_sk = (n_ls_k + n_sa_k) / torch.clamp(n_in_k, min=1.0e-30)
+        dn_min_mic = dn_min_r * ((1.0 - fn_sr) + fn_sr * inv_sa) + dn_min_k * ((1.0 - fn_sk) + fn_sk * inv_sa)
+    else:
+        rh_mic_kg = r_tot_r + r_tot_k
+        dn_min_mic = dn_min_r + dn_min_k
 
     # 6. Density-dependent microbial turnover (beta = 1.5) & clay-protected MAOM (SOM_p) stabilization
     k_turn_r = (1.0 / MIMICS_TAU_MIC_R_YR) * torch.pow(
