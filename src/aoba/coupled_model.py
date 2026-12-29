@@ -9005,17 +9005,9 @@ def step_aoba_model(
                     return torch.clamp(tb + alpha_lo * an, min=0.0)
 
                 # Preserve teacher's genuine 6-class 2M microphysical condensate (q_c, q_i, q_r, q_s, q_g, n_c, n_i)
-                # uncontaminated by student biases; nudge ONLY q_v so column total water q_n = q_v + q_c + q_i tracks host qn_h.
-                qn_h = torch.clamp(qv_h, min=0.0) + torch.clamp(qc_h, min=0.0) + torch.clamp(qi_h, min=0.0)
-                q_cond_tea = mean_2d(sub_crm.rho_d * (sub_crm.q_c + sub_crm.q_i)) * inv_rt
-                sc_cond = torch.where(
-                    (q_cond_tea > qn_h) & (q_cond_tea > 1.0e-12),
-                    qn_h / torch.clamp(q_cond_tea, min=1.0e-12),
-                    torch.ones_like(q_cond_tea),
-                )
-                sub_crm.q_c = sub_crm.q_c * sc_cond.unsqueeze(-1).unsqueeze(-1)
-                sub_crm.q_i = sub_crm.q_i * sc_cond.unsqueeze(-1).unsqueeze(-1)
-                qv_tgt_tea = torch.clamp(qn_h - q_cond_tea * sc_cond, min=0.0)
+                # untouched; nudge ONLY q_v toward host synoptic vapor qv_h so host condensate bias
+                # (qc_h - qc_tea, qi_h - qi_tea) never injects spurious vapor supersaturation into the teacher.
+                qv_tgt_tea = torch.clamp(qv_h, min=0.0)
                 sub_crm.q_v = _nudge_nonneg(sub_crm.q_v, qv_tgt_tea)
                 sub_crm.q_n = sub_crm.q_v + sub_crm.q_c + sub_crm.q_i
 

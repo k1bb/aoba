@@ -2656,6 +2656,7 @@ def _compute_distill_loss(
     f_ice_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw phase-fraction logit rp[4] for proper BCE loss
     qi_in: torch.Tensor | None = None,             # [nz, B] pre-step q_i [kg kg^-1] for input-conditioned regime bias
     qp_in: torch.Tensor | None = None,             # [nz, B] pre-step q_p [kg kg^-1] for input-conditioned regime bias
+    qc_in: torch.Tensor | None = None,             # [nz, B] pre-step q_c [kg kg^-1] for input-conditioned regime bias
     m_up_logit_both: torch.Tensor | None = None,   # [nz, 2*B] raw plume mass-flux logit rp[1] for smoothness
     sed_i_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw cloud-ice settling logit rp[8] for smoothness
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -2682,6 +2683,7 @@ def _compute_distill_loss(
         f_ice_logit_loc = f_ice_logit_both[:kl] if f_ice_logit_both is not None else None
         qi_in_loc = qi_in[:kl] if qi_in is not None else None
         qp_in_loc = qp_in[:kl] if qp_in is not None else None
+        qc_in_loc = qc_in[:kl] if qc_in is not None else None
         m_up_logit_loc = m_up_logit_both[:kl] if m_up_logit_both is not None else None
         sed_i_logit_loc = sed_i_logit_both[:kl] if sed_i_logit_both is not None else None
     else:
@@ -2695,6 +2697,7 @@ def _compute_distill_loss(
         f_ice_logit_loc = f_ice_logit_both
         qi_in_loc = qi_in
         qp_in_loc = qp_in
+        qc_in_loc = qc_in
         m_up_logit_loc = m_up_logit_both
         sed_i_logit_loc = sed_i_logit_both
 
@@ -2965,7 +2968,7 @@ def _compute_distill_loss(
         loss = loss + 2.5 * l_phase_bce + 4.0 * l_phase_bin
 
     # Input-conditioned regime mean-bias losses (strictly conditioned on pre-step ctx_p, never targets)
-    if dm_loc is not None and (qi_in_loc is not None or qp_in_loc is not None):
+    if dm_loc is not None and (qi_in_loc is not None or qp_in_loc is not None or qc_in_loc is not None):
         dm2_reg = torch.cat([dm_loc, dm_loc], dim=1)
         def _reg_bias_1d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float) -> torch.Tensor:
             va, vb = v[:b_h], v[b_h:]
@@ -3007,11 +3010,32 @@ def _compute_distill_loss(
                 + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 30.0)
             )
 
+        if qc_in_loc is not None:
+            lwp_in_b = torch.clamp((dm_loc * qc_in_loc).sum(dim=0) * 1.0e3, min=0.0)
+            m_l_lo = (lwp_in_b < 10.0).to(tp.dtype)
+            m_l_md = ((lwp_in_b >= 10.0) & (lwp_in_b < 100.0)).to(tp.dtype)
+            m_l_hi = (lwp_in_b >= 100.0).to(tp.dtype)
+            lwp_diff_reg = torch.clamp((dm2_reg * pb_loc["q_c"]).sum(dim=0) * 1.0e3, min=0.0) - torch.cat(
+                [torch.clamp((dm_loc * tp[3]).sum(dim=0) * 1.0e3, min=0.0)] * 2, dim=0
+            )
+            k_pbl = min(10, nz_loc)
+            dm_pbl2 = torch.clamp(dm2_reg[:k_pbl].sum(dim=0), min=1.0)
+            pbl_dt_reg = (dm2_reg[:k_pbl] * (t_p2[:k_pbl] - t_t2[:k_pbl])).sum(dim=0) / dm_pbl2
+            loss = loss + 2.0 * (
+                _reg_bias_1d_sq(lwp_diff_reg, m_l_lo, 1.0 / 3.0)
+                + _reg_bias_1d_sq(lwp_diff_reg, m_l_md, 1.0 / 8.0)
+                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 20.0)
+                + _reg_bias_1d_sq(p_diff_reg, m_l_lo, 1.0 / 0.4)
+                + _reg_bias_1d_sq(p_diff_reg, m_l_md, 1.0 / 0.8)
+                + _reg_bias_1d_sq(p_diff_reg, m_l_hi, 1.0 / 1.5)
+                + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.015)
+            )
+
     # Vertical 2nd-difference smoothness penalty on plume mass-flux gate to suppress 2-dz checkerboards
     if m_up_logit_loc is not None and nz_loc >= 4:
         s_up_m = torch.sigmoid(m_up_logit_loc[: max(nz_loc - 1, 1)])
         if int(s_up_m.shape[0]) >= 3:
-            loss = loss + 0.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
+            loss = loss + 1.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
     # Vertical 2nd-difference smoothness penalty on cloud-ice settling fraction to suppress traffic-jam pile-ups
     if sed_i_logit_loc is not None and nz_loc >= 4:
         s_sed_i = F.softplus(sed_i_logit_loc[1:])
@@ -3205,6 +3229,7 @@ def train_student_online(
             f_ice_logit_both=p_both[:, 4, :].transpose(0, 1).contiguous(),
             qi_in=qi_b,
             qp_in=qp_b,
+            qc_in=qc_b,
             m_up_logit_both=p_both[:, 1, :].transpose(0, 1).contiguous(),
             sed_i_logit_both=p_both[:, 8, :].transpose(0, 1).contiguous(),
         )

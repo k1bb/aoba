@@ -260,12 +260,34 @@ def test_distill_loss_v69_regime_bias_ttl_rh_mass_and_mup_smoothness() -> None:
         None, None, tgt_p, tgt_s, ex, dt,
         dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred_g,
         f_ice_logit_both=rp_g[:, 4, :].transpose(0, 1).contiguous(),
-        qi_in=qi, qp_in=qp,
+        qi_in=qi, qp_in=qp, qc_in=qc,
         m_up_logit_both=rp_g[:, 1, :].transpose(0, 1).contiguous(),
     )
     loss_g.backward()
     assert rp_g.grad is not None and torch.isfinite(rp_g.grad).all()
     assert rs_g.grad is not None and torch.isfinite(rs_g.grad).all()
+
+    # Clear-sky LWP0 < 10 g/m^2 regime bias & PBL dT bias check (prevents clear-sky LWP dumping)
+    qc_clear = torch.zeros_like(qc)
+    qc_clear[:, 2:4] = 3.0e-5   # ~45 g/m^2 -> [10, 100)
+    qc_clear[:, 4:6] = 1.5e-4   # >= 100 g/m^2
+    with torch.no_grad():
+        pred_base = apply_exact_conservation_closure(
+            torch.zeros((2 * b, 10, nz)), torch.zeros((2 * b, 3)),
+            rho, dz, ex, tsfc, thm, qn, qp, qc_clear, qi, u, v, z1, z1, z1, z1, dt,
+        )
+    pred_lwp_dump = {k: v.clone() for k, v in pred_base.items()}
+    pred_lwp_dump["q_c"][:3, 0:2] = pred_lwp_dump["q_c"][:3, 0:2] + 3.0e-3  # +~12 g/m^2 fake LWP on clear cols
+    pred_lwp_dump["q_c"][:3, b : b + 2] = pred_lwp_dump["q_c"][:3, b : b + 2] + 3.0e-3
+    pred_lwp_dump["theta_m"][:4, 0:2] = pred_lwp_dump["theta_m"][:4, 0:2] + 0.08
+    pred_lwp_dump["theta_m"][:4, b : b + 2] = pred_lwp_dump["theta_m"][:4, b : b + 2] + 0.08
+    l_0, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred_base, qc_in=qc_clear,
+    )
+    l_d, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred_lwp_dump, qc_in=qc_clear,
+    )
+    assert float((l_d - l_0).detach()) > 10.0, f"Clear-sky LWP/PBL dT bias penalty too weak: {float((l_d - l_0).detach()):.2f}"
 
 
 def test_closure_v69_20step_closed_loop_rollout_stability() -> None:

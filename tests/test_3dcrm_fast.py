@@ -478,9 +478,9 @@ def test_shadow_pool_reanchor_and_sanitize_gpu_parity(device: str, shape_xy: tup
     qv_c = torch.clamp(crm_ref.q_v, 0.0, 0.06)
     qv_cm = mean_2d(crm_ref.rho_d * qv_c) * inv_rt
     qv_an = qv_c - qv_cm.unsqueeze(-1).unsqueeze(-1)
-    qn_h = torch.clamp(qv_h, 0.0, 0.06) + torch.clamp(qc_h, 0.0, 0.015) + torch.clamp(qi_h, 0.0, 0.015)
-    qv_tgt = torch.clamp(qn_h - mean_2d(crm_ref.rho_d * (crm_ref.q_c + crm_ref.q_i)) * inv_rt, min=0.0)
-    tb = torch.clamp(qv_cm + alpha_nudg * (torch.clamp(qv_tgt, 0.0, 0.06) - qv_cm), 0.0, 0.06).unsqueeze(-1).unsqueeze(-1)
+    # Teacher q_v nudges strictly toward host synoptic vapor qv_h (never qn_h - q_cond_tea)
+    qv_tgt = torch.clamp(qv_h, 0.0, 0.06)
+    tb = torch.clamp(qv_cm + alpha_nudg * (qv_tgt - qv_cm), 0.0, 0.06).unsqueeze(-1).unsqueeze(-1)
     a_lo = torch.where(qv_an.amin(dim=(-2, -1), keepdim=True) < -1e-12, torch.clamp(tb / torch.clamp(-qv_an.amin(dim=(-2, -1), keepdim=True), min=1e-12), 0.0, 1.0), torch.ones_like(tb))
     a_hi = torch.where(qv_an.amax(dim=(-2, -1), keepdim=True) > 1e-12, torch.clamp((0.06 - tb) / torch.clamp(qv_an.amax(dim=(-2, -1), keepdim=True), min=1e-12), 0.0, 1.0), torch.ones_like(tb))
     crm_ref.q_v = torch.clamp(tb + torch.minimum(a_lo, a_hi) * qv_an, 0.0, 0.06)
@@ -507,6 +507,22 @@ def test_shadow_pool_reanchor_and_sanitize_gpu_parity(device: str, shape_xy: tup
 
     for attr in ("rho_d", "theta_m", "q_v", "q_c", "q_i", "q_n", "q_p", "u", "v", "w", "q_r", "q_s", "q_g"):
         assert torch.allclose(getattr(crm_g, attr).cpu(), getattr(crm_ref, attr).cpu(), atol=1.0e-4, rtol=1.0e-4), f"Pre-reanchor mismatch on {attr}"
+
+    # 1b. Host condensate bias (large qi_h) must NOT inject spurious vapor supersaturation into teacher q_v
+    crm_bias = copy.copy(crm_ref)
+    for attr in ("rho_d", "theta_m", "q_v", "q_c", "q_i", "q_n", "q_p", "u", "v", "w", "qke", "q_r", "q_s", "q_g", "n_c", "n_i"):
+        setattr(crm_bias, attr, getattr(crm_ref, attr).clone().to(dev))
+    crm_base = copy.copy(crm_ref)
+    for attr in ("rho_d", "theta_m", "q_v", "q_c", "q_i", "q_n", "q_p", "u", "v", "w", "qke", "q_r", "q_s", "q_g", "n_c", "n_i"):
+        setattr(crm_base, attr, getattr(crm_ref, attr).clone().to(dev))
+    dispatch_crm_pool_reanchor_pre_metal(
+        crm_base, rho_h, thm_h, qv_h, qc_h, torch.zeros_like(qi_h), u_h, v_h, dthm_ls, dqn_ls, alpha_nudg, dt, k_top_crm=k_top_crm
+    )
+    dispatch_crm_pool_reanchor_pre_metal(
+        crm_bias, rho_h, thm_h, qv_h, qc_h, torch.full_like(qi_h, 5.0e-3), u_h, v_h, dthm_ls, dqn_ls, alpha_nudg, dt, k_top_crm=k_top_crm
+    )
+    assert torch.equal(crm_base.q_v[:k_top_crm].cpu(), crm_bias.q_v[:k_top_crm].cpu())
+    assert torch.equal(crm_base.q_i[:k_top_crm].cpu(), crm_bias.q_i[:k_top_crm].cpu())
 
     # 2. Post-CRM sanitize + fallback recovery on blown-up slot 2
     crm_g.theta_m[4, 2, 1, 1] = 2.0e5  # out of (100, 1e5) bounds -> triggers fallback on slot 2

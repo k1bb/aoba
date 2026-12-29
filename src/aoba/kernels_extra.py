@@ -13154,7 +13154,6 @@ kernel void crm_pool_reanchor_pre_tg(
         float r_mean = sm0[0] * inv_sc;
         float inv_rt = 1.0f / max(r_mean, 1.0e-8f);
         float thm_cm = sm1[0] * inv_sc * inv_rt;
-        float q_cond_tea = sm2[0] * inv_sc * inv_rt;
         float qv_cm = sm3[0] * inv_sc * inv_rt;
 
         float thm_an[4], qv_an[4];
@@ -13187,11 +13186,9 @@ kernel void crm_pool_reanchor_pre_tg(
         }
         float thm_tgt = thm_cm + alpha_nudg * (thm_h[hk] - thm_cm);
         float thm_an_mean = sm0[0] * inv_sc * inv_rt;
-        float qn_h_k = max(qv_h[hk], 0.0f) + max(qc_h[hk], 0.0f) + max(qi_h[hk], 0.0f);
-        // Scale condensate proportionally when q_cond_tea > qn_h_k so q_n strictly tracks host qn_h_k.
-        float sc_cond = (q_cond_tea > qn_h_k && q_cond_tea > 1.0e-12f) ? (qn_h_k / q_cond_tea) : 1.0f;
-        float q_cond_eff = q_cond_tea * sc_cond;
-        float qv_tgt_tea = max(qn_h_k - q_cond_eff, 0.0f);
+        // Nudge teacher q_v strictly toward host synoptic vapor qv_h (never qn_h - q_cond_tea),
+        // preventing host condensate bias from injecting spurious vapor supersaturation into teacher CRM.
+        float qv_tgt_tea = max(qv_h[hk], 0.0f);
         float tb = max(qv_cm + alpha_nudg * (qv_tgt_tea - qv_cm), 0.0f);
         float min_an = sm1[0];
         // Lower-bound-only positivity contraction preserves column water without arbitrary upper clipping.
@@ -13204,8 +13201,8 @@ kernel void crm_pool_reanchor_pre_tg(
                 ulong idx = k_off + ulong(loc);
                 float th_n = max(thm_tgt + (thm_an[p] - thm_an_mean), 50.0f);
                 float qv_n = max(tb + alpha_lo * qv_an[p], 0.0f);
-                float qc_n = qc_v[p] * sc_cond;
-                float qi_n = qi_v[p] * sc_cond;
+                float qc_n = qc_v[p];
+                float qi_n = qi_v[p];
                 float qn_n = qv_n + qc_n + qi_n;
                 theta_m[idx] = th_n; thm_v[p] = th_n;
                 q_v[idx] = qv_n;     qv_v[p] = qv_n;

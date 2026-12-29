@@ -3020,6 +3020,7 @@ AOBA_DEVICE float atan2(float y, float x) { return std::atan2(y, x); }
 AOBA_DEVICE float fma(float a, float b, float c) { return std::fma(a, b, c); }
 AOBA_DEVICE bool isnan(float x) { return std::isnan(x); }
 AOBA_DEVICE bool isinf(float x) { return std::isinf(x); }
+AOBA_DEVICE bool isfinite(float x) { return std::isfinite(x); }
 
 #define AOBA_GRID_GID() (aoba_sim::tl_ctx->block_idx * static_cast<uint64_t>(aoba_sim::tl_ctx->block_dim) + static_cast<uint64_t>(aoba_sim::tl_tid))
 #define AOBA_LOCAL_LID() (aoba_sim::tl_tid)
