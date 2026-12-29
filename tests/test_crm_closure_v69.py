@@ -1,0 +1,319 @@
+"""Regression tests for CRM OSSP closure v69 (clean 10-ch closure, mass-weighted dQn/dQi, TTL RH, 3-bin regime bias, m_up smoothness, closed-loop stability)."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from aoba import constants as C
+from aoba.crm_self_distill import (
+    CRM_DISTILL_CLOSURE_VERSION,
+    CRMSelfDistillNet,
+    _N_PROF_OUT,
+    _compute_distill_loss,
+    apply_exact_conservation_closure,
+)
+from aoba.kernels import (
+    dispatch_crm_distill_closure_metal,
+    dispatch_crm_ens_mean_unc_transpose_metal,
+)
+from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed_val
+
+
+def _build_cold_mixed_column(device: torch.device = torch.device("cpu")):
+    """Build a 6-level column spanning warm (>273.15 K) at bottom to cold (<230 K) at top."""
+    nz, nc = 6, 2
+    rho = torch.tensor([[1.15], [1.00], [0.85], [0.70], [0.55], [0.40]], device=device).expand(nz, nc).contiguous()
+    dz = torch.full((nz, nc), 1500.0, device=device)
+    temp = torch.tensor([[286.0], [278.0], [268.0], [250.0], [230.0], [215.0]], device=device).expand(nz, nc).contiguous()
+    ex = torch.tensor([[0.98], [0.92], [0.86], [0.78], [0.68], [0.58]], device=device).expand(nz, nc).contiguous()
+    pres = C.P_REF * torch.pow(ex, 3.5)
+    es_i = C.E_TRIPLE * torch.exp(21.875 * (temp - C.T_FREEZE) / (temp - 7.66))
+    es_w = C.E_TRIPLE * torch.exp(17.67 * (temp - C.T_FREEZE) / (temp - 29.65))
+    om = torch.clamp((temp - C.T_ICE_ALL) / (C.T_FREEZE - C.T_ICE_ALL), 0.0, 1.0)
+    es = om * es_w + (1.0 - om) * es_i
+    qs = C.EPS_WATER * es / torch.clamp(pres - es, min=100.0)
+
+    qi0 = torch.tensor([[0.0], [0.0], [1.0e-4], [3.0e-4], [5.0e-4], [4.0e-4]], device=device).expand(nz, nc).contiguous()
+    qc0 = torch.tensor([[1.0e-4], [1.0e-4], [1.0e-4], [0.0], [0.0], [0.0]], device=device).expand(nz, nc).contiguous()
+    qp0 = torch.tensor([[2.0e-4], [2.0e-4], [1.0e-4], [1.0e-4], [1.0e-4], [0.0]], device=device).expand(nz, nc).contiguous()
+    qv0 = torch.clamp(qs, min=1.0e-6)
+    qn0 = qv0 + qc0 + qi0
+    thm0 = (temp * (1.0 + C.RV_OVER_RD * qv0)) / ex
+    u0 = torch.linspace(-5.0, 10.0, nz, device=device).unsqueeze(1).expand(nz, nc).contiguous()
+    v0 = torch.linspace(4.0, -4.0, nz, device=device).unsqueeze(1).expand(nz, nc).contiguous()
+    tsfc = torch.full((nc,), 290.0, device=device)
+    z1 = torch.zeros((nc,), device=device)
+    return rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1
+
+
+def _total_water_enthalpy_momentum(
+    out: dict[str, torch.Tensor], rho: torch.Tensor, dz: torch.Tensor, ex: torch.Tensor, dt: float
+):
+    dm = rho * dz
+    w_tot = (dm * (out["q_n"] + out["q_p"])).sum(dim=0) + (out["precip_rain"] + out["precip_snow"]) * dt
+    t_out = (out["theta_m"] * ex) / (1.0 + C.RV_OVER_RD * out["q_v"])
+    h_air = (dm * (C.CP_D * t_out - C.L_V0 * (out["q_c"] + out["q_i"]) - C.L_F0 * out["q_i"])).sum(dim=0)
+    h_p = C.L_F0 * (out["precip_snow"] * dt)
+    u_mom = (dm * out["u"]).sum(dim=0)
+    v_mom = (dm * out["v"]).sum(dim=0)
+    return w_tot, h_air - h_p, u_mom, v_mom
+
+
+def test_closure_v69_version_channel8_unused_and_conservation() -> None:
+    """v69 restores clean 10-ch closure: exact water/enthalpy/momentum conservation and rp[8] unused."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 69
+    assert _N_PROF_OUT == 10
+
+    dt = 720.0
+    rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1 = _build_cold_mixed_column()
+    dm = rho * dz
+    rp_a = torch.zeros((2, 10, 6))
+    rp_a[:, 0, :] = -1.0
+    rp_a[:, 1, :] = -1.5
+    rp_a[:, 2, :] = -0.5
+    rp_a[:, 3, :] = 0.5
+    rp_a[:, 4, :] = 0.2
+    rp_a[:, 7, :] = 0.0
+    rp_a[:, 8, :] = -12.0
+    rp_b = rp_a.clone()
+    rp_b[:, 8, :] = 12.0
+    rs = torch.tensor([[0.0, -2.0, 0.0], [0.0, -2.0, 0.0]])
+
+    out_a = apply_exact_conservation_closure(
+        rp_a, rs, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt,
+    )
+    out_b = apply_exact_conservation_closure(
+        rp_b, rs, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt,
+    )
+    for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+        assert torch.equal(out_a[key], out_b[key]), f"rp[8] must be unused in v69, differed in {key}"
+
+    w_in = (dm * (qn0 + qp0)).sum(dim=0)
+    qv0 = torch.clamp(qn0 - qc0 - qi0, min=0.0)
+    t0 = (thm0 * ex) / (1.0 + C.RV_OVER_RD * qv0)
+    h_in = (dm * (C.CP_D * t0 - C.L_V0 * (qc0 + qi0) - C.L_F0 * qi0)).sum(dim=0)
+    u_in = (dm * u0).sum(dim=0)
+    v_in = (dm * v0).sum(dim=0)
+
+    w_out, h_out, u_out, v_out = _total_water_enthalpy_momentum(out_a, rho, dz, ex, dt)
+    assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
+    assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=5.0e1)
+    assert torch.allclose(u_out, u_in, rtol=1.0e-5, atol=1.0e-4)
+    assert torch.allclose(v_out, v_in, rtol=1.0e-5, atol=1.0e-4)
+
+
+def test_closure_v69_gpu_kernel_parity() -> None:
+    """Verify exact CPU <-> GPU parity on active backend (CUDA or MPS) for v69 10-channel closure."""
+    if torch.cuda.is_available():
+        dev = torch.device("cuda")
+    elif torch.backends.mps.is_available():
+        dev = torch.device("mps")
+    else:
+        pytest.skip("No CUDA or MPS GPU backend available")
+
+    torch.manual_seed(123)
+    dt = 720.0
+    rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1 = _build_cold_mixed_column()
+    rp_a = torch.randn((2, 10, 6)) * 1.5
+    rp_b = torch.randn((2, 10, 6)) * 1.5
+    rs_a = torch.randn((2, 3)) * 1.0
+    rs_b = torch.randn((2, 3)) * 1.0
+
+    cpu_out = apply_exact_conservation_closure(
+        rp_a, rs_a, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt, want_flux=True,
+    )
+    p_mean_soa = torch.empty((10, 6, 2), device=dev, dtype=torch.float32)
+    s_mean = torch.empty((2, 3), device=dev, dtype=torch.float32)
+    unc_out = torch.empty((2,), device=dev, dtype=torch.float32)
+    dispatch_crm_ens_mean_unc_transpose_metal(
+        pa=rp_a.to(dev), sa=rs_a.to(dev), pb=rp_b.to(dev), sb=rs_b.to(dev),
+        p_mean_soa=p_mean_soa, s_mean=s_mean, unc_out=unc_out, col_off=0,
+    )
+    assert torch.allclose(p_mean_soa.cpu(), rp_a.permute(1, 2, 0), atol=1.0e-5)
+    assert torch.allclose(s_mean.cpu(), rs_a, atol=1.0e-5)
+    expected_unc = (rp_a - rp_b).abs().mean(dim=(1, 2)) + (rs_a - rs_b).abs().mean(dim=1)
+    assert torch.allclose(unc_out.cpu(), expected_unc, atol=1.0e-5)
+
+    gpu_out = dispatch_crm_distill_closure_metal(
+        raw_prof=p_mean_soa, raw_scal=s_mean,
+        rho_d=rho.to(dev), dz_c=dz.to(dev), exner=ex.to(dev), temp_sfc=tsfc.to(dev),
+        thm_post_ls=thm0.to(dev), qn_post_ls=qn0.to(dev),
+        qp_pre=qp0.to(dev), qc_pre=qc0.to(dev), qi_pre=qi0.to(dev),
+        u_pre=u0.to(dev), v_pre=v0.to(dev),
+        shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev),
+        dt=dt, is_soa=True, want_flux=True,
+    )
+    for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec", "water_flux"):
+        atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
+        assert torch.allclose(gpu_out[k].cpu(), cpu_out[k], rtol=1.0e-3, atol=atol), (
+            f"Mismatch in {k}: max_abs={(gpu_out[k].cpu() - cpu_out[k]).abs().max().item():.3e}"
+        )
+
+
+def test_distill_loss_v69_regime_bias_ttl_rh_mass_and_mup_smoothness() -> None:
+    """Verify 3-bin iwp_in regime bias, mass-weighted dQn/dQi, TTL RH grad (exner < 0.50), and strong m_up smoothness."""
+    torch.manual_seed(7)
+    nz, b = 10, 6
+    dt = 720.0
+    rho = torch.linspace(1.15, 0.15, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dz = torch.full((nz, b), 1500.0)
+    # Top levels have exner < 0.50 to exercise TTL RH loss where legacy s_conv2 == 0
+    ex = torch.linspace(0.98, 0.36, nz).unsqueeze(1).expand(nz, b).contiguous()
+    temp = torch.linspace(290.0, 200.0, nz).unsqueeze(1).expand(nz, b).contiguous()
+    pres = C.P_REF * torch.pow(ex, 3.5)
+    qs = torch.clamp(qsat_mixed_val(temp, pres), min=1.0e-7, max=0.10)
+    qc = torch.full((nz, b), 2.0e-5)
+    qi = torch.zeros((nz, b))
+    # 3 distinct IWP regimes: cols 0-1 < 10, cols 2-3 in [10, 100), cols 4-5 >= 100 g/m^2
+    qi[6:9, 2:4] = 4.0e-5   # ~40 g/m^2
+    qi[5:9, 4:6] = 2.0e-4   # ~200 g/m^2
+    qp = torch.full((nz, b), 5.0e-5)
+    qv = torch.clamp(0.95 * qs, min=1.0e-6)
+    qn = qv + qc + qi
+    thm = (temp * (1.0 + C.RV_OVER_RD * qv)) / ex
+    u = torch.zeros((nz, b))
+    v = torch.zeros((nz, b))
+    tsfc = torch.full((b,), 290.0)
+    z1 = torch.zeros((b,))
+    dm = rho * dz
+
+    # Verify IWP bins really span all 3 regimes
+    iwp_in = (dm * qi).sum(dim=0) * 1.0e3
+    assert bool((iwp_in[:2] < 10.0).all())
+    assert bool(((iwp_in[2:4] >= 10.0) & (iwp_in[2:4] < 100.0)).all())
+    assert bool((iwp_in[4:6] >= 100.0).all())
+
+    with torch.no_grad():
+        rp_tgt = torch.zeros((b, 10, nz))
+        rp_tgt[:, 1, :] = -1.5
+        rp_tgt[:, 2, :] = -0.5
+        o_t = apply_exact_conservation_closure(
+            rp_tgt, torch.zeros((b, 3)), rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z1, z1, z1, z1, dt,
+        )
+        tgt_p = torch.stack(
+            [o_t["theta_m"], o_t["q_n"], o_t["q_p"], o_t["q_c"], o_t["q_i"], o_t["u"], o_t["v"], o_t["f_cld"]],
+            dim=0,
+        ).permute(2, 0, 1).contiguous()
+        tgt_s = torch.stack([o_t["precip_rain"], o_t["precip_snow"], o_t["f_prec"]], dim=1).contiguous()
+
+    def _loss_for_mup(mup_row: torch.Tensor, qn_bias_top: float = 0.0) -> torch.Tensor:
+        rp_p = torch.zeros((2 * b, 10, nz), requires_grad=True)
+        rs_p = torch.zeros((2 * b, 3), requires_grad=True)
+        pred_both = apply_exact_conservation_closure(
+            rp_p, rs_p, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z1, z1, z1, z1, dt,
+        )
+        if qn_bias_top != 0.0:
+            qn_mod = pred_both["q_n"].clone()
+            qn_mod[-1] = qn_mod[-1] + qn_bias_top
+            pred_both["q_n"] = qn_mod
+        mup_both = mup_row.unsqueeze(1).expand(nz, 2 * b).contiguous()
+        loss, _, _ = _compute_distill_loss(
+            None, None, tgt_p, tgt_s, ex, dt,
+            dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred_both,
+            f_ice_logit_both=rp_p[:, 4, :].transpose(0, 1).contiguous(),
+            qi_in=qi, qp_in=qp,
+            m_up_logit_both=mup_both,
+        )
+        return loss
+
+    smooth_row = torch.full((nz,), -1.0)
+    cb_row = torch.tensor([-4.0 if (k % 2 == 0) else 4.0 for k in range(nz)])
+    loss_sm = _loss_for_mup(smooth_row)
+    loss_cb = _loss_for_mup(cb_row)
+    assert torch.isfinite(loss_sm) and torch.isfinite(loss_cb)
+    # Strong weight (3.0) produces a substantial penalty (> 0.1) against 2-dz checkerboard
+    assert float(loss_cb - loss_sm) > 0.1, f"m_up smoothness penalty too weak: {float(loss_cb - loss_sm):.4f}"
+
+    # TTL RH sensitivity at exner < 0.50 (k = nz - 1)
+    loss_ttl_0 = _loss_for_mup(smooth_row, qn_bias_top=0.0)
+    loss_ttl_err = _loss_for_mup(smooth_row, qn_bias_top=5.0e-5)
+    assert float(loss_ttl_err) > float(loss_ttl_0) + 1.0e-2
+
+    # Finite gradients through full v69 loss
+    rp_g = torch.randn((2 * b, 10, nz), requires_grad=True)
+    rs_g = torch.zeros((2 * b, 3), requires_grad=True)
+    pred_g = apply_exact_conservation_closure(
+        rp_g, rs_g, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z1, z1, z1, z1, dt,
+    )
+    loss_g, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt,
+        dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred_g,
+        f_ice_logit_both=rp_g[:, 4, :].transpose(0, 1).contiguous(),
+        qi_in=qi, qp_in=qp,
+        m_up_logit_both=rp_g[:, 1, :].transpose(0, 1).contiguous(),
+    )
+    loss_g.backward()
+    assert rp_g.grad is not None and torch.isfinite(rp_g.grad).all()
+    assert rs_g.grad is not None and torch.isfinite(rs_g.grad).all()
+
+
+def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
+    """20-step self-feeding rollout with CRMSelfDistillNet stays strictly conserved and bounded (zero RWP runaway)."""
+    torch.manual_seed(42)
+    nz, b = 16, 8
+    dt = 720.0
+    z = torch.linspace(150.0, 16000.0, nz)
+    dz = torch.full((nz, b), 1000.0)
+    t_env = torch.clamp(298.0 - 6.5e-3 * z, min=205.0).unsqueeze(1).expand(nz, b).contiguous()
+    p_prof = C.P_REF * torch.pow(t_env / 298.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    ex = torch.pow(p_prof / C.P_REF, C.KAPPA_D)
+    rho = p_prof / (C.R_D * t_env)
+    qs = torch.clamp(qsat_mixed_val(t_env, p_prof), min=1.0e-7, max=0.10)
+    qc = torch.full((nz, b), 3.0e-5)
+    qi = torch.where(t_env < 260.0, torch.full((nz, b), 5.0e-5), torch.zeros((nz, b)))
+    qp = torch.full((nz, b), 6.0e-5)
+    qv = torch.clamp(0.95 * qs, min=1.0e-6)
+    qn = qv + qc + qi
+    thm = (t_env * (1.0 + C.RV_OVER_RD * qv)) / ex
+    u = torch.zeros((nz, b))
+    v = torch.zeros((nz, b))
+    tsfc = torch.full((b,), 298.0)
+    z1 = torch.zeros((b,))
+    dm = rho * dz
+
+    net = CRMSelfDistillNet(nz=nz, hidden_dim=64)
+    net.eval()
+    w_tot0 = (dm * (qn + qp)).sum(dim=0)
+    p_cum = torch.zeros((b,))
+    rwp0 = float(((dm * qp).sum(dim=0) * 1.0e3).mean())
+    iwp0 = float(((dm * qi).sum(dim=0) * 1.0e3).mean())
+
+    thm_c, qn_c, qp_c, qc_c, qi_c, u_c, v_c, qv_c = thm.clone(), qn.clone(), qp.clone(), qc.clone(), qi.clone(), u.clone(), v.clone(), qv.clone()
+    with torch.no_grad():
+        for step in range(20):
+            pres_c, ex_c, tmp_c = diagnose_pressure_temperature(rho, thm_c, qv_c)
+            t_li = torch.clamp(tmp_c - (C.L_V0 * qc_c + C.L_S0 * qi_c) / C.CP_D, 150.0, 400.0)
+            th_l = t_li / torch.clamp(ex_c, min=0.005)
+            qsn = torch.clamp(qsat_mixed_val(t_li, pres_c), 1.0e-7, 0.2)
+            x_in = torch.zeros((b, net.d_in))
+            x_in[:, : 10 * nz] = torch.stack([
+                (t_li - 250.0) * 0.02,
+                (torch.log(torch.clamp(pres_c, min=1.0)) - 10.0) * 0.4,
+                (th_l - 320.0) * 0.0125,
+                torch.log1p(qn_c * 1.0e3),
+                torch.log1p(torch.clamp(qn_c - qsn, min=0.0) * 1.0e3),
+                torch.clamp((t_li - C.T_ICE_ALL) / max(float(C.T_LIQ_ALL - C.T_ICE_ALL), 1.0), 0.0, 1.0),
+                torch.log1p(torch.clamp(qp_c, min=0.0) * 1.0e3),
+                torch.clamp(qn_c / qsn, 0.0, 2.0),
+                torch.clamp(u_c / 30.0, -4.0, 4.0),
+                torch.clamp(v_c / 30.0, -4.0, 4.0),
+            ], dim=0).permute(2, 0, 1).reshape(b, 10 * nz)
+            pa, sa, _, _ = net(x_in)
+            out = apply_exact_conservation_closure(
+                pa, sa, rho, dz, ex, tsfc, thm_c, qn_c, qp_c, qc_c, qi_c, u_c, v_c, z1, z1, z1, z1, dt,
+            )
+            thm_c, qn_c, qp_c = out["theta_m"], out["q_n"], out["q_p"]
+            qv_c, qc_c, qi_c = out["q_v"], out["q_c"], out["q_i"]
+            u_c, v_c = out["u"], out["v"]
+            p_cum = p_cum + (out["precip_rain"] + out["precip_snow"]) * dt
+            w_now = (dm * (qn_c + qp_c)).sum(dim=0) + p_cum
+            assert torch.allclose(w_now, w_tot0, rtol=1.0e-4, atol=1.0e-4), f"Water drift at step {step}"
+
+    rwp_end = float(((dm * qp_c).sum(dim=0) * 1.0e3).mean())
+    iwp_end = float(((dm * qi_c).sum(dim=0) * 1.0e3).mean())
+    lwp_end = float(((dm * qc_c).sum(dim=0) * 1.0e3).mean())
+    assert torch.isfinite(thm_c).all() and torch.isfinite(qp_c).all() and torch.isfinite(qi_c).all()
+    assert rwp_end < max(2.0 * rwp0, 200.0), f"RWP runaway detected: {rwp0:.1f} -> {rwp_end:.1f} g/m^2"
+    assert iwp_end < max(3.0 * iwp0, 300.0), f"IWP runaway detected: {iwp0:.1f} -> {iwp_end:.1f} g/m^2"
+    assert lwp_end < 500.0, f"LWP runaway detected: {lwp_end:.1f} g/m^2"
