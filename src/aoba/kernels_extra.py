@@ -13110,7 +13110,7 @@ kernel void crm_pool_reanchor_pre_tg(
         if (lid < s && (lid + s) < bdim) sm0[lid] += sm0[lid + s];
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    float drho_t = rho_h[hk] - sm0[0] * inv_sc;
+    float drho_t = is_locked ? (rho_h[hk] - sm0[0] * inv_sc) : (alpha_nudg * (rho_h[hk] - sm0[0] * inv_sc));
 
     float sum_r = 0.0f, sum_rthm = 0.0f, sum_rqci = 0.0f, sum_rqvc = 0.0f;
     #pragma unroll
@@ -13178,6 +13178,7 @@ kernel void crm_pool_reanchor_pre_tg(
     // 2. Nudge theta_m and q_v (or apply host lock above k_top_crm)
     float qn_v[4];
     if (is_locked) {
+        float rl_l = max(rho_h[hk], 1.0e-8f);
         float th_l = thm_h[hk];
         float qv_l = qv_h[hk];
         float qc_l = qc_h[hk];
@@ -13188,6 +13189,7 @@ kernel void crm_pool_reanchor_pre_tg(
             uint loc = lid + p * bdim;
             if (loc < stride_c) {
                 ulong idx = k_off + ulong(loc);
+                rho_d[idx] = rl_l;   r_v[p] = rl_l;
                 theta_m[idx] = th_l; thm_v[p] = th_l;
                 q_v[idx] = qv_l;     qv_v[p] = qv_l;
                 q_c[idx] = qc_l;     qc_v[p] = qc_l;

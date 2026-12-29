@@ -3775,6 +3775,10 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
             wind0_t_tile = spd0
         else:
             wind0_t_tile = spd0.reshape(spd0.shape[0], ny_t, ny_f // ny_t, nx_t, nx_f // nx_t).mean(dim=(-3, -1))
+        _r_sc_sh = torch.clamp(rho_t_mean, min=1.0e-8) / torch.clamp(rho_ctx_t, min=1.0e-8)
+        _qn_sh = qn_t_post * _r_sc_sh
+        _qc_sh = qc_t_post * _r_sc_sh
+        _qi_sh = qi_t_post * _r_sc_sh
         if _sh_loc is not None:
             _sh_t = t_idx.index_select(0, _sh_loc)
             evaluate_crm_shadow_on_teachers(
@@ -3787,8 +3791,8 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 zero_t.index_select(0, _sh_loc), zero_t.index_select(0, _sh_loc),
                 zero_t.index_select(0, _sh_loc), zero_t.index_select(0, _sh_loc),
                 dt,
-                thm_t_post=thm_t_post.index_select(1, _sh_loc), qn_t_post=qn_t_post.index_select(1, _sh_loc),
-                qc_t_post=qc_t_post.index_select(1, _sh_loc), qi_t_post=qi_t_post.index_select(1, _sh_loc),
+                thm_t_post=thm_t_post.index_select(1, _sh_loc), qn_t_post=_qn_sh.index_select(1, _sh_loc),
+                qc_t_post=_qc_sh.index_select(1, _sh_loc), qi_t_post=_qi_sh.index_select(1, _sh_loc),
                 u_t_post=u_t_post.index_select(1, _sh_loc), v_t_post=v_t_post.index_select(1, _sh_loc),
                 rain_t_cell=sp_t_rain.index_select(0, _sh_loc), snow_t_cell=sp_t_snow.index_select(0, _sh_loc),
                 f_cld_t=f_cld_t.index_select(1, _sh_loc),
@@ -3812,7 +3816,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t,
                 zero_t, zero_t, zero_t, zero_t,
                 dt,
-                thm_t_post=thm_t_post, qn_t_post=qn_t_post, qc_t_post=qc_t_post, qi_t_post=qi_t_post,
+                thm_t_post=thm_t_post, qn_t_post=_qn_sh, qc_t_post=_qc_sh, qi_t_post=_qi_sh,
                 u_t_post=u_t_post, v_t_post=v_t_post,
                 rain_t_cell=sp_t_rain, snow_t_cell=sp_t_snow, f_cld_t=f_cld_t,
                 sub_maps_t=sub_maps_t_pre,
@@ -8971,7 +8975,7 @@ def step_aoba_model(
                 plumes and cold pools while preventing both CAPE-pump amplification and multi-day
                 open-loop drift.
                 """
-                drho_t = (rho_h - mean_2d(sub_crm.rho_d)).unsqueeze(-1).unsqueeze(-1)
+                drho_t = (alpha_nudg * (rho_h - mean_2d(sub_crm.rho_d))).unsqueeze(-1).unsqueeze(-1)
                 sub_crm.rho_d = torch.clamp(torch.nan_to_num(sub_crm.rho_d + drho_t, nan=1.0), min=1.0e-8)
                 sub_crm.theta_m = torch.nan_to_num(sub_crm.theta_m, nan=300.0, posinf=1.0e5, neginf=50.0)
                 sub_crm.q_v = torch.clamp(torch.nan_to_num(sub_crm.q_v, nan=0.0, posinf=0.0, neginf=0.0), min=0.0)
@@ -9043,6 +9047,10 @@ def step_aoba_model(
                     )
                 if k_top_crm is not None and 0 < int(k_top_crm) < int(sub_crm.theta_m.shape[0]):
                     kl = int(k_top_crm)
+                    sub_crm.rho_d = torch.cat(
+                        [sub_crm.rho_d[:kl], rho_h[kl:].unsqueeze(-1).unsqueeze(-1).expand_as(sub_crm.rho_d[kl:])],
+                        dim=0,
+                    )
                     sub_crm.theta_m = torch.cat(
                         [sub_crm.theta_m[:kl], thm_h[kl:].unsqueeze(-1).unsqueeze(-1).expand_as(sub_crm.theta_m[kl:])],
                         dim=0,
@@ -9627,6 +9635,7 @@ def step_aoba_model(
                                 thm_po, qn_po, qp_po, qc_po, qi_po, u_po, v_po,
                                 pr_r_cg, pr_s_cg, f_cl_t, f_pr_t,
                                 buoy_flux_sfc=buoy_cbl_cp, m_org=m_org_cp,
+                                rho_post=rt_m,
                             )
                             th0_tl = _crm3d_to_tile3d(sub_c.theta_m[0], from_full=True)
                             qv0_tl = _crm3d_to_tile3d(sub_c.q_v[0], from_full=True)
@@ -10198,6 +10207,7 @@ def step_aoba_model(
                         pr_r_cg, pr_s_cg, f_cl_t, f_pr_t,
                         buoy_flux_sfc=buoy_cbl_cp[t_idx_i],
                         m_org=m_org_cp[t_idx_i],
+                        rho_post=rt_m,
                     )
                     th0_tl = _crm3d_to_tile3d(sub_c.theta_m[0], from_full=True)
                     qv0_tl = _crm3d_to_tile3d(sub_c.q_v[0], from_full=True)
@@ -10819,6 +10829,7 @@ def step_aoba_model(
                     sp_t.precip_rain, sp_t.precip_snow, f_cld_t, f_prec_t,
                     buoy_flux_sfc=buoy_cbl_pre_w[t_idx],
                     m_org=m_org_sd[t_idx],
+                    rho_post=rho_t_mean,
                 )
                 thm0_t_tile = _crm3d_to_tile3d(sub_crm_t.theta_m[0], from_full=has_pool)
                 qv0_t_tile = _crm3d_to_tile3d(sub_crm_t.q_v[0], from_full=has_pool)
@@ -10897,6 +10908,10 @@ def step_aoba_model(
                         torch.hypot(_u0_sh_c, _v0_sh_c), from_full=has_pool
                     )
                     land_mask_t_tile = (sfc_sub.surf_type.reshape(nc, ny_t, nx_t)[t_idx] == SURF_LAND)
+                    _r_sc_sh = torch.clamp(rho_t_mean, min=1.0e-8) / torch.clamp(rho_ctx_t, min=1.0e-8)
+                    _qn_sh = qn_t_post * _r_sc_sh
+                    _qc_sh = qc_t_post * _r_sc_sh
+                    _qi_sh = qi_t_post * _r_sc_sh
                     if _sh_loc is not None:
                         _sh_t = t_idx.index_select(0, _sh_loc)
                         evaluate_crm_shadow_on_teachers(
@@ -10908,8 +10923,8 @@ def step_aoba_model(
                             u_ctx_t.index_select(1, _sh_loc), v_ctx_t.index_select(1, _sh_loc),
                             zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t],
                             dt,
-                            thm_t_post=thm_t_post.index_select(1, _sh_loc), qn_t_post=qn_t_post.index_select(1, _sh_loc),
-                            qc_t_post=qc_t_post.index_select(1, _sh_loc), qi_t_post=qi_t_post.index_select(1, _sh_loc),
+                            thm_t_post=thm_t_post.index_select(1, _sh_loc), qn_t_post=_qn_sh.index_select(1, _sh_loc),
+                            qc_t_post=_qc_sh.index_select(1, _sh_loc), qi_t_post=_qi_sh.index_select(1, _sh_loc),
                             u_t_post=u_t_post.index_select(1, _sh_loc), v_t_post=v_t_post.index_select(1, _sh_loc),
                             rain_t_cell=sp_t.precip_rain.index_select(0, _sh_loc), snow_t_cell=sp_t.precip_snow.index_select(0, _sh_loc),
                             f_cld_t=f_cld_t.index_select(1, _sh_loc),
@@ -10933,7 +10948,7 @@ def step_aoba_model(
                             qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t,
                             zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx],
                             dt,
-                            thm_t_post=thm_t_post, qn_t_post=qn_t_post, qc_t_post=qc_t_post, qi_t_post=qi_t_post,
+                            thm_t_post=thm_t_post, qn_t_post=_qn_sh, qc_t_post=_qc_sh, qi_t_post=_qi_sh,
                             u_t_post=u_t_post, v_t_post=v_t_post,
                             rain_t_cell=sp_t.precip_rain, snow_t_cell=sp_t.precip_snow, f_cld_t=f_cld_t,
                             sub_maps_t=sub_maps_t_pre,
@@ -12008,6 +12023,7 @@ def step_aoba_model(
                 rain_cell_w[w_idx], snow_cell_w[w_idx], f_cld_w, f_prec_w,
                 buoy_flux_sfc=buoy_cbl_w,
                 m_org=m_org_w,
+                rho_post=mean_2d(crm.rho_d[:, w_idx]),
             )
             rain_w_tile = rain_new_sub.reshape(nc, ny_t, nx_t)[w_idx]
             snow_w_tile = snow_new_sub.reshape(nc, ny_t, nx_t)[w_idx]

@@ -460,7 +460,7 @@ def test_shadow_pool_reanchor_and_sanitize_gpu_parity(device: str, shape_xy: tup
     )
     assert got_pre is not None
 
-    drho_t = (rho_h - mean_2d(crm_ref.rho_d)).unsqueeze(-1).unsqueeze(-1)
+    drho_t = (alpha_nudg * (rho_h - mean_2d(crm_ref.rho_d))).unsqueeze(-1).unsqueeze(-1)
     crm_ref.rho_d = torch.clamp(torch.nan_to_num(crm_ref.rho_d + drho_t, nan=1.0), min=1.0e-8)
     crm_ref.theta_m = torch.nan_to_num(crm_ref.theta_m, nan=300.0, posinf=1.0e5, neginf=50.0)
     crm_ref.q_v = torch.clamp(torch.nan_to_num(crm_ref.q_v, nan=0.0, posinf=0.95, neginf=0.0), min=0.0)
@@ -497,6 +497,7 @@ def test_shadow_pool_reanchor_and_sanitize_gpu_parity(device: str, shape_xy: tup
     crm_ref.q_p = crm_ref.q_r + crm_ref.q_s + crm_ref.q_g
     crm_ref.n_c = torch.clamp(torch.maximum(torch.nan_to_num(crm_ref.n_c, nan=0.0), crm_ref.q_c / 4.712389e-11), 0.0, 1.0e15)
     crm_ref.n_i = torch.clamp(torch.maximum(torch.nan_to_num(crm_ref.n_i, nan=0.0), crm_ref.q_i / 2.379249e-9), 0.0, 1.0e15)
+    crm_ref.rho_d = torch.cat([crm_ref.rho_d[:k_top_crm], rho_h[k_top_crm:].unsqueeze(-1).unsqueeze(-1).expand_as(crm_ref.rho_d[k_top_crm:])], dim=0)
     crm_ref.theta_m = torch.cat([crm_ref.theta_m[:k_top_crm], thm_h[k_top_crm:].unsqueeze(-1).unsqueeze(-1).expand_as(crm_ref.theta_m[k_top_crm:])], dim=0)
     crm_ref.q_v = torch.cat([crm_ref.q_v[:k_top_crm], qv_h[k_top_crm:].unsqueeze(-1).unsqueeze(-1).expand_as(crm_ref.q_v[k_top_crm:])], dim=0)
     crm_ref.q_c = torch.cat([crm_ref.q_c[:k_top_crm], qc_h[k_top_crm:].unsqueeze(-1).unsqueeze(-1).expand_as(crm_ref.q_c[k_top_crm:])], dim=0)

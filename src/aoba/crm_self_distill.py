@@ -2727,9 +2727,9 @@ def _compute_distill_loss(
         inv_w1 = 1.0 / torch.clamp(w_sum1, min=1.0)
         w_s = torch.cat([w_s1, w_s1], dim=0)
         # Downweight OOD active-learning slots in pointwise MSE via importance-sampling reweighting
-        # (extreme top-storm cells oversample ~0.01% area events with ~80x squared loss), keeping
-        # unconditional cloud/precip expectations unbiased while preventing OOD smearing (OSSP Invariant 1).
-        w_pt = 0.02 + 0.98 * w_s
+        # so extreme storms contribute on-policy anvil relaxation without swamping stratified clouds
+        # (OSSP Invariant 1).
+        w_pt = 0.15 + 0.85 * w_s
         inv_wpt = 1.0 / torch.clamp(w_pt.sum(), min=1.0)
         # Per-head mean-squared-bias helpers prevent head_a and head_b from anti-correlating.
         def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
@@ -3630,16 +3630,29 @@ def pack_teacher_context_and_targets(
     f_prec_tgt: torch.Tensor,
     buoy_flux_sfc: torch.Tensor | None = None,
     m_org: torch.Tensor | None = None,
+    rho_post: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pack teacher CRM physics context and post-CRM targets (including subgrid `f_cld`, `f_prec`)."""
+    """Pack teacher CRM physics context and post-CRM targets (including subgrid `f_cld`, `f_prec`).
+
+    When `rho_post` is provided, rescale water-mass targets onto static `rho_d` (`rho_pre`) via
+    `rho_post / rho_d` so `sum(rho_d * dz * (q_n + q_p)) + P * dt` conserves total column water
+    identically against the static-density Student closure (preserving `q_c + q_i <= q_n`).
+    """
     ctx_p = torch.stack([
         rho_d, dz_c, exner, thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
     ], dim=0).permute(2, 0, 1).contiguous()
     buoy_c = buoy_flux_sfc if buoy_flux_sfc is not None else torch.zeros_like(temp_sfc)
     morg_c = torch.clamp(m_org, min=0.0, max=1.0) if m_org is not None else torch.zeros_like(temp_sfc)
     ctx_s = torch.stack([temp_sfc, shf, evap, tau_x, tau_y, buoy_c, morg_c], dim=1).contiguous()
+    qn_tgt, qp_tgt, qc_tgt, qi_tgt = qn_post, qp_post, qc_post, qi_post
+    if rho_post is not None:
+        r_sc = torch.clamp(rho_post, min=1.0e-8) / torch.clamp(rho_d, min=1.0e-8)
+        qn_tgt = qn_tgt * r_sc
+        qp_tgt = qp_tgt * r_sc
+        qc_tgt = qc_tgt * r_sc
+        qi_tgt = qi_tgt * r_sc
     tgt_p = torch.stack([
-        thm_post, qn_post, qp_post, qc_post, qi_post, u_post, v_post, f_cld_tgt,
+        thm_post, qn_tgt, qp_tgt, qc_tgt, qi_tgt, u_post, v_post, f_cld_tgt,
     ], dim=0).permute(2, 0, 1).contiguous()
     tgt_s = torch.stack([precip_rain, precip_snow, f_prec_tgt], dim=1).contiguous()
     return ctx_p, ctx_s, tgt_p, tgt_s
