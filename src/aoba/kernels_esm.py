@@ -1695,19 +1695,19 @@ kernel void microphysics_6class_col(
     device const float* u_sfc_s  [[buffer(15)]],
     device const float* q_dust_s [[buffer(16)]],
     device const float* ccn_a_s  [[buffer(17)]],
-    device float* pr_rain_out    [[buffer(18)]],
-    device float* pr_snow_out    [[buffer(19)]],
-    device const float* inp_bc_s [[buffer(20)]],
-    constant ulong4& u_dim       [[buffer(21)]], // [nz, M, sub_per_cell, flags]
-    constant float4& f_p0        [[buffer(22)]], // [dt, R_D, IMM_FREEZE_RATE, P_REF]
-    constant float4& f_p1        [[buffer(23)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
-    constant float4& f_p2        [[buffer(24)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
-    constant float4& f_p3        [[buffer(25)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, T_ICE_ALL]
-    constant float4& f_p4        [[buffer(26)]], // [QI_AGGREG_THRESH, RATE_ICE_AGGREG, E_RC, E_SC]
-    constant float4& f_p5        [[buffer(27)]], // [E_GC, VT_CLOUD_ICE, IMM_FREEZE_SLOPE, T00_PRECIP]
-    constant float4& f_p6        [[buffer(28)]], // [vr_scale, vs_scale, vg_scale, 0]
-    device const float* w_eff_s  [[buffer(29)]],
-    constant float4& f_p7        [[buffer(30)]], // [KK00_AUTO_LES, 0, 0, 0]
+    device float* pr_out         [[buffer(18)]], // [2, M]: row 0 = rain, row 1 = snow+graupel+ice
+    device const float* inp_bc_s [[buffer(19)]],
+    constant ulong4& u_dim       [[buffer(20)]], // [nz, M, sub_per_cell, flags]
+    constant float4& f_p0        [[buffer(21)]], // [dt, R_D, IMM_FREEZE_RATE, P_REF]
+    constant float4& f_p1        [[buffer(22)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
+    constant float4& f_p2        [[buffer(23)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
+    constant float4& f_p3        [[buffer(24)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, T_ICE_ALL]
+    constant float4& f_p4        [[buffer(25)]], // [QI_AGGREG_THRESH, RATE_ICE_AGGREG, E_RC, E_SC]
+    constant float4& f_p5        [[buffer(26)]], // [E_GC, VT_CLOUD_ICE, IMM_FREEZE_SLOPE, T00_PRECIP]
+    constant float4& f_p6        [[buffer(27)]], // [vr_scale, vs_scale, vg_scale, SUBGRID_DRH]
+    device const float* w_eff_s  [[buffer(28)]],
+    constant float4& f_p7        [[buffer(29)]], // [KK00_AUTO_LES, F_SCALE_MP_IN, INP_MIN_HET, K_WBF_COEF]
+    constant float4& f_p8        [[buffer(30)]], // [E_SI, E_GI, 0, 0]
     uint col                     [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1754,6 +1754,8 @@ kernel void microphysics_6class_col(
     float E_RC_VAL  = f_p4.z;
     float E_SC_VAL  = f_p4.w;
     float E_GC_VAL  = f_p5.x;
+    float E_SI_VAL  = f_p8.x;
+    float E_GI_VAL  = f_p8.y;
     float VI_SCALE  = max(f_p5.y / 0.35f, 0.20f);
     float E_TRIPLE  = 611.2f;
     float IMM_FREEZE_SLOPE = (f_p5.z > 0.0f) ? f_p5.z : 0.45f;
@@ -1912,15 +1914,28 @@ kernel void microphysics_6class_col(
             nr_cur += dq_auto_only / 2.5e-7f;
         }
 
-        // 3a. Ice crystal aggregation (q_i -> q_s)
+        // 3a. Ice crystal aggregation (q_i -> q_s) & snow/graupel accretion of cloud ice (AOBA Eq. 5.13c; Morrison et al., 2005; KR03 Eq. A29)
+        float ice_temp_fac = exp(clamp(0.025f * (temp - T_FREEZE), -3.0f, 0.0f));
         float qi_agg_eff = max(QI_AGG_TH, 1.0e-6f);
         if (qi > qi_agg_eff) {
-            float k_agg = RATE_AGG * exp(clamp(0.025f * (temp - T_FREEZE), -3.0f, 0.0f));
+            float k_agg = RATE_AGG * ice_temp_fac;
             float dq_i2s = (-esm_expm1(-min(k_agg * dt, 5.0f))) * (qi - qi_agg_eff);
             ni_cur *= clamp(1.0f - dq_i2s / max(qi, 1.0e-12f), 0.0f, 1.0f);
             qi -= dq_i2s;
             qs += dq_i2s;
             ns_cur += dq_i2s / 4.0e-8f;
+        }
+        if (temp < T_FREEZE && qi > 1.0e-8f && (qs + qg) > 1.0e-6f) {
+            float k_ai_s = (E_SI_VAL * 1.0f) * ice_temp_fac * pow(max(qs, 0.0f), 0.80f);
+            float k_ai_g = (E_GI_VAL * 1.2f) * ice_temp_fac * pow(max(qg, 0.0f), 0.80f);
+            float k_ai_tot = k_ai_s + k_ai_g;
+            float dq_ai = (-esm_expm1(-min(k_ai_tot * dt, 8.0f))) * qi;
+            float dq_i2s_a = dq_ai * (k_ai_s / max(k_ai_tot, 1.0e-12f));
+            float dq_i2g_a = dq_ai - dq_i2s_a;
+            ni_cur *= clamp(1.0f - dq_ai / max(qi, 1.0e-12f), 0.0f, 1.0f);
+            qi -= dq_ai;
+            qs += dq_i2s_a;
+            qg += dq_i2g_a;
         }
 
         // 3b. Riming onto snow/graupel -> graupel
@@ -2303,8 +2318,8 @@ kernel void microphysics_6class_col(
         n_g[idx] = ng_new;
     }
 
-    pr_rain_out[col] = fq_r;
-    pr_snow_out[col] = fq_s + fq_g + fq_i;
+    pr_out[col] = fq_r;
+    pr_out[ulong(M) + ulong(col)] = fq_s + fq_g + fq_i;
 }
 
 // -------------------------------------------------------------------------
@@ -5463,8 +5478,7 @@ def run_microphysics_6class_metal(
 
     from aoba import microphysics as _mp
 
-    pr_rain = torch.empty((M,), dtype=torch.float32, device=dev)
-    pr_snow = torch.empty((M,), dtype=torch.float32, device=dev)
+    pr_out = torch.empty((2, M), dtype=torch.float32, device=dev)
 
     from aoba.autotune import launch_1d_tuned
 
@@ -5473,7 +5487,7 @@ def run_microphysics_6class_metal(
         th_o, qv_o, qc_o, qi_o, qr_o, qs_o, qg_o,
         nc_o, ni_o, nr_o, ns_o, ng_o,
         rd_f, dz_b, ocn_b, usfc_b, dust_b, ccn_b,
-        pr_rain, pr_snow, inp_b,
+        pr_out, inp_b,
         [int(nz), int(M), int(sub_per_cell), int(flags)],
         [float(dt), float(C.R_D), float(imm_freeze_rate), float(C.P_REF)],
         [float(C.RV_OVER_RD), float(C.T_FREEZE), float(C.L_F0), float(C.L_V0)],
@@ -5489,6 +5503,7 @@ def run_microphysics_6class_metal(
         ],
         w_b,
         [float(_mp.KK00_AUTO_COEF_LES), float(f_scale_mp), float(inp_min_het_m3), float(k_wbf_coef)],
+        [float(_mp.E_SI), float(_mp.E_GI), 0.0, 0.0],
         threads=t_mp6,
         group_size=gs_mp6,
     )
@@ -5498,7 +5513,7 @@ def run_microphysics_6class_metal(
         th_o.reshape(sh4), qv_o.reshape(sh4), qc_o.reshape(sh4), qi_o.reshape(sh4),
         qr_o.reshape(sh4), qs_o.reshape(sh4), qg_o.reshape(sh4),
         nc_o.reshape(sh4), ni_o.reshape(sh4), nr_o.reshape(sh4), ns_o.reshape(sh4), ng_o.reshape(sh4),
-        pr_rain.reshape(sh3), pr_snow.reshape(sh3),
+        pr_out[0].reshape(sh3), pr_out[1].reshape(sh3),
     )
 
 

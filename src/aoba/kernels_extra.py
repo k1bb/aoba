@@ -1405,7 +1405,7 @@ kernel void crm_microphysics_2m_col(
             float den_i = (4.1887902f * rho_ci) * ni_mid;
             re_i = clamp(0.85f * pow(qi / den_i, 0.33333334f) * 1.0e6f, rei_min, rei_max);
         }
-        float vt_ice_eff = clamp(vt_ci * (re_i / 48.0f), 0.04f, 0.35f);
+        float vt_ice_eff = clamp(vt_ci * (re_i / 48.0f), 0.04f, 1.0f);
 
         if (k == 0u) omega_p_s0 = om_p_old;
         tli_a[k] = t_li_after;

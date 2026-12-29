@@ -433,14 +433,31 @@ def step_microphysics_six_class_2m(
     qr = qr + dq_c2r
     nr_cur = nr_cur + dq_auto_only / 2.5e-7
 
-    # 3a. Ice crystal aggregation (q_i -> q_s)
-    k_agg = _mp.RATE_ICE_AGGREG * torch.exp(torch.clamp(0.025 * (temp - C.T_FREEZE), min=-3.0, max=0.0))
+    # 3a. Ice crystal aggregation (q_i -> q_s) & snow/graupel accretion of cloud ice (AOBA Eq. 5.13c; Morrison et al., 2005; KR03 Eq. A29)
+    ice_temp_fac = torch.exp(torch.clamp(0.025 * (temp - C.T_FREEZE), min=-3.0, max=0.0))
+    k_agg = _mp.RATE_ICE_AGGREG * ice_temp_fac
     qi_exc = torch.clamp(qi - max(_mp.QI_AGGREG_THRESH, 1.0e-6), min=0.0)
     dq_i2s = (-torch.expm1(-torch.clamp(k_agg * dt, max=5.0))) * qi_exc
     ni_cur = torch.where(qi > 1.0e-9, ni_cur * torch.clamp(1.0 - dq_i2s / torch.clamp(qi, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ni_cur))
     qi = qi - dq_i2s
     qs = qs + dq_i2s
     ns_cur = ns_cur + dq_i2s / 4.0e-8
+
+    is_ice_accr = (temp < C.T_FREEZE) & (qi > 1.0e-8) & ((qs + qg) > 1.0e-6)
+    k_accri_s = (_mp.E_SI * 1.0) * ice_temp_fac * torch.pow(torch.clamp(qs, min=0.0), 0.80)
+    k_accri_g = (_mp.E_GI * 1.2) * ice_temp_fac * torch.pow(torch.clamp(qg, min=0.0), 0.80)
+    k_accri_tot = k_accri_s + k_accri_g
+    dq_accri = torch.where(
+        is_ice_accr,
+        (-torch.expm1(-torch.clamp(k_accri_tot * dt, max=8.0))) * qi,
+        torch.zeros_like(qi),
+    )
+    dq_i2s_acc = dq_accri * (k_accri_s / torch.clamp(k_accri_tot, min=1.0e-12))
+    dq_i2g_acc = dq_accri - dq_i2s_acc
+    ni_cur = torch.where(qi > 1.0e-9, ni_cur * torch.clamp(1.0 - dq_accri / torch.clamp(qi, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ni_cur))
+    qi = qi - dq_accri
+    qs = qs + dq_i2s_acc
+    qg = qg + dq_i2g_acc
 
     # 3b. Riming of supercooled droplets onto snow/graupel -> GRAUPEL
     is_supercooled = (temp < C.T_FREEZE).to(dtype)

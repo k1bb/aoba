@@ -325,13 +325,13 @@ e_rc = 1.0
 e_sc = 1.0
 e_gc = 1.0
 e_ri = 1.0
-e_si = 0.1
+e_si = 0.20
 e_gi = 0.1
 qc_autoconv_thresh = 0.001
-qi_aggreg_thresh = 2.6e-05
+qi_aggreg_thresh = 8.0e-06
 rate_autoconv = 0.001
-rate_ice_aggreg = 0.002
-vt_cloud_ice = 0.55
+rate_ice_aggreg = 0.004
+vt_cloud_ice = 0.75
 cloud_droplet_conc_cm3 = 60.0
 ccn_ocean_base_cm3 = 45.0
 ccn_land_base_cm3 = 140.0
@@ -626,16 +626,16 @@ lnox_local_dep_frac = 0.5
 lgt_e_crit_sl = 102000.0
 lgt_extent_frac = 0.3
 lgt_neut_frac = 0.3
-lgt_dq_max_c = 5.0e-13
+lgt_dq_max_c = 1.0e-13
 lgt_rebound_frac = 0.9
 lgt_tau_ion_s = 600.0
 lgt_z_cg_max_m = 6500.0
 lgt_q_break_c_m3 = 3.0e-09
 lgt_q_safety_clamp = 0.001
 lgt_rar_half = 1.6
-lgt_w_charge_half_ref = 1.2
+lgt_w_charge_half_ref = 1.6
 lgt_nc_charge_half = 175000000.0
-lgt_q_per_flash = 1.45
+lgt_q_per_flash = 10.0
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
 [mesosphere]
