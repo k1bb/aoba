@@ -51,10 +51,12 @@ def _total_water_enthalpy_momentum(
     out: dict[str, torch.Tensor], rho: torch.Tensor, dz: torch.Tensor, ex: torch.Tensor, dt: float
 ):
     dm = rho * dz
-    w_tot = (dm * (out["q_n"] + out["q_p"])).sum(dim=0) + (out["precip_rain"] + out["precip_snow"]) * dt
+    p_tot_m = (out["precip_rain"] + out["precip_snow"]) * dt
+    w_tot = (dm * (out["q_n"] + out["q_p"])).sum(dim=0) + p_tot_m
     t_out = (out["theta_m"] * ex) / (1.0 + C.RV_OVER_RD * out["q_v"])
-    h_air = (dm * (C.CP_D * t_out - C.L_V0 * (out["q_c"] + out["q_i"]) - C.L_F0 * out["q_i"])).sum(dim=0)
-    h_p = C.L_F0 * (out["precip_snow"] * dt)
+    # Include latent enthalpy of falling/suspended precipitation (L_V0 on q_p + P_tot, L_F0 on P_snow)
+    h_air = (dm * (C.CP_D * t_out - C.L_V0 * (out["q_c"] + out["q_i"] + out["q_p"]) - C.L_F0 * out["q_i"])).sum(dim=0)
+    h_p = C.L_V0 * p_tot_m + C.L_F0 * (out["precip_snow"] * dt)
     u_mom = (dm * out["u"]).sum(dim=0)
     v_mom = (dm * out["v"]).sum(dim=0)
     return w_tot, h_air - h_p, u_mom, v_mom
@@ -92,7 +94,7 @@ def test_closure_v69_version_channel8_unused_and_conservation() -> None:
     w_in = (dm * (qn0 + qp0)).sum(dim=0)
     qv0 = torch.clamp(qn0 - qc0 - qi0, min=0.0)
     t0 = (thm0 * ex) / (1.0 + C.RV_OVER_RD * qv0)
-    h_in = (dm * (C.CP_D * t0 - C.L_V0 * (qc0 + qi0) - C.L_F0 * qi0)).sum(dim=0)
+    h_in = (dm * (C.CP_D * t0 - C.L_V0 * (qc0 + qi0 + qp0) - C.L_F0 * qi0)).sum(dim=0)
     u_in = (dm * u0).sum(dim=0)
     v_in = (dm * v0).sum(dim=0)
 
@@ -223,12 +225,12 @@ def test_distill_loss_v69_regime_bias_ttl_rh_mass_and_mup_smoothness() -> None:
     loss_cb = _loss_for_mup(cb_row)
     assert torch.isfinite(loss_sm) and torch.isfinite(loss_cb)
     # Strong weight (3.0) produces a substantial penalty (> 0.1) against 2-dz checkerboard
-    assert float(loss_cb - loss_sm) > 0.1, f"m_up smoothness penalty too weak: {float(loss_cb - loss_sm):.4f}"
+    assert float((loss_cb - loss_sm).detach()) > 0.1, f"m_up smoothness penalty too weak: {float((loss_cb - loss_sm).detach()):.4f}"
 
     # TTL RH sensitivity at exner < 0.50 (k = nz - 1)
     loss_ttl_0 = _loss_for_mup(smooth_row, qn_bias_top=0.0)
     loss_ttl_err = _loss_for_mup(smooth_row, qn_bias_top=5.0e-5)
-    assert float(loss_ttl_err) > float(loss_ttl_0) + 1.0e-2
+    assert float(loss_ttl_err.detach()) > float(loss_ttl_0.detach()) + 1.0e-2
 
     # Finite gradients through full v69 loss
     rp_g = torch.randn((2 * b, 10, nz), requires_grad=True)
