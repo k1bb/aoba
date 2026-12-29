@@ -2852,11 +2852,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         f"(refreshing replay buffer for fast continual adaptation).",
                         flush=True,
                     )
-                    model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps)
+                    model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps) + 1200
                     model.crm_distill.grad_updates = 900
                     model.crm_distill.ema_loss = 0.5
-                    model.crm_distill.ema_val_rmse_thm = 1.5
-                    model.crm_distill.ema_val_rmse_qn = 1.5e-4
+                    model.crm_distill.ema_val_rmse_thm = 0.55
+                    model.crm_distill.ema_val_rmse_qn = 1.0e-4
+                    model.crm_distill.min_replay_override = min(
+                        8192, max(int(model.crm_distill.replay.capacity) // 4, 2048)
+                    )
                 else:
                     print(
                         f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
@@ -2889,14 +2892,18 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         _crm_changed = _is_physics_shifted(ck_cd.get("physics_sig"), _cur_phys_sigs["crm"])
                         if _crm_changed:
                             _crm_phys_shifted = True
-                            model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps)
+                            model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps) + 1200
                             model.crm_distill.grad_updates = 900
                             model.crm_distill.ema_loss = 0.5
-                            model.crm_distill.ema_val_rmse_thm = 1.5
-                            model.crm_distill.ema_val_rmse_qn = 1.5e-4
+                            model.crm_distill.ema_val_rmse_thm = 0.55
+                            model.crm_distill.ema_val_rmse_qn = 1.0e-4
+                            model.crm_distill.min_replay_override = min(
+                                8192, max(int(model.crm_distill.replay.capacity) // 4, 2048)
+                            )
                             print(
                                 f"  [OSSP Physics Shift] CRM parameters changed ({', '.join(_crm_changed[:8])}): "
-                                "retained warm weights, flushed stale replay/opt state, and raised RMSE triggers.",
+                                "retained warm weights, flushed stale replay/opt state, deferred AdamW until replay >= 8192, "
+                                "and switched to moderate adaptation LR.",
                                 flush=True,
                             )
                         else:
@@ -2965,14 +2972,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         _rad_changed = _is_physics_shifted(ck_rd.get("physics_sig"), _cur_phys_sigs["rad"])
                         if _rad_changed:
                             _rad_phys_shifted = True
-                            model.rad_distill.steps_seen = int(model.rad_distill.warmup_steps)
-                            model.rad_distill.grad_updates = 900
+                            model.rad_distill.steps_seen = 0
+                            model.rad_distill.grad_updates = 0
                             model.rad_distill.ema_loss = 0.5
                             model.rad_distill.ema_val_rmse_olr = 15.0
                             model.rad_distill.ema_val_rmse_asr = 20.0
                             print(
                                 f"  [OSSP Physics Shift] Rad parameters changed ({', '.join(_rad_changed[:8])}): "
-                                "retained warm weights, flushed stale replay/opt state, and raised OLR/ASR RMSE triggers.",
+                                "retained warm weights, flushed stale replay/opt state, and restarted tf=100% warmup convergence.",
                                 flush=True,
                             )
                         else:

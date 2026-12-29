@@ -3138,6 +3138,125 @@ def test_estimate_student_re_liq_incloud_fcld_and_wmod() -> None:
     assert float(re_high.mean().item()) < float(re_low.mean().item()), "Expected monotonic Twomey response"
 
 
+def test_distill_loss_ood_reweighting_and_high_lwp_regime_bias() -> None:
+    """Verify OOD importance reweighting (0.02 vs 1.0) and LWP >= 100 regime mean-bias term."""
+    from aoba.crm_self_distill import _compute_distill_loss
+
+    nz, b = 4, 4
+    exner = torch.full((nz, b), 0.9)
+    dm = torch.full((nz, b), 100.0)
+    # Build identical base predictions/targets with one extreme OOD outlier (col 3)
+    def _mk_pred(qc_err: torch.Tensor) -> dict[str, torch.Tensor]:
+        qc = torch.full((nz, b), 5.0e-5) + qc_err
+        qn = torch.full((nz, b), 5.0e-3)
+        qi = torch.zeros((nz, b))
+        qp = torch.zeros((nz, b))
+        return {
+            "theta_m": torch.full((nz, b), 300.0),
+            "q_v": qn - qc - qi,
+            "q_n": qn,
+            "q_p": qp,
+            "q_c": qc,
+            "q_i": qi,
+            "u": torch.zeros((nz, b)),
+            "v": torch.zeros((nz, b)),
+            "f_cld": torch.full((nz, b), 0.2),
+            "precip_rain": torch.zeros((b,)),
+            "precip_snow": torch.zeros((b,)),
+            "f_prec": torch.zeros((b,)),
+        }
+
+    tgt_p = torch.zeros((b, 8, nz))
+    tgt_p[:, 0, :] = 300.0
+    tgt_p[:, 1, :] = 5.0e-3
+    tgt_p[:, 3, :] = 5.0e-5
+    tgt_p[:, 7, :] = 0.2
+    tgt_s = torch.zeros((b, 3))
+
+    # Outlier in col 3 only (huge qc error); verify strat_mask=[T,T,T,F] gives ~0.02 relative weight
+    qc_err_ood = torch.zeros((nz, b))
+    qc_err_ood[:, 3] = 2.0e-3
+    pred_ood = _mk_pred(qc_err_ood)
+    pred_zero = _mk_pred(torch.zeros((nz, b)))
+    loss_all_strat, _, _ = _compute_distill_loss(
+        pred_ood, pred_ood, tgt_p, tgt_s, exner, 720.0, dm=dm,
+        strat_mask=torch.ones((b,), dtype=torch.bool),
+    )
+    loss_col3_ood, _, _ = _compute_distill_loss(
+        pred_ood, pred_ood, tgt_p, tgt_s, exner, 720.0, dm=dm,
+        strat_mask=torch.tensor([True, True, True, False]),
+    )
+    loss_base, _, _ = _compute_distill_loss(
+        pred_zero, pred_zero, tgt_p, tgt_s, exner, 720.0, dm=dm,
+        strat_mask=torch.tensor([True, True, True, False]),
+    )
+    assert float(loss_all_strat.item()) > 10.0 * float(loss_col3_ood.item()), (
+        f"Expected OOD reweighting to sharply suppress col-3 outlier loss "
+        f"(all_strat={loss_all_strat.item():.2f}, ood={loss_col3_ood.item():.2f})"
+    )
+    assert float(loss_col3_ood.item()) > float(loss_base.item())
+
+    # Verify high-LWP (>= 100 g/m^2) regime bias term strictly activates with qc_in
+    qc_in_hi = torch.full((nz, b), 4.0e-4)  # LWP_in = 4 * 100 * 4e-4 * 1000 = 160 g/m^2 >= 100
+    qc_err_bias = torch.full((nz, b), -2.0e-5)  # -8 g/m^2 uniform bias
+    pred_bias = _mk_pred(qc_err_bias)
+    loss_no_qcin, _, _ = _compute_distill_loss(
+        pred_bias, pred_bias, tgt_p, tgt_s, exner, 720.0, dm=dm,
+        strat_mask=torch.ones((b,), dtype=torch.bool),
+    )
+    loss_with_qcin, _, _ = _compute_distill_loss(
+        pred_bias, pred_bias, tgt_p, tgt_s, exner, 720.0, dm=dm,
+        strat_mask=torch.ones((b,), dtype=torch.bool),
+        qc_in=qc_in_hi,
+    )
+    assert float(loss_with_qcin.item()) > float(loss_no_qcin.item()) + 0.1, (
+        f"Expected m_l_hi bias term to increase loss (no_qcin={loss_no_qcin.item():.4f}, "
+        f"with_qcin={loss_with_qcin.item():.4f})"
+    )
+
+
+def test_train_student_online_honors_min_replay_override() -> None:
+    """Verify min_replay_override defers AdamW updates until replay fills and resets to 0 once triggered."""
+    from aoba.crm_self_distill import init_crm_self_distill_state, train_student_online
+
+    nz, n_cells = 8, 64
+    dev = torch.device("cpu")
+    st = init_crm_self_distill_state(
+        n_cells=n_cells, nz=nz, device=dev,
+        stride=4, warmup_steps=4, dwell_steps=4, hidden_dim=32, replay_size=512,
+    )
+    st.steps_seen = st.warmup_steps + 1200
+    st.grad_updates = 10
+    st.min_replay_override = 128
+    d_in = int(st.replay.d_in)
+
+    def _push_step(b: int = 64) -> None:
+        x = torch.zeros((b, d_in), device=dev)
+        cp = torch.zeros((b, 10, nz), device=dev)
+        cp[:, 0, :] = 1.0     # rho_d
+        cp[:, 1, :] = 200.0   # dz_c
+        cp[:, 2, :] = 0.95    # exner
+        cp[:, 3, :] = 300.0   # thm_post_ls
+        cp[:, 4, :] = 5.0e-3  # qn_post_ls
+        cs = torch.zeros((b, 7), device=dev)
+        cs[:, 0] = 290.0
+        tp = torch.zeros((b, 8, nz), device=dev)
+        tp[:, 0, :] = 300.0
+        tp[:, 1, :] = 5.0e-3
+        ts = torch.zeros((b, 3), device=dev)
+        train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
+
+    _push_step(64)
+    assert st.replay.size == 64
+    assert st.grad_updates == 10, "Should defer AdamW while replay.size < min_replay_override"
+    assert st.min_replay_override == 128
+
+    _push_step(64)
+    assert st.replay.size == 128
+    assert st.grad_updates == 11, "Should run AdamW once replay.size reaches min_replay_override"
+    assert st.min_replay_override == 0, "Should reset min_replay_override to 0 after triggering"
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

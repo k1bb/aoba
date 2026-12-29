@@ -2172,6 +2172,7 @@ class CRMSelfDistillState:
     _last_lr: float = 1.5e-3
     ema_net: CRMSelfDistillNet | None = None
     ema_decay: float = 0.988
+    min_replay_override: int = 0
     pinned_teacher_ids: torch.Tensor | None = None
     k_top_crm: int | None = None
     _scvt_adv_cache: dict[tuple[int, int, str], tuple[torch.Tensor, ...]] | None = None
@@ -2725,9 +2726,10 @@ def _compute_distill_loss(
         use_w1 = w_sum1 >= 1.0
         inv_w1 = 1.0 / torch.clamp(w_sum1, min=1.0)
         w_s = torch.cat([w_s1, w_s1], dim=0)
-        # Downweight OOD active-learning slots in pointwise MSE so extreme events adapt rapidly
-        # without skewing unconditional cloud/precip expectations (OSSP Invariant 1).
-        w_pt = 0.25 + 0.75 * w_s
+        # Downweight OOD active-learning slots in pointwise MSE via importance-sampling reweighting
+        # (extreme top-storm cells oversample ~0.01% area events with ~80x squared loss), keeping
+        # unconditional cloud/precip expectations unbiased while preventing OOD smearing (OSSP Invariant 1).
+        w_pt = 0.02 + 0.98 * w_s
         inv_wpt = 1.0 / torch.clamp(w_pt.sum(), min=1.0)
         # Per-head mean-squared-bias helpers prevent head_a and head_b from anti-correlating.
         def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
@@ -3014,6 +3016,7 @@ def _compute_distill_loss(
             lwp_in_b = torch.clamp((dm_loc * qc_in_loc).sum(dim=0) * 1.0e3, min=0.0)
             m_l_lo = (lwp_in_b < 10.0).to(tp.dtype)
             m_l_md = ((lwp_in_b >= 10.0) & (lwp_in_b < 100.0)).to(tp.dtype)
+            m_l_hi = (lwp_in_b >= 100.0).to(tp.dtype)
             lwp_diff_reg = torch.clamp((dm2_reg * pb_loc["q_c"]).sum(dim=0) * 1.0e3, min=0.0) - torch.cat(
                 [torch.clamp((dm_loc * tp[3]).sum(dim=0) * 1.0e3, min=0.0)] * 2, dim=0
             )
@@ -3023,6 +3026,7 @@ def _compute_distill_loss(
             loss = loss + 1.5 * (
                 _reg_bias_1d_sq(lwp_diff_reg, m_l_lo, 1.0 / 3.0)
                 + _reg_bias_1d_sq(lwp_diff_reg, m_l_md, 1.0 / 8.0)
+                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 25.0)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.015)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_md, 1.0 / 0.025)
             )
@@ -3120,8 +3124,13 @@ def train_student_online(
     # On restart resume (`steps_seen >= warmup_steps`), refill the empty GPU replay buffer with
     # globally diverse teacher samples before running AdamW updates on pretrained weights.
     min_replay = 2048 if (state.steps_seen >= state.warmup_steps and state.replay.capacity >= 4096) else 64
+    ovr = int(getattr(state, "min_replay_override", 0))
+    if ovr > min_replay:
+        min_replay = min(ovr, max(int(state.replay.capacity) // 2, min_replay))
     if state.replay.size < min_replay:
         return
+    if ovr > 0:
+        state.min_replay_override = 0
 
     n_steps = int(n_grad_steps)
     # Use extra gradient steps during warmup or when OOD surge raises validation RMSE
