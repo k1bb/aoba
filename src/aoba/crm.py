@@ -271,20 +271,29 @@ def fct_advect_3d(
     dz = dz_c.view(nz, -1, 1, 1)
     eps = 1.0e-20
 
-    # --- 1. Low-order 1st-order donor-cell upwind fluxes ---
-    # fx[i] sits at face (i + 1/2) between cell i and cell (i + 1) mod Nx
-    q_xp1 = torch.roll(q, shifts=-1, dims=-1)
-    q_xm1 = torch.roll(q, shifts=1, dims=-1)
-    q_xp2 = torch.roll(q, shifts=-2, dims=-1)
-    fl_x = torch.clamp(fx, min=0.0) * q + torch.clamp(fx, max=0.0) * q_xp1
+    # Implicit-vertical, explicit-horizontal low-order donor-cell predictor:
+    # Exact conservative Courant emptying factor c_out in (0, 1] prevents negative donor undershoots
+    # (and resulting max(..., 0) mass creation) whenever horizontal 2D CFL exceeds 1.0 under extreme
+    # vertical wind shear; c_out == 1.0 identically for all CFL_h <= 1.0.
+    out_rate = (
+        (torch.clamp(fx, min=0.0) - torch.roll(torch.clamp(fx, max=0.0), shifts=1, dims=-1)) / dx
+    )
+    if q.shape[-2] > 1:
+        out_rate = out_rate + (
+            (torch.clamp(fy, min=0.0) - torch.roll(torch.clamp(fy, max=0.0), shifts=1, dims=-2)) / dy
+        )
+    c_out = torch.clamp(torch.clamp(rho_old, min=1.0e-8) / torch.clamp(dt * out_rate, min=1.0e-30), max=1.0)
+    q_eff = q * c_out
+    q_eff_xp1 = torch.roll(q_eff, shifts=-1, dims=-1)
+    fl_x = torch.clamp(fx, min=0.0) * q_eff + torch.clamp(fx, max=0.0) * q_eff_xp1
 
     # fy[j] sits at face (j + 1/2) between cell j and cell (j + 1) mod Ny
     q_yp1 = torch.roll(q, shifts=-1, dims=-2)
     q_ym1 = torch.roll(q, shifts=1, dims=-2)
     q_yp2 = torch.roll(q, shifts=-2, dims=-2)
-    fl_y = torch.clamp(fy, min=0.0) * q + torch.clamp(fy, max=0.0) * q_yp1
+    q_eff_yp1 = torch.roll(q_eff, shifts=-1, dims=-2)
+    fl_y = torch.clamp(fy, min=0.0) * q_eff + torch.clamp(fy, max=0.0) * q_eff_yp1
 
-    # Implicit-vertical, explicit-horizontal low-order donor-cell predictor:
     # Strictly mass-conserving, constant-preserving, and unconditionally monotone for any |w|*dt/dz.
     div_fl_h = (
         (fl_x - torch.roll(fl_x, shifts=1, dims=-1)) / dx
@@ -2160,7 +2169,7 @@ def _step_crm_physics_and_dynamics_impl(
                 else:
                     fy_mean = fx_mean
             dt_adv = dt_sub * float(k_cnt)
-            dt_fct_cap_3d = min(18.0, 0.85 * min(crm.dx, crm.dy) / 58.0) if (nx > 1 and ny > 1) else dt_adv
+            dt_fct_cap_3d = min(12.0, 0.80 * min(crm.dx, crm.dy) / 85.0) if (nx > 1 and ny > 1) else dt_adv
             n_fct = max(1, int(math.ceil(dt_adv / max(dt_fct_cap_3d, 0.1)))) if (nx > 1 and ny > 1) else 1
             dt_fct = dt_adv / float(n_fct)
             drho_fct = (crm.rho_d - rho_start) if n_fct > 1 else None

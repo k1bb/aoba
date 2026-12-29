@@ -2869,7 +2869,7 @@ def _compute_distill_loss(
             _ptmean_1d(((rwp_lin_p2 - rwp_lin_t2) / 100.0).square())
             + _smean_1d_sq(rwp_lin_p2 - rwp_lin_t2, 1.0 / 50.0)
         )
-        l_lwp_mean = _smean_1d_sq(lwp_lin_p2 - lwp_lin_t2, 1.0 / 10.0) * 2.5
+        l_lwp_mean = _smean_1d_sq(lwp_lin_p2 - lwp_lin_t2, 1.0 / 12.0) * 1.5
         l_iwp_mean = _smean_1d_sq(iwp_lin_p2 - iwp_lin_t2, 1.0 / 8.0) * 2.5
         qc_t2_lev = torch.cat([tp[3], tp[3]], dim=1)
         qi_t2_lev = torch.cat([tp[4], tp[4]], dim=1)
@@ -3014,28 +3014,23 @@ def _compute_distill_loss(
             lwp_in_b = torch.clamp((dm_loc * qc_in_loc).sum(dim=0) * 1.0e3, min=0.0)
             m_l_lo = (lwp_in_b < 10.0).to(tp.dtype)
             m_l_md = ((lwp_in_b >= 10.0) & (lwp_in_b < 100.0)).to(tp.dtype)
-            m_l_hi = (lwp_in_b >= 100.0).to(tp.dtype)
             lwp_diff_reg = torch.clamp((dm2_reg * pb_loc["q_c"]).sum(dim=0) * 1.0e3, min=0.0) - torch.cat(
                 [torch.clamp((dm_loc * tp[3]).sum(dim=0) * 1.0e3, min=0.0)] * 2, dim=0
             )
             k_pbl = min(10, nz_loc)
             dm_pbl2 = torch.clamp(dm2_reg[:k_pbl].sum(dim=0), min=1.0)
             pbl_dt_reg = (dm2_reg[:k_pbl] * (t_p2[:k_pbl] - t_t2[:k_pbl])).sum(dim=0) / dm_pbl2
-            loss = loss + 2.0 * (
-                _reg_bias_1d_sq(lwp_diff_reg, m_l_lo, 1.0 / 3.0)
-                + _reg_bias_1d_sq(lwp_diff_reg, m_l_md, 1.0 / 8.0)
-                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 20.0)
-                + _reg_bias_1d_sq(p_diff_reg, m_l_lo, 1.0 / 0.4)
-                + _reg_bias_1d_sq(p_diff_reg, m_l_md, 1.0 / 0.8)
-                + _reg_bias_1d_sq(p_diff_reg, m_l_hi, 1.0 / 1.5)
-                + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.015)
+            loss = loss + 0.6 * (
+                _reg_bias_1d_sq(lwp_diff_reg, m_l_lo, 1.0 / 5.0)
+                + _reg_bias_1d_sq(lwp_diff_reg, m_l_md, 1.0 / 12.0)
+                + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.03)
             )
 
     # Vertical 2nd-difference smoothness penalty on plume mass-flux gate to suppress 2-dz checkerboards
     if m_up_logit_loc is not None and nz_loc >= 4:
         s_up_m = torch.sigmoid(m_up_logit_loc[: max(nz_loc - 1, 1)])
         if int(s_up_m.shape[0]) >= 3:
-            loss = loss + 1.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
+            loss = loss + 0.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
     # Vertical 2nd-difference smoothness penalty on cloud-ice settling fraction to suppress traffic-jam pile-ups
     if sed_i_logit_loc is not None and nz_loc >= 4:
         s_sed_i = F.softplus(sed_i_logit_loc[1:])

@@ -43,6 +43,37 @@ EXTRA_METAL_SHADER_SRC: str = r"""
 // 5. Batched 3D Zalesak Flux-Corrected Transport (FCT) Kernels
 // =========================================================================
 
+// Exact conservative Courant emptying factor c_out in (0, 1] for explicit 2D horizontal
+// donor-cell upwind predictor (prevents max(..., 0) mass creation when 2D CFL > 1.0).
+inline float aoba_fct_cout_cell(
+    device const float* rho_old,
+    device const float* fx,
+    device const float* fy,
+    ulong f_k_base,
+    uint ny,
+    uint nx,
+    uint iy,
+    uint ix,
+    float dt,
+    float inv_dx,
+    float inv_dy)
+{
+    uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    ulong loc = f_k_base + ulong(iy) * ulong(nx) + ulong(ix);
+    float fx_s = fx[loc];
+    float fx_m = fx[f_k_base + ulong(iy) * ulong(nx) + ulong(ix_m1)];
+    float out_rate = (max(fx_s, 0.0f) - min(fx_m, 0.0f)) * inv_dx;
+    if (ny > 1u) {
+        uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+        float fy_s = fy[loc];
+        float fy_m = fy[f_k_base + ulong(iy_m1) * ulong(nx) + ulong(ix)];
+        out_rate += (max(fy_s, 0.0f) - min(fy_m, 0.0f)) * inv_dy;
+    }
+    float rho_s = max(rho_old[loc], 1.0e-8f);
+    float denom = dt * out_rate;
+    return (denom > rho_s) ? (rho_s / denom) : 1.0f;
+}
+
 kernel void crm_fct_flux_td(
     device const float* q          [[buffer(0)]],   // [B, nz, n_col, ny, nx]
     device const float* rho_old    [[buffer(1)]],   // [nz, n_col, ny, nx]
@@ -123,8 +154,11 @@ kernel void crm_fct_flux_td(
 
         float fx_self = fx[loc];
         float fx_xm1  = fx[f_k_base + iy_u * nx_u + ix_m1];
-        float fl_x_self = max(fx_self, 0.0f) * q0    + min(fx_self, 0.0f) * q_xp1;
-        float fl_x_xm1  = max(fx_xm1,  0.0f) * q_xm1 + min(fx_xm1,  0.0f) * q0;
+        float co_self = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, iy, ix, dt, inv_dx, inv_dy);
+        float co_xm1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, iy, uint(ix_m1), dt, inv_dx, inv_dy);
+        float co_xp1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, iy, uint(ix_p1), dt, inv_dx, inv_dy);
+        float fl_x_self = max(fx_self, 0.0f) * (co_self * q0)    + min(fx_self, 0.0f) * (co_xp1 * q_xp1);
+        float fl_x_xm1  = max(fx_xm1,  0.0f) * (co_xm1  * q_xm1) + min(fx_xm1,  0.0f) * (co_self * q0);
         float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q0 + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f));
         ax_out[qidx] = fh_x_self - fl_x_self;
 
@@ -135,8 +169,10 @@ kernel void crm_fct_flux_td(
             float q_yp2 = q[q_k_base + iy_p2 * nx_u + ix_u];
             float fy_self = fy[loc];
             float fy_ym1  = fy[f_k_base + iy_m1 * nx_u + ix_u];
-            float fl_y_self = max(fy_self, 0.0f) * q0    + min(fy_self, 0.0f) * q_yp1;
-            float fl_y_ym1  = max(fy_ym1,  0.0f) * q_ym1 + min(fy_ym1,  0.0f) * q0;
+            float co_ym1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, uint(iy_m1), ix, dt, inv_dx, inv_dy);
+            float co_yp1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, uint(iy_p1), ix, dt, inv_dx, inv_dy);
+            float fl_y_self = max(fy_self, 0.0f) * (co_self * q0)    + min(fy_self, 0.0f) * (co_yp1 * q_yp1);
+            float fl_y_ym1  = max(fy_ym1,  0.0f) * (co_ym1  * q_ym1) + min(fy_ym1,  0.0f) * (co_self * q0);
             float fh_y_self = fy_self * ((-q_ym1 + 7.0f * q0 + 7.0f * q_yp1 - q_yp2) * (1.0f / 12.0f));
             ay_out[qidx] = fh_y_self - fl_y_self;
             div_fl_y = (fl_y_self - fl_y_ym1) * inv_dy;
@@ -10365,8 +10401,11 @@ kernel void crm_3d_fct_quad_flux_td_col(
         float q_xp2 = q[f_k_base + iy_u * nx_u + ix_p2];
         float fx_self = fx[loc];
         float fx_xm1  = fx[f_k_base + iy_u * nx_u + ix_m1];
-        float fl_x_self = max(fx_self, 0.0f) * q0    + min(fx_self, 0.0f) * q_xp1;
-        float fl_x_xm1  = max(fx_xm1,  0.0f) * q_xm1 + min(fx_xm1,  0.0f) * q0;
+        float co_self = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, iy, ix, dt, inv_dx, inv_dy);
+        float co_xm1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, iy, uint(ix_m1), dt, inv_dx, inv_dy);
+        float co_xp1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, iy, uint(ix_p1), dt, inv_dx, inv_dy);
+        float fl_x_self = max(fx_self, 0.0f) * (co_self * q0)    + min(fx_self, 0.0f) * (co_xp1 * q_xp1);
+        float fl_x_xm1  = max(fx_xm1,  0.0f) * (co_xm1  * q_xm1) + min(fx_xm1,  0.0f) * (co_self * q0);
         float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q0 + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f));
         ax_out[qidx] = fh_x_self - fl_x_self;
 
@@ -10375,8 +10414,10 @@ kernel void crm_3d_fct_quad_flux_td_col(
         float q_yp2 = q[f_k_base + iy_p2 * nx_u + ix_u];
         float fy_self = fy[loc];
         float fy_ym1  = fy[f_k_base + iy_m1 * nx_u + ix_u];
-        float fl_y_self = max(fy_self, 0.0f) * q0    + min(fy_self, 0.0f) * q_yp1;
-        float fl_y_ym1  = max(fy_ym1,  0.0f) * q_ym1 + min(fy_ym1,  0.0f) * q0;
+        float co_ym1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, uint(iy_m1), ix, dt, inv_dx, inv_dy);
+        float co_yp1  = aoba_fct_cout_cell(rho_old, fx, fy, f_k_base, ny, nx, uint(iy_p1), ix, dt, inv_dx, inv_dy);
+        float fl_y_self = max(fy_self, 0.0f) * (co_self * q0)    + min(fy_self, 0.0f) * (co_yp1 * q_yp1);
+        float fl_y_ym1  = max(fy_ym1,  0.0f) * (co_ym1  * q_ym1) + min(fy_ym1,  0.0f) * (co_self * q0);
         float fh_y_self = fy_self * ((-q_ym1 + 7.0f * q0 + 7.0f * q_yp1 - q_yp2) * (1.0f / 12.0f));
         ay_out[qidx] = fh_y_self - fl_y_self;
 
@@ -10554,17 +10595,22 @@ kernel void crm_3d_fct_quad_flux_td_tz8(
                 rhs_r[s] = 0.0f;
             } else {
                 has_q = 1u;
+                float co_self = aoba_fct_cout_cell(rho_old, fx, fy, ulong(f_k_base), ny, nx, iy, ix, dt, inv_dx, inv_dy);
+                float co_xm1  = aoba_fct_cout_cell(rho_old, fx, fy, ulong(f_k_base), ny, nx, iy, ix_m1, dt, inv_dx, inv_dy);
+                float co_xp1  = aoba_fct_cout_cell(rho_old, fx, fy, ulong(f_k_base), ny, nx, iy, ix_p1, dt, inv_dx, inv_dy);
+                float co_ym1  = aoba_fct_cout_cell(rho_old, fx, fy, ulong(f_k_base), ny, nx, iy_m1, ix, dt, inv_dx, inv_dy);
+                float co_yp1  = aoba_fct_cout_cell(rho_old, fx, fy, ulong(f_k_base), ny, nx, iy_p1, ix, dt, inv_dx, inv_dy);
                 float fx_self = fx[loc_f];
                 float fx_xm1  = fx[f_k_base + iy * nx + ix_m1];
-                float fl_x_self = max(fx_self, 0.0f) * q0    + min(fx_self, 0.0f) * q_xp1;
-                float fl_x_xm1  = max(fx_xm1,  0.0f) * q_xm1 + min(fx_xm1,  0.0f) * q0;
+                float fl_x_self = max(fx_self, 0.0f) * (co_self * q0)    + min(fx_self, 0.0f) * (co_xp1 * q_xp1);
+                float fl_x_xm1  = max(fx_xm1,  0.0f) * (co_xm1  * q_xm1) + min(fx_xm1,  0.0f) * (co_self * q0);
                 float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q0 + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f));
                 ax_out[qidx_s] = fh_x_self - fl_x_self;
 
                 float fy_self = fy[loc_f];
                 float fy_ym1  = fy[f_k_base + iy_m1 * nx + ix];
-                float fl_y_self = max(fy_self, 0.0f) * q0    + min(fy_self, 0.0f) * q_yp1;
-                float fl_y_ym1  = max(fy_ym1,  0.0f) * q_ym1 + min(fy_ym1,  0.0f) * q0;
+                float fl_y_self = max(fy_self, 0.0f) * (co_self * q0)    + min(fy_self, 0.0f) * (co_yp1 * q_yp1);
+                float fl_y_ym1  = max(fy_ym1,  0.0f) * (co_ym1  * q_ym1) + min(fy_ym1,  0.0f) * (co_self * q0);
                 float fh_y_self = fy_self * ((-q_ym1 + 7.0f * q0 + 7.0f * q_yp1 - q_yp2) * (1.0f / 12.0f));
                 ay_out[qidx_s] = fh_y_self - fl_y_self;
 
@@ -11241,7 +11287,12 @@ kernel void crm_3d_fct_11_tg(
         for (uint p = 0u; p < 4u; ++p) {
             uint cp = lid + p * bdim;
             if (cp < stride_c) {
-                sm0[cp] = q_in[k_off + ulong(cp)];
+                ulong loc = k_off + ulong(cp);
+                uint iy_c = cp / nx;
+                uint ix_c = cp - iy_c * nx;
+                float co_s = aoba_fct_cout_cell(rho_old, fx, fy, k_off, ny, nx, iy_c, ix_c, dt, inv_dx, inv_dy);
+                sm0[cp] = q_in[loc];
+                sm3[cp] = co_s;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -11251,11 +11302,13 @@ kernel void crm_3d_fct_11_tg(
             uint cp = lid + p * bdim;
             if (cp < stride_c) {
                 ulong loc = k_off + ulong(cp);
-                float q_k = sm0[cp];
+                uint cp_xp1 = lx_mp[p] >> 16;
+                uint cp_yp1 = ly_p12[p] & 0xFFFFu;
+                float q_eff_k = sm0[cp] * sm3[cp];
                 float fx_s = fx[loc];
                 float fy_s = fy[loc];
-                sm1[cp] = max(fx_s, 0.0f) * q_k + min(fx_s, 0.0f) * sm0[lx_mp[p] >> 16];
-                sm2[cp] = max(fy_s, 0.0f) * q_k + min(fy_s, 0.0f) * sm0[ly_p12[p] & 0xFFFFu];
+                sm1[cp] = max(fx_s, 0.0f) * q_eff_k + min(fx_s, 0.0f) * (sm0[cp_xp1] * sm3[cp_xp1]);
+                sm2[cp] = max(fy_s, 0.0f) * q_eff_k + min(fy_s, 0.0f) * (sm0[cp_yp1] * sm3[cp_yp1]);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -11396,12 +11449,19 @@ kernel void crm_3d_fct_11_tg(
                 float qo = qo_p[p];
                 float qo_xm1 = sm2[lxm]; float qo_xp1 = sm2[lxp]; float qo_xp2 = sm2[lxp2];
                 float qo_ym1 = sm2[lym]; float qo_yp1 = sm2[lyp]; float qo_yp2 = sm2[lyp2];
+                uint iy_c = cp / nx;
+                uint ix_c = cp - iy_c * nx;
+                uint ix_p1c = (ix_c + 1u < nx) ? (ix_c + 1u) : 0u;
+                uint iy_p1c = (iy_c + 1u < ny) ? (iy_c + 1u) : 0u;
+                float co_s = aoba_fct_cout_cell(rho_old, fx, fy, k_off, ny, nx, iy_c, ix_c, dt, inv_dx, inv_dy);
+                float co_xp1 = aoba_fct_cout_cell(rho_old, fx, fy, k_off, ny, nx, iy_c, ix_p1c, dt, inv_dx, inv_dy);
+                float co_yp1 = aoba_fct_cout_cell(rho_old, fx, fy, k_off, ny, nx, iy_p1c, ix_c, dt, inv_dx, inv_dy);
                 float fxs = fx[loc];
                 float fys = fy[loc];
                 ax0_p[p] = fxs * ((-qo_xm1 + 7.0f * qo + 7.0f * qo_xp1 - qo_xp2) * (1.0f / 12.0f))
-                         - (max(fxs, 0.0f) * qo + min(fxs, 0.0f) * qo_xp1);
+                         - (max(fxs, 0.0f) * (co_s * qo) + min(fxs, 0.0f) * (co_xp1 * qo_xp1));
                 ay0_p[p] = fys * ((-qo_ym1 + 7.0f * qo + 7.0f * qo_yp1 - qo_yp2) * (1.0f / 12.0f))
-                         - (max(fys, 0.0f) * qo + min(fys, 0.0f) * qo_yp1);
+                         - (max(fys, 0.0f) * (co_s * qo) + min(fys, 0.0f) * (co_yp1 * qo_yp1));
 
                 ax_lim_p[p] = 0.0f;
                 ay_lim_p[p] = 0.0f;

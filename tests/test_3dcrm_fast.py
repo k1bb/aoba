@@ -3923,6 +3923,79 @@ def test_mynn_shallow_cloud_topped_ctei_shield_and_parity() -> None:
                     assert torch.allclose(gt.cpu(), ct, atol=2.0e-4, rtol=2.0e-4), f"MYNN CTEI parity {tag} idx={idx}"
 
 
+@pytest.mark.parametrize("rk3", [False, True])
+def test_fct_advect_3d_high_cfl_exact_mass_conservation_and_gpu_parity(rk3: bool) -> None:
+    """Verify exact conservative Courant emptying prevents mass creation at 2D CFL_h = 2.0 on CPU and GPU."""
+    from aoba.crm import fct_advect_3d
+    from aoba.kernels import dispatch_crm_fct_advect_metal, dispatch_crm_fct_multi_metal
+    from aoba.kernels_extra import crm_rk3_tracer_transport_on, set_crm_rk3_tracer_transport
+
+    prev_rk3 = crm_rk3_tracer_transport_on()
+    set_crm_rk3_tracer_transport(rk3)
+    try:
+        nz, nc, ny, nx = 16, 2, 16, 16
+        dx, dy, dt = 1250.0, 1250.0, 18.0
+        dz = torch.linspace(120.0, 700.0, nz)
+        rho_old = torch.linspace(1.15, 0.35, nz).view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous().clone()
+        # Non-divergent uniform high-speed diagonal wind giving |u| + |v| = 140 m/s -> CFL_h = 2.016!
+        u_vel = torch.full_like(rho_old, 70.0)
+        v_vel = torch.full_like(rho_old, 70.0)
+        fx = rho_old * u_vel
+        fy = rho_old * v_vel
+        fz = torch.zeros((nz + 1, nc, ny, nx), dtype=torch.float32)
+        rho_new = rho_old.clone()
+
+        # Sharp localized q_p and q_c blobs (worst-case donor-emptying test)
+        q_p = torch.zeros_like(rho_old)
+        q_c = torch.zeros_like(rho_old)
+        q_p[4:10, 0, 5:8, 5:8] = 0.015
+        q_p[6:12, 1, 9:11, 9:11] = 0.010
+        q_c[3:9, 0, 2:5, 10:13] = 0.004
+        q_c[5:11, 1, 11:13, 3:5] = 0.003
+
+        dz4 = dz.view(nz, 1, 1, 1)
+        m_in_p = (rho_old * dz4 * q_p).sum(dim=(0, 2, 3))
+        m_in_c = (rho_old * dz4 * q_c).sum(dim=(0, 2, 3))
+
+        # CPU reference (calls pure-PyTorch fct_advect_3d)
+        qp_cpu = fct_advect_3d(q_p, rho_old, rho_new, fx, fy, fz, dx, dy, dz, dt)
+        qc_cpu = fct_advect_3d(q_c, rho_old, rho_new, fx, fy, fz, dx, dy, dz, dt)
+        assert bool((qp_cpu >= 0.0).all()) and bool((qc_cpu >= 0.0).all())
+        m_out_p = (rho_new * dz4 * qp_cpu).sum(dim=(0, 2, 3))
+        m_out_c = (rho_new * dz4 * qc_cpu).sum(dim=(0, 2, 3))
+        assert float(((m_out_p - m_in_p).abs() / m_in_p).max()) < 1.0e-5
+        assert float(((m_out_c - m_in_c).abs() / m_in_c).max()) < 1.0e-5
+
+        # GPU kernels (both single/multi paths) when CUDA or MPS tests are enabled
+        devs = []
+        if torch.cuda.is_available():
+            devs.append(torch.device("cuda"))
+        if torch.backends.mps.is_available() and __import__("os").environ.get("AOBA_ALLOW_MPS_TESTS", "0") == "1":
+            devs.append(torch.device("mps"))
+        for dev in devs:
+            ro_g, rn_g = rho_old.to(dev), rho_new.to(dev)
+            fx_g, fy_g, fz_g = fx.to(dev), fy.to(dev), fz.to(dev)
+            dz_g = dz.to(dev)
+            qp_g, qc_g = q_p.to(dev), q_c.to(dev)
+            # Multi path (crm_3d_fct_quad_flux_td_tz8 + rk3)
+            out_m = dispatch_crm_fct_multi_metal(
+                (qp_g, qc_g), ro_g, rn_g, fx_g, fy_g, fz_g, dx, dy, dz_g, dt, clone_out=True
+            )
+            assert out_m is not None
+            assert torch.allclose(out_m[0].cpu(), qp_cpu, atol=1.0e-4, rtol=1.0e-3)
+            assert torch.allclose(out_m[1].cpu(), qc_cpu, atol=1.0e-4, rtol=1.0e-3)
+            # Generic / tg path (dispatch_crm_fct_advect_metal; single-stage FCT only)
+            if not rk3:
+                out_g = dispatch_crm_fct_advect_metal(
+                    torch.stack([qp_g, qc_g], dim=0), ro_g, rn_g, fx_g, fy_g, fz_g, dx, dy, dz_g, dt
+                )
+                assert out_g is not None
+                assert torch.allclose(out_g[0].cpu(), qp_cpu, atol=1.0e-4, rtol=1.0e-3)
+                assert torch.allclose(out_g[1].cpu(), qc_cpu, atol=1.0e-4, rtol=1.0e-3)
+    finally:
+        set_crm_rk3_tracer_transport(prev_rk3)
+
+
 
 
 
