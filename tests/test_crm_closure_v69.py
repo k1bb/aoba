@@ -62,47 +62,65 @@ def _total_water_enthalpy_momentum(
     return w_tot, h_air - h_p, u_mom, v_mom
 
 
-def test_closure_v69_version_channel8_unused_and_conservation() -> None:
-    """v69 restores clean 10-ch closure: exact water/enthalpy/momentum conservation and rp[8] unused."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 70
+def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
+    """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 71
     assert _N_PROF_OUT == 10
 
     dt = 720.0
     rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1 = _build_cold_mixed_column()
-    dm = rho * dz
-    rp_a = torch.zeros((2, 10, 6))
-    rp_a[:, 0, :] = -1.0
-    rp_a[:, 1, :] = -1.5
-    rp_a[:, 2, :] = -0.5
-    rp_a[:, 3, :] = 0.5
-    rp_a[:, 4, :] = 0.2
-    rp_a[:, 7, :] = 0.0
-    rp_a[:, 8, :] = -12.0
-    rp_b = rp_a.clone()
-    rp_b[:, 8, :] = 12.0
-    rs = torch.tensor([[0.0, -2.0, 0.0], [0.0, -2.0, 0.0]])
-
-    out_a = apply_exact_conservation_closure(
-        rp_a, rs, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt,
-    )
-    out_b = apply_exact_conservation_closure(
-        rp_b, rs, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt,
-    )
-    for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
-        assert torch.equal(out_a[key], out_b[key]), f"rp[8] must be unused in v69, differed in {key}"
-
-    w_in = (dm * (qn0 + qp0)).sum(dim=0)
+    # Make layer 3 (250 K) subsaturated so settled ice from layers 4-5 sublimates with P=0
     qv0 = torch.clamp(qn0 - qc0 - qi0, min=0.0)
-    t0 = (thm0 * ex) / (1.0 + C.RV_OVER_RD * qv0)
-    h_in = (dm * (C.CP_D * t0 - C.L_V0 * (qc0 + qi0 + qp0) - C.L_F0 * qi0)).sum(dim=0)
+    qn_dry = qn0.clone()
+    qv_dry = qv0.clone()
+    qv_dry[3, :] = 0.5 * qv0[3, :]
+    qn_dry[3, :] = qv_dry[3, :] + qc0[3, :] + qi0[3, :]
+    temp0 = (thm0 * ex) / (1.0 + C.RV_OVER_RD * qv0)
+    thm_dry = (temp0 * (1.0 + C.RV_OVER_RD * qv_dry)) / ex
+
+    dm = rho * dz
+    rp_lo = torch.zeros((2, 10, 6))
+    rp_lo[:, 0, :] = -1.0
+    rp_lo[:, 1, :] = -1.5
+    rp_lo[:, 2, :] = -5.0  # minimal strat fallout to isolate cloud-ice sedimentation
+    rp_lo[:, 3, :] = 0.5
+    rp_lo[:, 4, :] = 0.2
+    rp_lo[:, 7, :] = -1.0
+    rp_lo[:, 8, :] = -12.0  # near-zero settling
+    rp_hi = rp_lo.clone()
+    rp_hi[:, 8, :] = 2.0    # active implicit settling (softplus(2) ~ 2.13)
+    rs = torch.tensor([[-8.0, -2.0, 0.0], [-8.0, -2.0, 0.0]])  # suppress rain/snow precip fallout
+
+    out_lo = apply_exact_conservation_closure(
+        rp_lo, rs, rho, dz, ex, tsfc, thm_dry, qn_dry, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt, want_flux=True,
+    )
+    out_hi = apply_exact_conservation_closure(
+        rp_hi, rs, rho, dz, ex, tsfc, thm_dry, qn_dry, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt, want_flux=True,
+    )
+    assert out_hi["water_flux"].shape[0] == 13
+    # Higher rp[8] strictly lowers upper-layer cloud ice and increases downward m_sed_i flux
+    assert float(out_hi["q_i"][5].mean()) < float(out_lo["q_i"][5].mean())
+    assert float(out_hi["water_flux"][12, 5].mean()) > float(out_lo["water_flux"][12, 5].mean())
+    assert float(out_hi["water_flux"][12, 0].abs().max()) == 0.0  # closed surface boundary
+    # Settled ice entering subsaturated layer 3 sublimates (higher q_v, lower T)
+    assert float(out_hi["q_v"][3].mean()) > float(out_lo["q_v"][3].mean())
+    t_lo = (out_lo["theta_m"] * ex) / (1.0 + C.RV_OVER_RD * out_lo["q_v"])
+    t_hi = (out_hi["theta_m"] * ex) / (1.0 + C.RV_OVER_RD * out_hi["q_v"])
+    assert float(t_hi[3].mean()) < float(t_lo[3].mean())
+    # Settled ice entering warm layer 1 (278 K > T_FREEZE) melts into cloud liquid q_c
+    assert float(out_hi["q_c"][1].mean()) >= float(out_lo["q_c"][1].mean())
+
+    w_in = (dm * (qn_dry + qp0)).sum(dim=0)
+    h_in = (dm * (C.CP_D * temp0 - C.L_V0 * (qc0 + qi0 + qp0) - C.L_F0 * qi0)).sum(dim=0)
     u_in = (dm * u0).sum(dim=0)
     v_in = (dm * v0).sum(dim=0)
 
-    w_out, h_out, u_out, v_out = _total_water_enthalpy_momentum(out_a, rho, dz, ex, dt)
-    assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
-    assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=5.0e1)
-    assert torch.allclose(u_out, u_in, rtol=1.0e-5, atol=1.0e-4)
-    assert torch.allclose(v_out, v_in, rtol=1.0e-5, atol=1.0e-4)
+    for out_chk in (out_lo, out_hi):
+        w_out, h_out, u_out, v_out = _total_water_enthalpy_momentum(out_chk, rho, dz, ex, dt)
+        assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
+        assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=5.0e1)
+        assert torch.allclose(u_out, u_in, rtol=1.0e-5, atol=1.0e-4)
+        assert torch.allclose(v_out, v_in, rtol=1.0e-5, atol=1.0e-4)
 
 
 def test_closure_v69_gpu_kernel_parity() -> None:
@@ -224,8 +242,8 @@ def test_distill_loss_v69_regime_bias_ttl_rh_mass_and_mup_smoothness() -> None:
     loss_sm = _loss_for_mup(smooth_row)
     loss_cb = _loss_for_mup(cb_row)
     assert torch.isfinite(loss_sm) and torch.isfinite(loss_cb)
-    # Strong weight (3.0) produces a substantial penalty (> 0.1) against 2-dz checkerboard
-    assert float((loss_cb - loss_sm).detach()) > 0.1, f"m_up smoothness penalty too weak: {float((loss_cb - loss_sm).detach()):.4f}"
+    # Relaxed smoothness weight (0.5) still yields a clear penalty against 2-dz checkerboard
+    assert float((loss_cb - loss_sm).detach()) > 0.05, f"m_up smoothness penalty too weak: {float((loss_cb - loss_sm).detach()):.4f}"
 
     # TTL RH sensitivity at exner < 0.50 (k = nz - 1)
     loss_ttl_0 = _loss_for_mup(smooth_row, qn_bias_top=0.0)

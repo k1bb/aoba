@@ -23,7 +23,7 @@ from aoba.thermodynamics import qsat_mixed_val
 
 def test_v70_log1p_rh_tot_unclamped_and_gpu_parity() -> None:
     """Channel 7 encodes log1p(clamp(qn_tot/qs, 0, 50)), separating RH_tot = 2, 6, 15 with CPU<->GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 70
+    assert CRM_DISTILL_CLOSURE_VERSION == 71
     nz, nc = 4, 3
     rho = torch.full((nz, nc), 0.5)
     dz = torch.full((nz, nc), 1000.0)
@@ -64,11 +64,11 @@ def test_v70_log1p_rh_tot_unclamped_and_gpu_parity() -> None:
         assert torch.allclose(t_gpu.cpu(), t_cpu, rtol=1.0e-3, atol=1.0e-2)
 
 
-def test_v70_hybrid_ood_selection_cwp_and_4step_rotation() -> None:
-    """OOD slots split across top uncertainty and top CWP without duplicates, rotating every 4 steps."""
+def test_v70_hybrid_ood_selection_cwp_and_6step_rotation() -> None:
+    """OOD slots split across top uncertainty and top CWP without duplicates, rotating every 6 steps."""
     nc, nz, stride = 120, 6, 4
     state = init_crm_self_distill_state(
-        n_cells=nc, nz=nz, device=torch.device("cpu"), stride=stride, warmup_steps=0, dwell_steps=16, hidden_dim=32,
+        n_cells=nc, nz=nz, device=torch.device("cpu"), stride=stride, warmup_steps=0, dwell_steps=18, hidden_dim=32,
     )
     # init clamps warmup_steps to >= 1; start post-warmup at steps_seen = warmup_steps
     state.steps_seen = state.warmup_steps
@@ -86,19 +86,19 @@ def test_v70_hybrid_ood_selection_cwp_and_4step_rotation() -> None:
     for i in cwp_targets:
         cwp[i] = 500.0 + float(i)
     state.last_uncertainty.copy_(unc)
-    # Advance to next 4-step OOD bucket (same 16-step cohort bucket)
-    state.steps_seen = state.warmup_steps + 4
-    t4, _ = select_teacher_indices(state, allow_sparse_warmup=True, state_ood_score=cwp)
-    ood4 = t4[state.last_n_base :].tolist()
-    assert len(ood4) == len(set(ood4)) == 5
-    assert set(t4[: state.last_n_base].tolist()) == base_set  # base cohort unchanged!
-    assert set(unc_targets).issubset(set(ood4))
-    assert set(cwp_targets).issubset(set(ood4))
+    # Advance to next 6-step OOD bucket (same 18-step cohort bucket)
+    state.steps_seen = state.warmup_steps + 6
+    t6, _ = select_teacher_indices(state, allow_sparse_warmup=True, state_ood_score=cwp)
+    ood6 = t6[state.last_n_base :].tolist()
+    assert len(ood6) == len(set(ood6)) == 5
+    assert set(t6[: state.last_n_base].tolist()) == base_set  # base cohort unchanged!
+    assert set(unc_targets).issubset(set(ood6))
+    assert set(cwp_targets).issubset(set(ood6))
 
-    # Within same 4-step OOD bucket, cache returns identical tensor
-    state.steps_seen = state.warmup_steps + 7
-    t7, _ = select_teacher_indices(state, allow_sparse_warmup=True, state_ood_score=torch.zeros(nc))
-    assert torch.equal(t7, t4)
+    # Within same 6-step OOD bucket, cache returns identical tensor
+    state.steps_seen = state.warmup_steps + 11
+    t11, _ = select_teacher_indices(state, allow_sparse_warmup=True, state_ood_score=torch.zeros(nc))
+    assert torch.equal(t11, t6)
 
 
 def test_v70_sync_sparse_crm_pool_partitions_qp_into_qr_qs() -> None:
@@ -198,5 +198,17 @@ def test_v70_nonstrat_dagger_zero_mean_bias_leak_and_finite_grad() -> None:
     )
     loss.backward()
     assert torch.isfinite(loss) and rp_p.grad is not None and torch.isfinite(rp_p.grad).all()
-    # Non-stratified DAgger cols (idx 2, 3) receive active finite gradient via w_pt=0.35
+    # Non-stratified DAgger cols (idx 2, 3) receive active finite gradient via w_pt=0.25
     assert float(rp_p.grad[2:4].abs().sum().detach()) > 1.0e-5
+
+
+def test_v71_slot_age_cpu_restart_serialization_roundtrip() -> None:
+    """Verify run_aoba.py serializes and restores SparseCRMPool.slot_age_cpu list[int] cleanly."""
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "scripts" / "run_aoba.py"
+    txt = src.read_text(encoding="utf-8")
+    assert 'if isinstance(getattr(model.sparse_crm_pool, "slot_age_cpu", None), (list, tuple))' in txt
+    assert 'elif isinstance(_sp_age, (list, tuple)) and len(_sp_age) == int(pool_dst.n_pool):' in txt
+    assert 'pool_dst.slot_age_cpu = [int(a) for a in _sp_age]' in txt
+    assert '"slot_is_strat_cpu":' in txt

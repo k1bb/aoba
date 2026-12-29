@@ -792,8 +792,17 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "q_rad": model.sparse_crm_pool.q_rad.detach().cpu(),
                 "slot_cell_ids": model.sparse_crm_pool.slot_cell_ids.detach().cpu(),
                 "slot_age_cpu": (
-                    model.sparse_crm_pool.slot_age_cpu.detach().cpu()
-                    if isinstance(getattr(model.sparse_crm_pool, "slot_age_cpu", None), torch.Tensor)
+                    [int(a) for a in model.sparse_crm_pool.slot_age_cpu]
+                    if isinstance(getattr(model.sparse_crm_pool, "slot_age_cpu", None), (list, tuple))
+                    else (
+                        [int(a) for a in model.sparse_crm_pool.slot_age_cpu.detach().cpu().tolist()]
+                        if isinstance(getattr(model.sparse_crm_pool, "slot_age_cpu", None), torch.Tensor)
+                        else None
+                    )
+                ),
+                "slot_is_strat_cpu": (
+                    [bool(x) for x in model.sparse_crm_pool.slot_is_strat_cpu]
+                    if isinstance(getattr(model.sparse_crm_pool, "slot_is_strat_cpu", None), (list, tuple))
                     else None
                 ),
                 "ny_full": int(model.sparse_crm_pool.ny_full),
@@ -3137,7 +3146,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 pool_dst.slot_cell_ids = _sp_sids.to(device=device, dtype=torch.int64)
                 _sp_age = ck_sp.get("slot_age_cpu")
                 if isinstance(_sp_age, torch.Tensor) and int(_sp_age.numel()) == int(pool_dst.n_pool):
-                    pool_dst.slot_age_cpu = _sp_age.detach().cpu().to(dtype=torch.int64).clone()
+                    pool_dst.slot_age_cpu = [int(a) for a in _sp_age.detach().cpu().tolist()]
+                elif isinstance(_sp_age, (list, tuple)) and len(_sp_age) == int(pool_dst.n_pool):
+                    pool_dst.slot_age_cpu = [int(a) for a in _sp_age]
+                _sp_strat = ck_sp.get("slot_is_strat_cpu")
+                if isinstance(_sp_strat, (list, tuple)) and len(_sp_strat) == int(pool_dst.n_pool):
+                    pool_dst.slot_is_strat_cpu = [bool(x) for x in _sp_strat]
                 pool_dst.q_rad_valid = bool(ck_sp.get("q_rad_valid", False)) and bool((_sp_sids >= 0).any())
                 restored_pool = True
             except Exception:
@@ -6035,27 +6049,63 @@ def main() -> None:
                             if _sids is not None and _pc is not None:
                                 _val = _sids >= 0
                                 if bool(_val.any()):
-                                    _t_ids = _sids[_val].long()
-                                    _pqc = _pc.q_c.index_select(1, torch.nonzero(_val, as_tuple=False).squeeze(-1)).mean(dim=(-2, -1))
-                                    _pqi = _pc.q_i.index_select(1, torch.nonzero(_val, as_tuple=False).squeeze(-1)).mean(dim=(-2, -1))
+                                    _ages = _pool.get("slot_age_cpu") if isinstance(_pool, dict) else getattr(_pool, "slot_age_cpu", None)
+                                    if isinstance(_ages, (list, tuple)) and len(_ages) == int(_sids.numel()):
+                                        _age_t = torch.tensor([int(a) for a in _ages], device=_sids.device, dtype=torch.int64)
+                                    elif isinstance(_ages, torch.Tensor) and int(_ages.numel()) == int(_sids.numel()):
+                                        _age_t = _ages.to(device=_sids.device, dtype=torch.int64)
+                                    else:
+                                        _age_t = torch.zeros_like(_sids)
+                                    _val_m40 = _val & (_age_t >= 40)
+                                    _val_m4 = _val & (_age_t >= 4)
+                                    if int(_val_m40.sum().item()) >= 4:
+                                        _sel = _val_m40
+                                        _age_tag = f"age>=40 n={int(_val_m40.sum().item())}"
+                                    elif int(_val_m4.sum().item()) >= 4:
+                                        _sel = _val_m4
+                                        _age_tag = f"age>=4 n={int(_val_m4.sum().item())}"
+                                    else:
+                                        _sel = _val
+                                        _age_tag = f"all n={int(_val.sum().item())}"
+                                    _sel_idx = torch.nonzero(_sel, as_tuple=False).squeeze(-1)
+                                    _t_ids = _sids[_sel].long()
+                                    _pqc = _pc.q_c.index_select(1, _sel_idx).mean(dim=(-2, -1))
+                                    _pqi = _pc.q_i.index_select(1, _sel_idx).mean(dim=(-2, -1))
                                     _pdm = _dm_c.index_select(1, _t_ids)
-                                    _tea_lwp = float(((_pdm * torch.clamp(_pqc, min=0.0)).sum(dim=0) * 1.0e3).mean().item())
-                                    _tea_iwp = float(((_pdm * torch.clamp(_pqi, min=0.0)).sum(dim=0) * 1.0e3).mean().item())
-                                    _stu_lwp = float(_lwp_c.index_select(0, _t_ids).mean().item())
-                                    _stu_iwp = float(_iwp_c.index_select(0, _t_ids).mean().item())
-                                    _lwp_r = _tea_lwp / max(_stu_lwp, 1.0e-4)
-                                    _iwp_r = _tea_iwp / max(_stu_iwp, 1.0e-4)
+                                    _tea_lwp_v = (_pdm * torch.clamp(_pqc, min=0.0)).sum(dim=0) * 1.0e3
+                                    _tea_iwp_v = (_pdm * torch.clamp(_pqi, min=0.0)).sum(dim=0) * 1.0e3
+                                    _stu_lwp_v = _lwp_c.index_select(0, _t_ids)
+                                    _stu_iwp_v = _iwp_c.index_select(0, _t_ids)
+                                    _lwp_r = float(_tea_lwp_v.sum().item()) / max(float(_stu_lwp_v.sum().item()), 1.0e-4)
+                                    _iwp_r = float(_tea_iwp_v.sum().item()) / max(float(_stu_iwp_v.sum().item()), 1.0e-4)
+                                    _all_idx = torch.nonzero(_val, as_tuple=False).squeeze(-1)
+                                    _at_ids = _sids[_val].long()
+                                    _apqi = _pc.q_i.index_select(1, _all_idx).mean(dim=(-2, -1))
+                                    _apdm = _dm_c.index_select(1, _at_ids)
+                                    _all_iwp_r = float(((_apdm * torch.clamp(_apqi, min=0.0)).sum(dim=0) * 1.0e3).sum().item()) / max(float(_iwp_c.index_select(0, _at_ids).sum().item()), 1.0e-4)
+                                    _b_strs = []
+                                    for _bl, _bm in (
+                                        ("<30", _stu_iwp_v < 30.0),
+                                        ("30-300", (_stu_iwp_v >= 30.0) & (_stu_iwp_v < 300.0)),
+                                        (">300", _stu_iwp_v >= 300.0),
+                                    ):
+                                        _nb = int(_bm.sum().item())
+                                        if _nb > 0:
+                                            _rb = float(_tea_iwp_v[_bm].sum().item()) / max(float(_stu_iwp_v[_bm].sum().item()), 1.0e-4)
+                                            _b_strs.append(f"{_bl}:{_rb:.2f}x({_nb})")
                                     _lp_prec = model.rad_cache.get("_last_pool_prec_t") if isinstance(getattr(model, "rad_cache", None), dict) else None
                                     if _lp_prec is not None and len(_lp_prec) == 2 and int(_lp_prec[0].numel()) > 0:
                                         _tp_ids, _tp_val = _lp_prec
                                         _p_r = (float(_tp_val.mean().item()) * 86400.0) / max(float(_p_c.index_select(0, _tp_ids).mean().item()), 1.0e-4)
                                     elif bool(_m_tea.any()) and bool(_m_stu.any()):
                                         _p_r = float(_p_c[_m_tea].mean().item()) / max(float(_p_c[_m_stu].mean().item()), 1.0e-4)
+                                    _par_detail = f" [{_age_tag}; allIWP={_all_iwp_r:.2f}x; " + " ".join(_b_strs) + "]"
                                     _has_par = True
                             elif bool(_m_tea.any()) and bool(_m_stu.any()):
                                 _p_r = float(_p_c[_m_tea].mean().item()) / max(float(_p_c[_m_stu].mean().item()), 1.0e-4)
                                 _lwp_r = float(_lwp_c[_m_tea].mean().item()) / max(float(_lwp_c[_m_stu].mean().item()), 1.0e-4)
                                 _iwp_r = float(_iwp_c[_m_tea].mean().item()) / max(float(_iwp_c[_m_stu].mean().item()), 1.0e-4)
+                                _par_detail = ""
                                 _has_par = True
                             if _has_par:
                                 _lt_str = ""
@@ -6074,7 +6124,7 @@ def main() -> None:
                                     _sp_r = float(_sp_c[_m_tea].mean().item()) / max(float(_sp_c[_m_stu].mean().item()), 1.0e-25)
                                     _lt_str += f" Sprite={_sp_r:.2f}x"
                                 print(
-                                    f"  [OSSP PARITY  | cohort T/S] P={_p_r:.2f}x LWP={_lwp_r:.2f}x IWP={_iwp_r:.2f}x{_lt_str}",
+                                    f"  [OSSP PARITY  | cohort T/S] P={_p_r:.2f}x LWP={_lwp_r:.2f}x IWP={_iwp_r:.2f}x{_lt_str}{_par_detail}",
                                     flush=True,
                                 )
                 for k in day_accum:

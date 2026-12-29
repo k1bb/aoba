@@ -2693,7 +2693,7 @@ $$
 
 ### 8.7 オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP; `src/aoba/crm_self_distill.py`, `src/aoba/lightning_explicit.py`)
 
-`enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、デタッチ滞在型 `SparseCRMPool` 内の空間層化ローテーションおよび高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`、既定ストライド `1280`、滞在 `dwell_steps = 60`）のみで本物の 2D/3D CRM、厳密 ICA / 3D-TICA 放射伝達、および陽的・診断的発雷を実行し、全親格子カラムを GPU リング・リザーバ再生バッファ（`[-100, 100]` にクランプした `float16` 格納および対応環境での `bfloat16` AMP）付きオンライン学習 2 ヘッド残差 MLP（`CRMSelfDistillNet`, `RadSelfDistillNet`, `LightningSelfDistillNet`）で均質に前進させる。全 OSSP 代理モデルは 4 つの設計不変条件を満たす：（1）事後的な乗算・加算バイアス／ゲイン補正係数の排除、（2）新規気候・強制力変化に対する 2–4 週間での適応とリスタートを跨ぐ持続的な長期記憶（層化・リザーバ再生）、（3）厳密保存則と熱力学実行可能条件のみに限定したクロージャ、（4）クロージャ内の恣意的パラメタリゼーション閾値・調整指数の排除。`[ossp]` セクションは `enable_async_teacher_crm`, `async_teacher_stride = 1`, `crm_distill_closure_version = 66` を管理し、チェックポイントは強制力シグネチャ（`forcing_sig`：$\mathrm{CO}_2$, $\mathrm{CH}_4$, エアロゾル変化時にリザーバと重みを保持したまま直近リングのみを消去し RMSE トリガを上げる）および `ck_ver >= 59` からのウォーム転送に対応する。教師セル選定は晴天マスクで CRM を停止する仕組みではなく、晴天セルも空間層化ローテーションに含まれて乾燥境界層サーマルおよび雲発生過程をカバーし（`enable_crm_self_distill = false` の標準 SP では全セルで CRM を実行）、OOD 不確実性枠が対流活発域へ追加の CRM 計算を集中させる。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
+`enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、デタッチ滞在型 `SparseCRMPool` 内の空間層化ローテーションおよび高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`、既定ストライド `1280`、滞在 `dwell_steps = 60`）のみで本物の 2D/3D CRM、厳密 ICA / 3D-TICA 放射伝達、および陽的・診断的発雷を実行し、全親格子カラムを GPU リング・リザーバ再生バッファ（`[-100, 100]` にクランプした `float16` 格納および対応環境での `bfloat16` AMP）付きオンライン学習 2 ヘッド残差 MLP（`CRMSelfDistillNet`, `RadSelfDistillNet`, `LightningSelfDistillNet`）で均質に前進させる。全 OSSP 代理モデルは 4 つの設計不変条件を満たす：（1）事後的な乗算・加算バイアス／ゲイン補正係数の排除、（2）新規気候・強制力変化に対する 2–4 週間での適応とリスタートを跨ぐ持続的な長期記憶（層化・リザーバ再生）、（3）厳密保存則と熱力学実行可能条件のみに限定したクロージャ、（4）クロージャ内の恣意的パラメタリゼーション閾値・調整指数の排除。`[ossp]` セクションは `enable_async_teacher_crm`, `async_teacher_stride = 1`, `crm_distill_closure_version = 71` を管理し、チェックポイントは強制力シグネチャ（`forcing_sig`：$\mathrm{CO}_2$, $\mathrm{CH}_4$, エアロゾル変化時にリザーバと重みを保持したまま直近リングのみを消去し RMSE トリガを上げる）および `ck_ver >= 59` からのウォーム転送に対応する。教師セル選定は晴天マスクで CRM を停止する仕組みではなく、晴天セルも空間層化ローテーションに含まれて乾燥境界層サーマルおよび雲発生過程をカバーし（`enable_crm_self_distill = false` の標準 SP では全セルで CRM を実行）、OOD 不確実性枠が対流活発域へ追加の CRM 計算を集中させる。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
 
 #### 8.7.1 ニューラルネットワーク構造・特徴量正規化・MAML 空間ヘッド
 
@@ -2711,7 +2711,7 @@ $$
 
 `SparseCRMPool` は $N_{\mathrm{pool}} = \lceil N_c / S\rceil$ 枠の活性教師のみにフル解像度 $N_y\times N_x$ の CRM と TICA 放射状態を確保し、`model.crm` は軽量なタイル解像度状態のみを保持する。活性教師は時定数 $\tau_{\mathrm{nudg}} = 3\ \mathrm{h} = 10{,}800\ \mathrm{s}$ の凸総観ナッジング（$\alpha_{\mathrm{nudg}} = 1 - e^{-\Delta t / 10800}$、大規模強制を $1 - \alpha_{\mathrm{nudg}}$ 倍）により親格子へシャドウ結合され、教師側の 6 種 2 モーメント凝結水・降水粒子 $(q_c, q_i, q_r, q_s, q_g, n_c, n_i)$ を 100% 無損失に保持したまま水蒸気 $q_v$ のみを分散収縮・非負性保証付きで $q_{v,\mathrm{tgt}} = \max(q_{n,\mathrm{host}} - \overline{q}_{c+i,\mathrm{tea}}, 0)$ へ緩和する一方、全 $N_c$ 個の親格子カラムは蒸留済み生徒クロージャにより均質に時間発展する（`shadow_pool = True`、単一セル CISK 煙突やドーナツハローを排除）。
 
-教師選択（`select_teacher_indices`）はボロノイセル上の決定論的 Knuth 乗算ハッシュ `(cell_id * 2654435761) mod stride` を用い、基本枠の $50\%$ を複数日かけてゆっくり交代するアンカーバックボーン（恒久的な地表面フラックス刷り込みを防止）に割り当て、$K_{\mathrm{dwell}}$ ステップごとに層化コホートを交代させつつ、非層化の能動学習枠（$n_{\mathrm{OOD}} = \max(1, N_{\mathrm{free}} // 6)$）を $\min(K_{\mathrm{dwell}}, 4)$ ステップごとに最大不確実性生徒セルと最大気柱凝結水量（$\mathrm{CWP}$）セルへ均等割り当てする。交代直後の層化スロット（`slot_age < 4`、スピンアップ最初の $48\ \mathrm{min}$）はオンライン学習およびシャドウ評価から除外される一方、非層化の能動学習スロットは `slot_age = 0` から点別オンライン学習（`w_pt = 0.35`；全体平均バイアス項、長期リザーバ、および事前更新シャドウ検証からは除外）へ投入され、親格子が実際に訪れる高凝結状態上での教師の回復傾向を学習する。生徒セルから 6 種プールへ移入する際に `(q_r, q_s, q_g)` がゼロかつ `q_p > 0` の場合、`sync_sparse_crm_pool` は再アンカー前に $T_{\mathrm{freeze}}$ を境として `q_p` を雨と雪（および整合する数濃度 `n_r`, `n_s`）へ初期分割する。事前更新シャドウ検証は成熟した層化スロットのみ（`slot_is_strat == True` かつ `slot_age >= 4`）で評価して OOD 抽出バイアスを排除する。
+教師選択（`select_teacher_indices`）はボロノイセル上の決定論的 Knuth 乗算ハッシュ `(cell_id * 2654435761) mod stride` を用い、基本枠の $50\%$ を複数日かけてゆっくり交代するアンカーバックボーン（恒久的な地表面フラックス刷り込みを防止）に割り当て、$K_{\mathrm{dwell}}$ ステップごとに層化コホートを交代させつつ、非層化の能動学習枠（$n_{\mathrm{OOD}} = \max(1, N_{\mathrm{free}} // 6)$）を $\min(K_{\mathrm{dwell}}, 6)$ ステップごとに最大不確実性生徒セルと最大気柱凝結水量（$\mathrm{CWP}$）セルへ均等割り当てする。交代直後の層化スロット（`slot_age < 4`、スピンアップ最初の $48\ \mathrm{min}$）はオンライン学習およびシャドウ評価から除外される一方、非層化の能動学習スロットは `slot_age = 0` から点別オンライン学習（`w_pt = 0.25`；全体平均バイアス項、長期リザーバ、および事前更新シャドウ検証からは除外）へ投入され、親格子が実際に訪れる高凝結状態上での教師の回復傾向を学習する。生徒セルから 6 種プールへ移入する際に `(q_r, q_s, q_g)` がゼロかつ `q_p > 0` の場合、`sync_sparse_crm_pool` は再アンカー前に $T_{\mathrm{freeze}}$ を境として `q_p` を雨と雪（および整合する数濃度 `n_r`, `n_s`）へ初期分割する。事前更新シャドウ検証は成熟した層化スロットのみ（`slot_is_strat == True` かつ `slot_age >= 4`）で評価して OOD 抽出バイアスを排除する。
 
 （発雷も `strat_mask` 重み付きの不偏乱数キー `topk` を使用）。シャドウプール実行時は CRM リッド以高の大規模強制を零化し、生徒の `n_c`, `n_i` は乾燥空気質量あたりの数混合比（`# kg_air^-1`, 下限 `32 cm^-3`）へ変換し、逆伝播プルーム走査 `crm_plume_scan_bwd` は `m_prev == m_up` で対称半劣勾配を評価する。
 
@@ -2771,6 +2771,21 @@ K_{h,k+1/2}^{\mathrm{eff}} &= f_{\mathrm{inv},k+1/2}\,K_{h,k+1/2}, \qquad K_{m,k
 $$
 
 ここで $\Delta z_{k+1/2}$ は界面 $k+1/2$ を挟む層中心間隔、$q_{ci,k} = q_{c,k} + q_{i,k}$ は界面直下の全雲凝縮量、$\Delta\theta_{l,k+1/2}$、$\Delta\theta_{vl,k+1/2}$ および $\Delta q_{n,k+1/2}$ は界面を挟む液水温位、仮液水温位および全水量の鉛直差である。
+
+相分割の直後、雲氷は非有界なニューラル沈降コンダクタンス $c_{\mathrm{sed},i,k} = \operatorname{softplus}(r_{8,k})$（地表面 $k = 0$ で閉境界）に基づく上から下への陰的沈降掃引を受け、下層の未飽和空気へ落下した氷は沈降前雲量の外側で調和昇華し、$T > T_{\mathrm{freeze}}$ の暖層へ進入した氷は Stefan 融解する。また、沈降率 $f_{\mathrm{sed},i,k} = c_{\mathrm{sed},i,k}/(1 + c_{\mathrm{sed},i,k})$ には鉛直 2 階差分平滑化罰則（重み $0.5$、プルーム質量フラックスの平滑化重みも $0.5$ に緩和）を課す：
+
+$$
+\begin{aligned}
+M_{i,\mathrm{avail},k} &= \Delta m_k\,q_{i,k}^{\mathrm{pre}} + F_{i,\mathrm{sed},k+1}, \qquad c_{\mathrm{sed},i,k} = \begin{cases} \operatorname{softplus}(r_{8,k}), & k > 0, \\ 0, & k = 0, \end{cases} \\
+M_{i,\mathrm{stay},k} &= \frac{M_{i,\mathrm{avail},k}}{1 + c_{\mathrm{sed},i,k}}, \qquad F_{i,\mathrm{sed},k} = M_{i,\mathrm{avail},k} - M_{i,\mathrm{stay},k}, \qquad M_{i,\mathrm{gain},k} = \max(M_{i,\mathrm{stay},k} - \Delta m_k q_{i,k}^{\mathrm{pre}},\ 0), \\
+W_{\mathrm{sub},i,k} &= \big(1 - \operatorname{sg}(f_{\mathrm{cld},k}^{\mathrm{pre}})\big)\,W_{\mathrm{wb},k}, \qquad \Delta m_{\mathrm{sub},i,k} = \frac{M_{i,\mathrm{gain},k}\,W_{\mathrm{sub},i,k}}{\max(M_{i,\mathrm{gain},k} + W_{\mathrm{sub},i,k},\ 10^{-12})}, \\
+\Delta m_{\mathrm{melt},i,k} &= \min\!\left(M_{i,\mathrm{stay},k} - \Delta m_{\mathrm{sub},i,k},\ \frac{c_{pd}\Delta m_k}{L_{f0}}\max(T_{\mathrm{after,sub},k} - T_{\mathrm{freeze}},\ 0)\right), \\
+q_{i,k}^{n+1} &= \frac{M_{i,\mathrm{stay},k} - \Delta m_{\mathrm{sub},i,k} - \Delta m_{\mathrm{melt},i,k}}{\Delta m_k}, \qquad q_{c,k}^{n+1} = q_{c,k}^{\mathrm{pre}} + \frac{\Delta m_{\mathrm{melt},i,k}}{\Delta m_k}, \\
+q_{v,k}^{\mathrm{sed}} &= q_{v,k}^{\mathrm{pre}} + \frac{\Delta m_{\mathrm{sub},i,k}}{\Delta m_k}, \qquad T_{\mathrm{base},k}^{\mathrm{sed}} = T_{\mathrm{after,sub},k} - \frac{L_{f0}\Delta m_{\mathrm{melt},i,k}}{c_{pd}\Delta m_k}
+\end{aligned} \tag{8.14d}
+$$
+
+ここで $T_{\mathrm{after,sub},k} = T_{\mathrm{base},k} - (L_{v0} + L_{f0})\Delta m_{\mathrm{sub},i,k} / (c_{pd}\Delta m_k)$、$W_{\mathrm{wb},k} = \Delta m_k\max(q_{\mathrm{sat,eq},k} - q_{v,k}^{\mathrm{pre}}, 0)/\gamma_{\mathrm{eq},k}$ は層湿球飽和不足（残余 $W_{\mathrm{wb},k}^{\mathrm{rem}} = \max(W_{\mathrm{wb},k} - \Delta m_{\mathrm{sub},i,k}, 0)$ を後続の降水蒸発へ渡す）であり、$F_{i,\mathrm{sed},k}$ は `WATER_FLUX_PLANES` 第 `12` 面（`"m_sed_i"`）へ出力される。最終診断雲量 $f_{\mathrm{cld},k}$ は沈降後の凝結物 $q_{c,k}^{n+1} + q_{i,k}^{n+1}$ から式 (8.14b) と同一のストレートスルー Markov 上限で評価する。
 
 顕熱エンタルピーは真気温空間での上から下へのスキャンにより、雲外での調和湿球雲底降水蒸発 $\Delta m_{\mathrm{evap},k}$（蒸発効率 $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$）および $T_{\mathrm{freeze}}$ より高温の層顕熱を上限とする Stefan 融解 $\Delta m_{\mathrm{melt},k}$ を適用して閉じる。最下層湿球温度 $T_{w,0} \le T_{\mathrm{freeze}}$ 時は凍結率 $\sigma(s_1)$ で降雪化し、降水面積率は $f_{\mathrm{prec}} = \sigma(s_2)$ とする。CRM リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）は厳密な剛体蓋恒等写像に従う（`want_flux = true` 時もトレーサ・水同位体比のため `water_flux` 第 `0, 5, 10` 面へ未変更の $(q_n, T, T)$ を格納する）：
 
@@ -4014,7 +4029,16 @@ $$
 R^{q_p}_k = \frac{w_{o,k}\,R_{o,k} + q_{p,k}^{\ast}\,\Delta m_k\,R^{q_p,\ast}_k}{w_{o,k} + q_{p,k}^{\ast}\,\Delta m_k} \tag{10.16a}
 $$
 
-落下する分 $p_{\mathrm{fall},k}$ と層に残る分 $q_{p,k}^{n+1}\Delta m_k = q_{p,k}^{\ast}\Delta m_k + w_{o,k} - p_{\mathrm{fall},k}$ はともにこの比を持つため、ステップをまたいで残る水の比を仮定する必要はない。降水は下の層を順に通り、親格子の蒸発量 $e$ が水蒸気 $W_v$ に加わる：
+落下する分 $p_{\mathrm{fall},k}$ と層に残る分 $q_{p,k}^{n+1}\Delta m_k = q_{p,k}^{\ast}\Delta m_k + w_{o,k} - p_{\mathrm{fall},k}$ はともにこの比を持つため、ステップをまたいで残る水の比を仮定する必要はない。層 $k$ の下面を通って下層へ沈降する雲氷（`m_sed_i`、`WATER_FLUX_PLANES` 第 `12` 面）は、局所生成された雲凝結物と上層からの沈降雲氷（`m_sed_i[k+1]`）の質量加重偏差を保存的に層 $k-1$ へ運び（地表面 $k = 0$ でゼロ）、気柱同位体収支を厳密に保つ：
+
+$$
+\begin{aligned}
+A_{\mathrm{sed},k} &= F_{i,\mathrm{sed},k}\,X_{\mathrm{cld,mix},k}, \qquad X_{\mathrm{cld,mix},k} = \frac{w_{\mathrm{cld,pre},k}\,X_{c,k} + A_{\mathrm{sed},k+1}}{w_{\mathrm{cld,pre},k} + F_{i,\mathrm{sed},k+1}}, \\
+w_{\mathrm{cld,stay},k} &= w_{\mathrm{cld,pre},k} + F_{i,\mathrm{sed},k+1} - F_{i,\mathrm{sed},k}
+\end{aligned} \tag{10.16b}
+$$
+
+降水は下の層を順に通り、親格子の蒸発量 $e$ が水蒸気 $W_v$ に加わる：
 
 $$
 \begin{aligned}
