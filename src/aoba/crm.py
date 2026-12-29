@@ -2169,7 +2169,7 @@ def _step_crm_physics_and_dynamics_impl(
                 else:
                     fy_mean = fx_mean
             dt_adv = dt_sub * float(k_cnt)
-            dt_fct_cap_3d = min(12.0, 0.80 * min(crm.dx, crm.dy) / 85.0) if (nx > 1 and ny > 1) else dt_adv
+            dt_fct_cap_3d = min(18.0, 0.85 * min(crm.dx, crm.dy) / 58.0) if (nx > 1 and ny > 1) else dt_adv
             n_fct = max(1, int(math.ceil(dt_adv / max(dt_fct_cap_3d, 0.1)))) if (nx > 1 and ny > 1) else 1
             dt_fct = dt_adv / float(n_fct)
             drho_fct = (crm.rho_d - rho_start) if n_fct > 1 else None
