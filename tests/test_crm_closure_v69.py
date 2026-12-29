@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v69_version_channel8_unused_and_conservation() -> None:
     """v69 restores clean 10-ch closure: exact water/enthalpy/momentum conservation and rp[8] unused."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 69
+    assert CRM_DISTILL_CLOSURE_VERSION == 70
     assert _N_PROF_OUT == 10
 
     dt = 720.0

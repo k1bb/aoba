@@ -8698,7 +8698,7 @@ kernel void crm_distill_extract_col(
                 float qsw = eps_w * ew / max(pres - ew, 0.05f * pres);
                 float qsi = eps_w * ei / max(pres - ei, 0.05f * pres);
                 float qs = clamp(omega * qsw + (1.0f - omega) * qsi, 1.0e-7f, 0.2f);
-                float rh = clamp(qn_tot / qs, 0.0f, 2.0f);
+                float rh = aoba_log1p(clamp(qn_tot / qs, 0.0f, 50.0f));
 
                 uint s_off = lane * 33u + dk;
                 sm_t[0u * s_str + s_off] = (t_li - 250.0f) * 0.02f;

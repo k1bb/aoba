@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 69  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 70  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -396,7 +396,7 @@ def extract_crm_distill_features(
     t_li = torch.clamp(temp - (C.L_V0 * qc_p + C.L_S0 * qi_p) / C.CP_D, min=150.0, max=400.0)
     th_l = t_li / torch.clamp(exner, min=0.005)
     qs = torch.clamp(qsat_mixed_val(t_li, pres), min=1.0e-7, max=0.2)
-    rh_tot = torch.clamp(qn_tot / qs, min=0.0, max=2.0)
+    rh_tot = torch.log1p(torch.clamp(qn_tot / qs, min=0.0, max=50.0))
     q_excess = torch.log1p(torch.clamp(qn_tot - qs, min=0.0) * 1.0e3)
     omega_liq = torch.clamp((t_li - C.T_ICE_ALL) / max(float(C.T_LIQ_ALL - C.T_ICE_ALL), 1.0), min=0.0, max=1.0)
 
@@ -2409,6 +2409,7 @@ def _select_hybrid_teacher_indices(
     allow_sparse_warmup: bool = False,
     cohort_members: list[torch.Tensor] | None = None,
     pinned_teacher_ids: torch.Tensor | None = None,
+    state_ood_score: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Select `(teacher_idx, student_idx)` with optional persistent RCEMIP self-aggregation anchor.
 
@@ -2486,9 +2487,21 @@ def _select_hybrid_teacher_indices(
 
     n_rem = n_teach - int(base_sel.numel())
     if n_rem > 0:
-        unc = unc_vec.clone()
-        unc[base_sel] = -1.0e9
-        _, ood_sel = torch.topk(unc, k=n_rem, largest=True, sorted=False)
+        if state_ood_score is not None and n_rem >= 2:
+            n_unc = (n_rem + 1) // 2
+            n_st = n_rem - n_unc
+            unc = unc_vec.clone()
+            unc[base_sel] = -1.0e9
+            _, unc_sel = torch.topk(unc, k=n_unc, largest=True, sorted=False)
+            st_sc = state_ood_score.to(device=cohort_id.device, dtype=torch.float32).clone()
+            st_sc[base_sel] = -1.0e9
+            st_sc[unc_sel] = -1.0e9
+            _, st_sel = torch.topk(st_sc, k=n_st, largest=True, sorted=False)
+            ood_sel = torch.cat([unc_sel, st_sel], dim=0)
+        else:
+            unc = unc_vec.clone()
+            unc[base_sel] = -1.0e9
+            _, ood_sel = torch.topk(unc, k=n_rem, largest=True, sorted=False)
         teacher_idx = torch.cat([base_sel, ood_sel], dim=0)
     else:
         teacher_idx = base_sel
@@ -2508,12 +2521,13 @@ def select_teacher_indices(
     state: CRMSelfDistillState,
     *,
     allow_sparse_warmup: bool = False,
+    state_ood_score: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Return `(teacher_idx, student_idx)` or `None` during dense warmup (100% genuine 2D/3D CRM).
 
-    Caches the selected `(teacher_idx, student_idx)` across OOD dwell windows (`min(dwell_steps, 12)`)
-    so active OOD teachers retain multi-hour 3D convective memory and `sync_sparse_crm_pool`
-    avoids per-step CPU–GPU synchronization.
+    Caches the selected `(teacher_idx, student_idx)` across OOD/DAgger dwell windows (`min(dwell_steps, 4)`)
+    so active OOD teachers sample the live on-policy relaxation window (`age = 0..3`) while stratified
+    base-cohort slots retain full multi-day 3D convective memory and avoid per-step CPU-GPU sync.
     """
     in_warmup = state.steps_seen < state.warmup_steps
     if in_warmup and not allow_sparse_warmup:
@@ -2527,7 +2541,7 @@ def select_teacher_indices(
         bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup, pin_key)
     else:
         coh_bucket = (state.steps_seen - state.warmup_steps) // state.dwell_steps
-        ood_bucket = (state.steps_seen - state.warmup_steps) // max(min(state.dwell_steps, 12), 1)
+        ood_bucket = (state.steps_seen - state.warmup_steps) // max(min(state.dwell_steps, 4), 1)
         bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup, pin_key)
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
@@ -2539,6 +2553,7 @@ def select_teacher_indices(
         allow_sparse_warmup=allow_sparse_warmup,
         cohort_members=members,
         pinned_teacher_ids=pin_t,
+        state_ood_score=state_ood_score,
     )
     if res is not None:
         n_t_sel = int(res[0].numel())
@@ -2650,7 +2665,7 @@ def _compute_distill_loss(
         w_s = torch.cat([w_s1, w_s1], dim=0)
         # Downweight OOD active-learning slots in pointwise MSE so extreme events adapt rapidly
         # without skewing unconditional cloud/precip expectations (OSSP Invariant 1).
-        w_pt = 0.20 + 0.80 * w_s
+        w_pt = 0.35 + 0.65 * w_s
         inv_wpt = 1.0 / torch.clamp(w_pt.sum(), min=1.0)
         # Per-head mean-squared-bias helpers prevent head_a and head_b from anti-correlating.
         def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
@@ -5614,6 +5629,43 @@ def sync_sparse_crm_pool(
                     from aoba.microphysics import M_MAX_ICE_KG
                     exp_v = torch.maximum(exp_v, pool.crm.q_i[:, new_slots] / M_MAX_ICE_KG)
                 dst_f[:, new_slots] = exp_v
+
+        # When entering from student tile_crm where q_r/q_s/q_g are zero while q_p > 0, partition
+        # q_p at T_FREEZE into q_r/q_s (with consistent n_r/n_s) so reanchor does not wipe q_p.
+        if (
+            getattr(pool.crm, "q_r", None) is not None
+            and getattr(pool.crm, "q_s", None) is not None
+            and getattr(pool.crm, "q_g", None) is not None
+        ):
+            qp_new = torch.clamp(pool.crm.q_p[:, new_slots], min=0.0)
+            qr_cur = pool.crm.q_r[:, new_slots]
+            qs_cur = pool.crm.q_s[:, new_slots]
+            qg_cur = pool.crm.q_g[:, new_slots]
+            need_part = ((qr_cur + qs_cur + qg_cur) <= 1.0e-12) & (qp_new > 1.0e-12)
+            _, _, t_new = diagnose_pressure_temperature(
+                pool.crm.rho_d[:, new_slots],
+                pool.crm.theta_m[:, new_slots],
+                pool.crm.q_v[:, new_slots],
+            )
+            is_warm = t_new >= C.T_FREEZE
+            qr_new = torch.where(need_part, torch.where(is_warm, qp_new, torch.zeros_like(qp_new)), qr_cur)
+            qs_new = torch.where(need_part, torch.where(is_warm, torch.zeros_like(qp_new), qp_new), qs_cur)
+            qg_new = torch.where(need_part, torch.zeros_like(qp_new), qg_cur)
+            pool.crm.q_r[:, new_slots] = qr_new
+            pool.crm.q_s[:, new_slots] = qs_new
+            pool.crm.q_g[:, new_slots] = qg_new
+            if getattr(pool.crm, "n_r", None) is not None:
+                nr_cur = pool.crm.n_r[:, new_slots]
+                nr_part = torch.where(qr_new > 1.0e-9, qr_new / 4.0e-7, torch.zeros_like(qr_new))
+                pool.crm.n_r[:, new_slots] = torch.where(need_part, nr_part, nr_cur)
+            if getattr(pool.crm, "n_s", None) is not None:
+                ns_cur = pool.crm.n_s[:, new_slots]
+                ns_part = torch.where(qs_new > 1.0e-9, qs_new / 5.0e-8, torch.zeros_like(qs_new))
+                pool.crm.n_s[:, new_slots] = torch.where(need_part, ns_part, ns_cur)
+            if getattr(pool.crm, "n_g", None) is not None:
+                pool.crm.n_g[:, new_slots] = torch.where(
+                    need_part, torch.zeros_like(qp_new), pool.crm.n_g[:, new_slots]
+                )
 
         if tile_q_rad_4d is not None:
             pool.q_rad[:, new_slots] = _exp4(tile_q_rad_4d)

@@ -3728,7 +3728,13 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
         and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
     ):
         _min_mature = min(16, max(n_pool_act // 2, 1))
-        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
+        _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
+        if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
+            _m_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 or (not _strat_flags[i]))]
+            _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
+        else:
+            _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
+            _sh_list = _m_list
         _dev_loc = t_idx.device
         if len(_m_list) < _min_mature:
             _skip_immature_all = True
@@ -3740,9 +3746,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 pool._m_loc_cache = (_m_key, _m_loc)  # type: ignore[attr-defined]
             else:
                 _m_loc = _mc[1]
-        _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
         if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
-            _sh_list = [i for i in _m_list if _strat_flags[i]]
             if len(_sh_list) < _min_mature:
                 _skip_shadow_immature = True
             elif len(_sh_list) < n_pool_act:
@@ -4015,7 +4019,16 @@ def step_aoba_model(
             t_pool_idx, s_pool_idx, n_pool_act = _cached_cohort
             pool._rotated_last_sync = False  # type: ignore[attr-defined]
         else:
-            pool_sel = select_teacher_indices(model.crm_distill, allow_sparse_warmup=True)
+            _kl_ood = model.rad_cache.get("_k_top_crm_sp")
+            _kl_s = int(_kl_ood) if (_kl_ood is not None and 0 < int(_kl_ood) < nz) else nz
+            _cwp_ood = (
+                atmos.rho_d[:_kl_s]
+                * atmos.dz_c[:_kl_s]
+                * (torch.clamp(atmos.q_c[:_kl_s], min=0.0) + torch.clamp(atmos.q_i[:_kl_s], min=0.0))
+            ).sum(dim=0)
+            pool_sel = select_teacher_indices(
+                model.crm_distill, allow_sparse_warmup=True, state_ood_score=_cwp_ood
+            )
             assert pool_sel is not None
             t_raw_pool, s_pool_idx = pool_sel
             prev_qrad_4d = (
@@ -10850,7 +10863,13 @@ def step_aoba_model(
                     and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
                 ):
                     _min_mature = min(16, max(n_pool_act // 2, 1))
-                    _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
+                    _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
+                    if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
+                        _m_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 or (not _strat_flags[i]))]
+                        _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
+                    else:
+                        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
+                        _sh_list = _m_list
                     _dev_loc = t_idx.device
                     if len(_m_list) < _min_mature:
                         _skip_immature_all = True
@@ -10862,9 +10881,7 @@ def step_aoba_model(
                             pool._m_loc_cache = (_m_key, _m_loc)  # type: ignore[attr-defined]
                         else:
                             _m_loc = _mc[1]
-                    _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
                     if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
-                        _sh_list = [i for i in _m_list if _strat_flags[i]]
                         if len(_sh_list) < _min_mature:
                             _skip_shadow_immature = True
                         elif len(_sh_list) < n_pool_act:
