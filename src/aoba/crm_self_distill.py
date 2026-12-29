@@ -151,11 +151,11 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 67  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 68  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
-_N_PROF_OUT = 10     # (d_temp_raw, d_qn_raw, d_qp_raw, logit_fc, logit_fi, d_u_raw, d_v_raw, logit_fcld, logit_ret, logit_fout_plume)
+_N_PROF_OUT = 11     # (0:d_temp_raw, 1:d_qn_raw, 2:d_qp_raw, 3:logit_fc, 4:logit_fi, 5:d_u_raw, 6:d_v_raw, 7:logit_fcld, 8:logit_sice_sed, 9:logit_fout_plume, 10:logit_fsed_off)
 _N_SCAL_OUT = 3      # (raw_ptot_frac, logit_fsnow, logit_fprec)
 
 
@@ -705,7 +705,8 @@ def apply_exact_conservation_closure(
     else:
         raw_prof_act = raw_prof
 
-    rp = raw_prof_act.permute(1, 2, 0).contiguous()  # [10, kl, N_out]
+    rp = raw_prof_act.permute(1, 2, 0).contiguous()  # [11, kl, N_out] (supports legacy 10-ch)
+    has_fsed_prof = int(rp.shape[0]) >= 11
     nz_c = kl
     dm = torch.clamp(rho_d * dz_c, min=1.0e-6)
     ex_safe = torch.clamp(exner, min=0.005)
@@ -908,27 +909,49 @@ def apply_exact_conservation_closure(
     f_fall = torch.sigmoid(rp[2])
     q_out_strat = f_fall * q_cond_tot
     q_cld = (1.0 - f_fall) * q_cond_tot
-    qc_new = q_cld * (1.0 - f_ice)
-    qi_new = q_cld * f_ice
+    qc_pre_sed = q_cld * (1.0 - f_ice)
+    qi_pre_sed = q_cld * f_ice
 
-    # Exact Markov upper bound of Teacher's clamp((q_sub - 2e-7)/2.8e-6, 0, 1) ramp with
-    # straight-through gradient flow so thin clouds supervise disp_k without relaxing forward zero guard.
-    f_cap_soft = torch.clamp(q_cld / 3.0e-6, min=0.0, max=1.0)
-    f_cap_hard = torch.where(q_cld > (2.0e-7 / 32.0), f_cap_soft, torch.zeros_like(f_cap_soft))
-    f_cld_cap = f_cap_soft + (f_cap_hard - f_cap_soft).detach()
-    f_cld_pred = f_cld_cap * torch.sigmoid(rp[7])
-
-    qp_avail = qp0 + q_out_strat + q_out_plume
-    qp_new = (1.0 - f_sed) * qp_avail
-    p_fall = dm * torch.clamp(qp_avail - qp_new, min=0.0)
-    p_fall_ice = dm * f_sed * (q_out_strat * f_ice + q_ice_plume)
+    f_sed_k = torch.sigmoid(raw_scal[:, 0].unsqueeze(0) + rp[10]) if has_fsed_prof else f_sed
+    qp_strat_avail = qp0 + q_out_strat
+    qp_new = (1.0 - f_sed_k) * qp_strat_avail + (1.0 - f_sed) * q_out_plume
+    p_fall = dm * (f_sed_k * qp_strat_avail + f_sed * q_out_plume)
+    p_fall_ice = dm * (f_sed_k * q_out_strat * f_ice + f_sed * q_ice_plume)
 
     # Exact enthalpy conservation for untagged single-scalar q_p: credit L_F0 strictly on falling ice.
     d_temp_lat_pre = (
-        C.L_V0 * ((qc_new + qi_new - qc0 - qi0) + q_out_strat + q_out_plume)
-        + C.L_F0 * ((qi_new - qi0) + p_fall_ice / dm)
+        C.L_V0 * ((qc_pre_sed + qi_pre_sed - qc0 - qi0) + q_out_strat + q_out_plume)
+        + C.L_F0 * ((qi_pre_sed - qi0) + p_fall_ice / dm)
     ) / C.CP_D
     t_base = t_pre + d_temp_trans + d_temp_lat_pre
+
+    # Exact mass- and enthalpy-conserving downward cloud-ice sedimentation (k -> k-1) via rp[8]
+    if nz_c >= 2:
+        s_ice = torch.sigmoid(rp[8, 1:])
+        dq_i_out_up = s_ice * qi_pre_sed[1:]
+        m_sed_i = dm[1:] * dq_i_out_up
+        z_row_i = torch.zeros_like(qi_pre_sed[:1])
+        dq_i_out = torch.cat([z_row_i, dq_i_out_up], dim=0)
+        dq_i_in = torch.cat([m_sed_i / dm[:-1], z_row_i], dim=0)
+    else:
+        dq_i_out = torch.zeros_like(qi_pre_sed)
+        dq_i_in = torch.zeros_like(qi_pre_sed)
+    dq_i_melt = (
+        torch.minimum(dq_i_in, (C.CP_D / C.L_F0) * torch.clamp(t_base - C.T_FREEZE, min=0.0))
+        if float(C.L_F0) > 1.0e-6
+        else torch.zeros_like(dq_i_in)
+    )
+    qc_new = qc_pre_sed + dq_i_melt
+    qi_new = torch.clamp(qi_pre_sed - dq_i_out, min=0.0) + torch.clamp(dq_i_in - dq_i_melt, min=0.0)
+    t_base = t_base - (C.L_F0 / C.CP_D) * dq_i_melt
+
+    # Exact Markov upper bound of Teacher's clamp((q_sub - 2e-7)/2.8e-6, 0, 1) ramp evaluated
+    # on post-sedimentation cloud condensate with straight-through gradient flow.
+    q_cld_post = qc_new + qi_new
+    f_cap_soft = torch.clamp(q_cld_post / 3.0e-6, min=0.0, max=1.0)
+    f_cap_hard = torch.where(q_cld_post > (2.0e-7 / 32.0), f_cap_soft, torch.zeros_like(f_cap_soft))
+    f_cld_cap = f_cap_soft + (f_cap_hard - f_cap_soft).detach()
+    f_cld_pred = f_cld_cap * torch.sigmoid(rp[7])
 
     # Top-down wet-bulb evaporation & Stefan melting
     eta_evap = torch.sigmoid(rp[0, kl - 1]).unsqueeze(0)
@@ -2583,6 +2606,9 @@ def _compute_distill_loss(
     k_top_crm: int | None = None,
     strat_mask: torch.Tensor | None = None,  # [B] bool/float unbiased spatially stratified mask
     f_ice_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw phase-fraction logit rp[4] for proper BCE loss
+    qi_in: torch.Tensor | None = None,             # [nz, B] pre-step q_i [kg kg^-1] for input-conditioned regime bias
+    qp_in: torch.Tensor | None = None,             # [nz, B] pre-step q_p [kg kg^-1] for input-conditioned regime bias
+    m_up_logit_both: torch.Tensor | None = None,   # [nz, 2*B] raw plume mass-flux logit rp[1] for smoothness
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Strictly proper MSE conditional-mean loss across both epistemic heads (no log1p/Huber Jensen bias)."""
     if pred_both is None:
@@ -2605,6 +2631,9 @@ def _compute_distill_loss(
         t_in_loc = t_in[:kl] if t_in is not None else None
         qsat_in_loc = qsat_in[:kl] if qsat_in is not None else None
         f_ice_logit_loc = f_ice_logit_both[:kl] if f_ice_logit_both is not None else None
+        qi_in_loc = qi_in[:kl] if qi_in is not None else None
+        qp_in_loc = qp_in[:kl] if qp_in is not None else None
+        m_up_logit_loc = m_up_logit_both[:kl] if m_up_logit_both is not None else None
     else:
         tp = tgt_p.permute(1, 2, 0).contiguous()  # [8, nz, B]
         ex_loc = exner
@@ -2614,6 +2643,9 @@ def _compute_distill_loss(
         t_in_loc = t_in
         qsat_in_loc = qsat_in
         f_ice_logit_loc = f_ice_logit_both
+        qi_in_loc = qi_in
+        qp_in_loc = qp_in
+        m_up_logit_loc = m_up_logit_both
 
     qv_tgt = torch.clamp(tp[1] - tp[3] - tp[4], min=0.0)
     t_tgt = (tp[0] * ex_loc) / (1.0 + C.RV_OVER_RD * qv_tgt)
@@ -2874,6 +2906,52 @@ def _compute_distill_loss(
             l_phase_bin = l_phase_bin + 0.5 * (ba_err.square() + bb_err.square())
         loss = loss + 2.5 * l_phase_bce + 4.0 * l_phase_bin
 
+    # Input-conditioned regime mean-bias losses (strictly conditioned on pre-step ctx_p, never targets)
+    if dm_loc is not None and (qi_in_loc is not None or qp_in_loc is not None):
+        dm2_reg = torch.cat([dm_loc, dm_loc], dim=1)
+        def _reg_bias_1d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float) -> torch.Tensor:
+            va, vb = v[:b_h], v[b_h:]
+            w_r = (w_s1 * mask_b) if strat_mask is not None else mask_b
+            w_sum = w_r.sum()
+            has_r = (w_sum >= 1.0).to(v.dtype)
+            inv_w = 1.0 / torch.clamp(w_sum, min=1.0)
+            ma = (va * w_r).sum() * inv_w
+            mb = (vb * w_r).sum() * inv_w
+            return has_r * 0.5 * ((ma * scale).square() + (mb * scale).square())
+        p_diff_reg = p_tot_p2 - p_tot_t2
+        if qi_in_loc is not None:
+            iwp_in_b = torch.clamp((dm_loc * qi_in_loc).sum(dim=0) * 1.0e3, min=0.0)
+            m_i_lo = (iwp_in_b < 20.0).to(tp.dtype)
+            m_i_hi = (iwp_in_b >= 20.0).to(tp.dtype)
+            iwp_diff_reg = torch.clamp((dm2_reg * pb_loc["q_i"]).sum(dim=0) * 1.0e3, min=0.0) - torch.cat(
+                [torch.clamp((dm_loc * tp[4]).sum(dim=0) * 1.0e3, min=0.0)] * 2, dim=0
+            )
+            loss = loss + 2.0 * (
+                _reg_bias_1d_sq(iwp_diff_reg, m_i_lo, 1.0 / 6.0)
+                + _reg_bias_1d_sq(iwp_diff_reg, m_i_hi, 1.0 / 6.0)
+                + _reg_bias_1d_sq(p_diff_reg, m_i_lo, 1.0 / 0.4)
+                + _reg_bias_1d_sq(p_diff_reg, m_i_hi, 1.0 / 2.0)
+            )
+        if qp_in_loc is not None:
+            rwp_in_b = torch.clamp((dm_loc * qp_in_loc).sum(dim=0) * 1.0e3, min=0.0)
+            m_r_lo = (rwp_in_b < 20.0).to(tp.dtype)
+            m_r_hi = (rwp_in_b >= 20.0).to(tp.dtype)
+            rwp_diff_reg = torch.clamp((dm2_reg * pb_loc["q_p"]).sum(dim=0) * 1.0e3, min=0.0) - torch.cat(
+                [torch.clamp((dm_loc * tp[2]).sum(dim=0) * 1.0e3, min=0.0)] * 2, dim=0
+            )
+            loss = loss + 1.5 * (
+                _reg_bias_1d_sq(p_diff_reg, m_r_lo, 1.0 / 0.4)
+                + _reg_bias_1d_sq(p_diff_reg, m_r_hi, 1.0 / 2.0)
+                + _reg_bias_1d_sq(rwp_diff_reg, m_r_lo, 1.0 / 10.0)
+                + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 30.0)
+            )
+
+    # Gentle vertical 2nd-difference smoothness penalty on plume mass-flux gate to suppress 2-dz checkerboards
+    if m_up_logit_loc is not None and nz_loc >= 4:
+        s_up_m = torch.sigmoid(m_up_logit_loc[: max(nz_loc - 1, 1)])
+        if int(s_up_m.shape[0]) >= 3:
+            loss = loss + 0.05 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
+
     with torch.no_grad():
         rmse_t = torch.sqrt(F.mse_loss(t_p2[:, :b_h], t_tgt))
         rmse_qn = torch.sqrt(F.mse_loss(qn_p2[:, :b_h], tp[1]))
@@ -3058,6 +3136,9 @@ def train_student_online(
             k_top_crm=state.k_top_crm,
             strat_mask=strat_i,
             f_ice_logit_both=p_both[:, 4, :].transpose(0, 1).contiguous(),
+            qi_in=qi_b,
+            qp_in=qp_b,
+            m_up_logit_both=p_both[:, 1, :].transpose(0, 1).contiguous(),
         )
 
         # Dead-zone range regularizer (zero pull toward sigmoid(0)=0.5; only bounds extreme logits)

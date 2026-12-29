@@ -8923,8 +8923,10 @@ kernel void crm_distill_closure_col(
     uint nz = uint(u_dim.x);
     uint N = uint(u_dim.y);
     bool is_soa = (u_dim.z & 1ul) != 0ul;
-    uint kl_raw = uint(u_dim.z >> 8ul);
+    uint kl_raw = uint((u_dim.z >> 8ul) & 0xFFul);
     uint kl = (kl_raw > 0u && kl_raw < nz) ? kl_raw : nz;
+    uint n_prof_u = uint((u_dim.z >> 16ul) & 0xFFul);
+    if (n_prof_u == 0u) n_prof_u = 10u;
     bool has_flux = (u_dim.w != 0ul);
     if (c >= N || nz == 0u) return;
 
@@ -8944,7 +8946,7 @@ kernel void crm_distill_closure_col(
     ulong N_u = ulong(N);
     ulong nz_u = ulong(nz);
     ulong c_u = ulong(c);
-    ulong rp_base = c_u * 10ul * nz_u;
+    ulong rp_base = c_u * ulong(n_prof_u) * nz_u;
     ulong rs_base = c_u * 3ul;
     ulong plane = nz_u * N_u;
 #define RP_LOAD(f_idx, k_idx) (is_soa ? raw_prof[(ulong(f_idx) * nz_u + ulong(k_idx)) * N_u + c_u] : raw_prof[rp_base + ulong(f_idx) * nz_u + ulong(k_idx)])
@@ -8953,7 +8955,8 @@ kernel void crm_distill_closure_col(
     float evap  = sfc_7[2ul * N_u + c_u];
     float tau_x = sfc_7[3ul * N_u + c_u];
     float tau_y = sfc_7[4ul * N_u + c_u];
-    float f_sed = aoba_sigmoid(raw_scal[rs_base + 0u]);
+    float f_sed_base_logit = raw_scal[rs_base + 0u];
+    float f_sed = aoba_sigmoid(f_sed_base_logit);
     float f_snw_sig = aoba_sigmoid(raw_scal[rs_base + 1u]);
     float f_prc_sig = aoba_sigmoid(raw_scal[rs_base + 2u]);
     float eta_evap = aoba_sigmoid(RP_LOAD(0u, kl - 1u));
@@ -9136,31 +9139,28 @@ kernel void crm_distill_closure_col(
         float f_fall = aoba_sigmoid(RP_LOAD(2u, k));
         float q_out_strat = f_fall * q_cond_tot;
         float q_cld = max(q_cond_tot - q_out_strat, 0.0f);
-        float qc_n = q_cld * (1.0f - f_ice);
-        float qi_n = q_cld * f_ice;
-        float f_cld_cap = (q_cld > (2.0e-7f / 32.0f)) ? clamp(q_cld / 3.0e-6f, 0.0f, 1.0f) : 0.0f;
-        float f_cld_k = f_cld_cap * aoba_sigmoid(RP_LOAD(7u, k));
+        float qc_pre_sed = q_cld * (1.0f - f_ice);
+        float qi_pre_sed = q_cld * f_ice;
 
-        float qp_avail = qp0 + q_out_strat + q_out_pl_cur;
-        float qp_n = (1.0f - f_sed) * qp_avail;
-        float p_fall_k = dm_k * max(qp_avail - qp_n, 0.0f);
-        float p_fall_ice_k = dm_k * f_sed * (q_out_strat * f_ice + q_ice_pl_cur);
+        float f_sed_k = (n_prof_u >= 11u) ? aoba_sigmoid(f_sed_base_logit + RP_LOAD(10u, k)) : f_sed;
+        float qp_strat_avail = qp0 + q_out_strat;
+        float qp_n = (1.0f - f_sed_k) * qp_strat_avail + (1.0f - f_sed) * q_out_pl_cur;
+        float p_fall_k = dm_k * (f_sed_k * qp_strat_avail + f_sed * q_out_pl_cur);
+        float p_fall_ice_k = dm_k * (f_sed_k * q_out_strat * f_ice + f_sed * q_ice_pl_cur);
 
-        float d_temp_lat_pre = (l_v0 * ((qc_n + qi_n - qc0 - qi0) + q_out_strat + q_out_pl_cur)
-                              + l_f0 * ((qi_n - qi0) + p_fall_ice_k * inv_dm_k)) / cp_d;
+        float d_temp_lat_pre = (l_v0 * ((qc_pre_sed + qi_pre_sed - qc0 - qi0) + q_out_strat + q_out_pl_cur)
+                              + l_f0 * ((qi_pre_sed - qi0) + p_fall_ice_k * inv_dm_k)) / cp_d;
         float t_base_k = t_pre + d_temp_tr + d_temp_lat_pre;
         float w_wb_k = dm_k * (max(qs_eq - qv_pre_ev, 0.0f) / gam_eq);
-        float w_evap_k = eta_evap * (1.0f - f_cld_k) * w_wb_k;
 
         out_prof[0u * plane + idx] = t_base_k;
         out_prof[1u * plane + idx] = p_fall_k;
         out_prof[2u * plane + idx] = qp_n;
         out_prof[3u * plane + idx] = qv_pre_ev;
-        out_prof[4u * plane + idx] = qc_n;
-        out_prof[5u * plane + idx] = qi_n;
-        out_prof[8u * plane + idx] = f_cld_k;
+        out_prof[4u * plane + idx] = qc_pre_sed;
+        out_prof[5u * plane + idx] = qi_pre_sed;
         out_prof[9u * plane + idx] = p_fall_ice_k;
-        out_prof[10u * plane + idx] = w_evap_k;
+        out_prof[10u * plane + idx] = w_wb_k;
 
         if (has_flux) {
             out_flux[0u * plane + idx] = q_tot_k;
@@ -9168,7 +9168,6 @@ kernel void crm_distill_closure_col(
             out_flux[7u * plane + idx] = q_out_strat;
             out_flux[8u * plane + idx] = p_fall_k;
             out_flux[10u * plane + idx] = t_eq;
-            out_flux[11u * plane + idx] = f_cld_k;
         }
 
         fq_below = fq_up_k;
@@ -9180,9 +9179,10 @@ kernel void crm_distill_closure_col(
         dq_det_pl_cur = dq_det_pl_next;
     }
 
-    // Pass 2 (top-down over 0..kl-1): wet-bulb evaporation, Stefan melting, exact enthalpy & theta_m update
+    // Pass 2 (top-down over 0..kl-1): downward cloud-ice sedimentation, wet-bulb evaporation, Stefan melting, exact enthalpy & theta_m update
     float p_down = 0.0f;
     float pi_down = 0.0f;
+    float m_sed_i_abv = 0.0f;
     for (int ki = int(kl) - 1; ki >= 0; --ki) {
         uint k = uint(ki);
         ulong idx = ulong(k) * N_u + c_u;
@@ -9194,10 +9194,26 @@ kernel void crm_distill_closure_col(
         float t_base_k = out_prof[0u * plane + idx];
         float pb = p_down + out_prof[1u * plane + idx];
         float pib = pi_down + out_prof[9u * plane + idx];
-        float w_evap_k = out_prof[10u * plane + idx];
         float qv_pre_ev = out_prof[3u * plane + idx];
-        float qc_n = out_prof[4u * plane + idx];
-        float qi_n = out_prof[5u * plane + idx];
+        float qc_pre_s = out_prof[4u * plane + idx];
+        float qi_pre_s = out_prof[5u * plane + idx];
+
+        float s_ice_k = (k > 0u) ? aoba_sigmoid(RP_LOAD(8u, k)) : 0.0f;
+        float dq_i_out = s_ice_k * qi_pre_s;
+        float dq_i_in = m_sed_i_abv * inv_dm_k;
+        m_sed_i_abv = dm_k * dq_i_out;
+        float dq_i_melt = (l_f0 > 1.0e-6f) ? min(dq_i_in, (cp_d / l_f0) * max(t_base_k - t_frz, 0.0f)) : 0.0f;
+        float qc_n = qc_pre_s + dq_i_melt;
+        float qi_n = max(qi_pre_s - dq_i_out, 0.0f) + max(dq_i_in - dq_i_melt, 0.0f);
+        t_base_k -= (l_f0 / cp_d) * dq_i_melt;
+        float q_cld_post = qc_n + qi_n;
+        float f_cld_cap = (q_cld_post > (2.0e-7f / 32.0f)) ? clamp(q_cld_post / 3.0e-6f, 0.0f, 1.0f) : 0.0f;
+        float f_cld_k = f_cld_cap * aoba_sigmoid(RP_LOAD(7u, k));
+        float w_evap_k = eta_evap * (1.0f - f_cld_k) * out_prof[10u * plane + idx];
+        out_prof[4u * plane + idx] = qc_n;
+        out_prof[5u * plane + idx] = qi_n;
+        out_prof[8u * plane + idx] = f_cld_k;
+        if (has_flux) out_flux[11u * plane + idx] = f_cld_k;
 
         float dm_evap = (pb > 1.0e-12f && w_evap_k > 1.0e-12f) ? ((pb * w_evap_k) / max(pb + w_evap_k, 1.0e-12f)) : 0.0f;
         float f_ice_p = (pb > 1.0e-12f) ? clamp(pib / max(pb, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
@@ -10902,7 +10918,9 @@ kernel void crm_ens_mean_unc_transpose(
     uint lid                        [[thread_position_in_threadgroup]])
 {
     uint B_c = uint(u_dim.x);
-    uint nz = uint(u_dim.y);
+    uint nz = uint(u_dim.y & 0xFFFFul);
+    uint n_prof = uint(u_dim.y >> 16ul);
+    if (n_prof == 0u) n_prof = 10u;
     uint N_tot = uint(u_dim.z);
     uint col_off = uint(u_dim.w);
 
@@ -10924,7 +10942,7 @@ kernel void crm_ens_mean_unc_transpose(
 
     for (uint fi = 0u; fi < 3u; ++fi) {
         uint f = w + fi * 4u;
-        if (f >= 10u) continue;
+        if (f >= n_prof) continue;
         for (uint k0 = 0u; k0 < nz; k0 += 32u) {
             uint k_len = min(32u, nz - k0);
             uint k_r = k0 + l;
@@ -10933,7 +10951,7 @@ kernel void crm_ens_mean_unc_transpose(
                 float mv = 0.0f;
                 float dv = 0.0f;
                 if (k_ok) {
-                    uint src_i = ((b_base + r) * 10u + f) * nz + k_r;
+                    uint src_i = ((b_base + r) * n_prof + f) * nz + k_r;
                     float a = pa[src_i];
                     float b = pb[src_i];
                     a = (isnan(a) || isinf(a)) ? 0.0f : a;
@@ -10972,7 +10990,7 @@ kernel void crm_ens_mean_unc_transpose(
             s_mean[dst_s + j] = a;
             u_scal += fabs(a - b);
         }
-        unc_out[col_g] = u_prof_sum / (10.0f * float(nz)) + u_scal * (1.0f / 3.0f);
+        unc_out[col_g] = u_prof_sum / (float(n_prof) * float(nz)) + u_scal * (1.0f / 3.0f);
     }
 }
 
@@ -15817,14 +15835,14 @@ def run_crm_ens_mean_unc_transpose_metal(
     unc_out: torch.Tensor,
     col_off: int,
 ) -> None:
-    B_c, _, nz = pa.shape
+    B_c, n_prof, nz = pa.shape
     N_tot = int(unc_out.shape[0])
     n_tg = (B_c + 31) // 32
     lib.crm_ens_mean_unc_transpose(
         pa.float().contiguous(), sa.float().contiguous(),
         pb.float().contiguous(), sb.float().contiguous(),
         p_mean_soa, s_mean, unc_out,
-        [B_c, nz, N_tot, int(col_off)],
+        [B_c, nz | ((n_prof & 0xFFFF) << 16), N_tot, int(col_off)],
         threads=(n_tg * 128,), group_size=(128,),
     )
 
@@ -16857,7 +16875,8 @@ def run_crm_distill_closure_metal(
     dtype = rho_d.dtype
     kl = nz if k_top_crm is None else max(1, min(int(k_top_crm), nz))
     kl_flag = 0 if kl >= nz else kl
-    flags_z = (1 if is_soa else 0) | (kl_flag << 8)
+    n_prof = int(raw_prof.shape[0] if is_soa else raw_prof.shape[1])
+    flags_z = (1 if is_soa else 0) | (kl_flag << 8) | ((n_prof & 0xFF) << 16)
     buoy_in = buoy_flux_sfc if buoy_flux_sfc is not None else torch.zeros_like(shf)
     morg_in = m_org if m_org is not None else torch.zeros_like(shf)
     sfc_7 = torch.stack([temp_sfc, shf, evap, tau_x, tau_y, buoy_in, morg_in], dim=0).contiguous()
