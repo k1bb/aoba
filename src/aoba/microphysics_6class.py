@@ -54,7 +54,7 @@ KK00_6C_SCALE_EXP: float = 1.27
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
 KK00_6C_ACCR_COEF: float = 1.00
 KK00_6C_ACCR_EXP: float = 0.65
-SUBGRID_DRH_6C_BASE: float = 0.042
+SUBGRID_DRH_6C_BASE: float = 0.060
 K_WBF_COEF: float = 2.2e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
 IMM_FREEZE_RATE: float = 8.5e-7

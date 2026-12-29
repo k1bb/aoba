@@ -61,7 +61,7 @@ N0_GRAUPEL: float = 4.0e6          # Marshall-Palmer intercept for graupel N_0g 
 
 A_FALL_RAIN: float = 842.0         # Fall-speed coefficient a_r [m^(1-b_r) s^-1]
 B_FALL_RAIN: float = 0.80          # Fall-speed exponent b_r [-]
-A_FALL_SNOW: float = 4.84          # Fall-speed coefficient a_s [m^(1-b_s) s^-1]
+A_FALL_SNOW: float = 6.2           # Fall-speed coefficient a_s [m^(1-b_s) s^-1]
 B_FALL_SNOW: float = 0.25          # Fall-speed exponent b_s [-]
 A_FALL_GRAUPEL: float = 94.5       # Fall-speed coefficient a_g [m^(1-b_g) s^-1]
 B_FALL_GRAUPEL: float = 0.50       # Fall-speed exponent b_g [-]
@@ -85,14 +85,14 @@ E_RC: float = 1.0                  # Collection efficiency of rain for cloud wat
 E_SC: float = 1.0                  # Collection efficiency of snow for cloud water [-]
 E_GC: float = 1.0                  # Collection efficiency of graupel for cloud water [-]
 E_RI: float = 1.0                  # Collection efficiency of rain for cloud ice [-]
-E_SI: float = 0.20                 # Collection efficiency of snow for cloud ice [-]
+E_SI: float = 0.35                 # Collection efficiency of snow for cloud ice [-]
 E_GI: float = 0.1                  # Collection efficiency of graupel for cloud ice [-]
 
 QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water q_co [kg kg^-1] (used if N_d <= 0)
-QI_AGGREG_THRESH: float = 8.0e-6   # Threshold cloud ice q_io [kg kg^-1]
+QI_AGGREG_THRESH: float = 2.0e-6   # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
-RATE_ICE_AGGREG: float = 4.0e-3    # Ice aggregation rate beta [s^-1]
-VT_CLOUD_ICE: float = 0.75         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
+RATE_ICE_AGGREG: float = 5.0e-3    # Ice aggregation rate beta [s^-1]
+VT_CLOUD_ICE: float = 1.10         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
 CLOUD_DROPLET_CONC_CM3: float = 60.0 # Cloud droplet number conc. N_d [cm^-3] (Tomita 2008 / Berry 1968; <=0 -> KR03)
 
 # Precipitating phase-partition temperature thresholds (KR03 Appendix B, p. 624)
