@@ -414,3 +414,72 @@ def test_plume_transport_preserves_f_bc_phil_in_clean_air() -> None:
     assert float(aero.q_bc[1, 0].item()) > 1.0e-11
     assert float(aero.f_bc_phil[1, 0].item()) > 0.85
 
+
+def test_wet_removal_edge_case_fixes_cpu_and_gpu() -> None:
+    """Verify trace plume dq_cond guard, full-evaporation release, and continuous f_cld cap across 1e-4."""
+    nz, nc, dt = 12, 3, 720.0
+    for dev in _DEVS:
+        dz, _, rho = _column(nz, nc, dev)
+        dm = rho * dz
+
+        # 1. Trace plume condensation (dq_cond_u = 1e-8 < 1e-6) yields zero scavenging
+        wf_tr = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+        wf_tr[1, :4] = 0.5 * dm[:4]
+        wf_tr[2, :4] = 0.5
+        wf_tr[3, :4] = 1.0e-8  # numerical trace condensation
+        wf_tr[4, :4] = 1.0e-8
+        q_in = torch.full((1, nz, nc), 1.0e-9, device=dev)
+        r_s = torch.full((1, nc), PLUME_R_SOLUBLE, device=dev)
+        q_p, wet_p = aerosol_plume_transport(q_in, rho, dz, wf_tr, r_s)
+        q_pr, wet_pr = _aerosol_plume_transport_core(q_in, rho, dz, wf_tr, r_s)
+        assert float(wet_p.abs().max().item()) == 0.0
+        assert torch.allclose(q_p, q_pr, rtol=1.0e-5, atol=1.0e-16)
+        assert torch.allclose(wet_p, wet_pr, rtol=1.0e-5, atol=1.0e-16)
+
+        # 2. Full evaporation (including tiny p_in = 1e-13) releases 100% of scavenged tracer in plume and rainout
+        wf_ev = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+        wf_ev[1, 3] = 0.5 * dm[3]
+        wf_ev[3, 3] = 1.0e-3
+        wf_ev[4, 3] = 5.0e-4
+        wf_ev[8, 4] = 1.0e-13  # tiny precip mass below 1e-12
+        wf_ev[9, 2] = 1.0e-2   # full evaporation below
+        q_ev, wet_ev = aerosol_plume_transport(q_in, rho, dz, wf_ev, r_s)
+        q_evr, wet_evr = _aerosol_plume_transport_core(q_in, rho, dz, wf_ev, r_s)
+        assert float(wet_ev.abs().max().item()) == 0.0
+        assert torch.allclose((q_ev * dm).sum(1), (q_in * dm).sum(1), rtol=2.0e-5, atol=1.0e-18)
+        assert torch.allclose(q_ev, q_evr, rtol=1.0e-5, atol=1.0e-16)
+        assert torch.allclose(wet_ev, wet_evr, rtol=1.0e-5, atol=1.0e-16)
+
+        wf_re = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+        wf_re[6, 5] = 2.0e-4
+        wf_re[7, 5] = 1.0e-5
+        wf_re[8, 5] = 1.0e-13  # tiny precip mass entering layer
+        wf_re[9, 5] = 1.0e-2   # full evaporation in same layer
+        wf_re[10] = 285.0
+        wf_re[11, 5] = 0.5
+        r_ph = torch.stack([torch.full((1, nc), x, device=dev) for x in (0.85, 0.75, 0.10)], dim=0)
+        c_zero = torch.zeros((2, 1), device=dev)
+        q_re, wet_re = aerosol_rainout(q_in, rho, dz, wf_re, r_ph, c_zero, dt)
+        q_rer, wet_rer = _aerosol_rainout_core(q_in, rho, dz, wf_re, r_ph, c_zero, dt)
+        assert float(wet_re.abs().max().item()) == 0.0
+        assert torch.allclose((q_re * dm).sum(1), (q_in * dm).sum(1), rtol=2.0e-5, atol=1.0e-18)
+        assert torch.allclose(q_re, q_rer, rtol=1.0e-5, atol=1.0e-16)
+        assert torch.allclose(wet_re, wet_rer, rtol=1.0e-5, atol=1.0e-16)
+
+        # 3. Continuous f_cld cap across 1e-4 threshold (no cliff jump)
+        wf_fc = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+        wf_fc[6, 5] = 2.0e-4
+        wf_fc[7, 5] = 5.0e-5
+        wf_fc[8, 5] = wf_fc[7, 5] * dm[5]
+        wf_fc[10] = 285.0
+        wf_fc[11, 5] = torch.tensor([1.1e-4, 0.9e-4, 1.0e-5], device=dev)
+        q_fc, wet_fc = aerosol_rainout(torch.ones((1, nz, nc), device=dev), rho, dz, wf_fc, r_ph, c_zero, dt)
+        q_fcr, wet_fcr = _aerosol_rainout_core(torch.ones((1, nz, nc), device=dev), rho, dz, wf_fc, r_ph, c_zero, dt)
+        assert torch.allclose(q_fc, q_fcr, rtol=1.0e-5, atol=1.0e-6)
+        assert torch.allclose(wet_fc, wet_fcr, rtol=1.0e-4, atol=1.0e-6)
+        # Strictly decreasing wet removal as f_cld crosses 1.1e-4 -> 0.9e-4 -> 1e-5
+        assert float(wet_fc[0, 0]) > float(wet_fc[0, 1]) > float(wet_fc[0, 2]) > 0.0
+        # No cliff jump at 1e-4: ratio wet(0.9e-4)/wet(1.1e-4) stays well below 1.0 (not jumping to ~10000x)
+        assert float(wet_fc[0, 1]) < float(wet_fc[0, 0]) * 1.05
+
+

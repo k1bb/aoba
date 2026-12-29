@@ -820,7 +820,7 @@ def _aerosol_plume_transport_core(
     p_fall, dq_evap = water_flux[8], water_flux[9]
     n_tr, nz = int(q.shape[0]), int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
-    fp = torch.where(dq_cond_u > 1.0e-12, torch.clamp(dq_out_u / torch.clamp(dq_cond_u, min=1.0e-12), 0.0, 1.0),
+    fp = torch.where(dq_cond_u > 1.0e-6, torch.clamp(dq_out_u / torch.clamp(dq_cond_u, min=1.0e-6), 0.0, 1.0),
                      torch.zeros_like(dq_cond_u))
     inv_t_span = 1.0 / max(float(C.T_FREEZE) - RAINOUT_T_ICE_K, 1.0e-3)
     f_ice_u = torch.where(
@@ -859,8 +859,15 @@ def _aerosol_plume_transport_core(
     for k in range(nz - 1, -1, -1):
         p = p + torch.clamp(p_fall[k], min=0.0)
         a = a + sc[:, k]
-        e = torch.minimum(torch.clamp(dq_evap[k], min=0.0) * dm[k], p)
-        rel = torch.where((p > 1.0e-12) & (a > 0.0), a * e / torch.clamp(p, min=1.0e-12), torch.zeros_like(a))
+        e_raw = torch.clamp(dq_evap[k], min=0.0) * dm[k]
+        e = torch.minimum(e_raw, p)
+        evap_active = (e_raw > 0.0) & (a > 0.0)
+        full_evap = (p <= 1.0e-12) | ((p - e) <= 1.0e-12)
+        rel = torch.where(
+            evap_active,
+            torch.where(full_evap, a, a * e / torch.clamp(p, min=1.0e-12)),
+            torch.zeros_like(a),
+        )
         chi[:, k] = chi[:, k] + rel / dm[k]
         a = a - rel
         p = p - e
@@ -916,10 +923,11 @@ def _aerosol_rainout_core(
     l_fit = rainout_cloud_water(t_cond)
     allow_prog = has_fcld and (str(RAINOUT_L_CLOUD_MODE).strip().lower() != "temperature")
     if allow_prog:
-        use_prog = (q_cond > 1.0e-12) & (f_cld > 1.0e-4)
+        has_prog_cld = (q_cond > 1.0e-12)
+        use_l_prog = has_prog_cld & (f_cld > 1.0e-4)
         l_prog = torch.clamp((rho_d * q_cond) / torch.clamp(f_cld, min=RAINOUT_FCLD_MIN), RAINOUT_L_MIN, RAINOUT_L_MAX)
-        l_cloud = torch.where(use_prog, l_prog, l_fit)
-        f_prec_cap = torch.where(use_prog, torch.clamp(f_cld, 0.0, 1.0), torch.ones_like(f_cld))
+        l_cloud = torch.where(use_l_prog, l_prog, l_fit)
+        f_prec_cap = torch.where(has_prog_cld, torch.clamp(f_cld, 0.0, 1.0), torch.ones_like(f_cld))
     else:
         l_cloud = l_fit
         f_prec_cap = torch.ones_like(q_cond)
@@ -934,7 +942,8 @@ def _aerosol_rainout_core(
     a = torch.zeros_like(chi[:, 0])
     for k in range(nz - 1, -1, -1):
         p_in = p + torch.clamp(p_fall[k], min=0.0)
-        e = torch.minimum(torch.clamp(dq_evap[k], min=0.0) * dm[k], p_in)
+        e_raw = torch.clamp(dq_evap[k], min=0.0) * dm[k]
+        e = torch.minimum(e_raw, p_in)
         p_mean = 0.5 * (p + p_in - e)
         fi_k = f_ice[k].unsqueeze(0)
         r = (1.0 - fi_k) * r_phase[0] + fi_k * r_phase[2]
@@ -943,7 +952,13 @@ def _aerosol_rainout_core(
         om_ew = -torch.expm1(-c * p_mean)
         lost = chi[:, k] * (r * f_in[k] * ew + om_ew)
         a = a + lost * dm[k]
-        rel = torch.where(p_in > 1.0e-12, a * e / torch.clamp(p_in, min=1.0e-12), torch.zeros_like(a))
+        evap_active = (e_raw > 0.0) & (a > 0.0)
+        full_evap = (p_in <= 1.0e-12) | ((p_in - e) <= 1.0e-12)
+        rel = torch.where(
+            evap_active,
+            torch.where(full_evap, a, a * e / torch.clamp(p_in, min=1.0e-12)),
+            torch.zeros_like(a),
+        )
         chi[:, k] = chi[:, k] - lost + rel / dm[k]
         a = a - rel
         p = p_in - e

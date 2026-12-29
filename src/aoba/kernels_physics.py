@@ -12924,7 +12924,7 @@ kernel void aerosol_plume_col(
         uint idx = k * nc + c;
         dmk[k] = max(rho_d[idx] * dz_c[idx], 1.0e-12f);
         float dqc = PF(3u, k);
-        fp[k] = (dqc > 1.0e-12f) ? clamp(PF(4u, k) / dqc, 0.0f, 1.0f) : 0.0f;
+        fp[k] = (dqc > 1.0e-6f) ? clamp(PF(4u, k) / dqc, 0.0f, 1.0f) : 0.0f;
         float t_up = PF(5u, k);
         f_ice_u[k] = (t_up > 100.0f) ? clamp((f_par.x - t_up) * inv_t_span, 0.0f, 1.0f) : 0.0f;
         for (uint t = 0u; t < n_tr; ++t) {
@@ -12976,9 +12976,10 @@ kernel void aerosol_plume_col(
         for (int k = int(nz) - 1; k >= 0; --k) {
             p += max(PF(8u, k), 0.0f);
             a += sc[t * 64u + uint(k)];
-            float e = min(max(PF(9u, k), 0.0f) * dmk[k], p);
-            if (p > 1.0e-12f && a > 0.0f) {
-                float rel = a * (e / p);
+            float e_raw = max(PF(9u, k), 0.0f) * dmk[k];
+            float e = min(e_raw, p);
+            if (e_raw > 0.0f && a > 0.0f) {
+                float rel = (p <= 1.0e-12f || (p - e) <= 1.0e-12f) ? a : (a * (e / p));
                 chi[t * 64u + uint(k)] += rel / dmk[k];
                 a -= rel;
             }
@@ -13026,15 +13027,17 @@ kernel void aerosol_rainout_col(
         float f_cld = has_fcld ? flux[11u * plane + idx] : 0.0f;
         float t_l = clamp(t_c - f_par2.x, f_par2.w, 0.0f);
         float l_fit = f_par.z * (1.0f + t_l * (f_par2.y + f_par2.z * t_l));
-        bool use_prog = has_fcld && (q_cond > 1.0e-12f) && (f_cld > 1.0e-4f);
+        bool has_prog_cld = has_fcld && (q_cond > 1.0e-12f);
+        bool use_l_prog = has_prog_cld && (f_cld > 1.0e-4f);
         float l_prog = clamp((rho_d[idx] * q_cond) / max(f_cld, f_par3.z), f_par3.x, f_par3.y);
-        float l_cloud = use_prog ? l_prog : l_fit;
-        float f_prec_cap = use_prog ? clamp(f_cld, 0.0f, 1.0f) : 1.0f;
+        float l_cloud = use_l_prog ? l_prog : l_fit;
+        float f_prec_cap = has_prog_cld ? clamp(f_cld, 0.0f, 1.0f) : 1.0f;
         float q_l = max(flux[7u * plane + idx], 0.0f) * rho_d[idx] / dt / l_cloud;
         float k_r = f_par.y + q_l;
         float f_in = min(q_l / k_r, f_prec_cap) * _aoba_neg_expm1_neg(k_r * dt);
         float p_in = p + max(flux[8u * plane + idx], 0.0f);
-        float e = min(max(flux[9u * plane + idx], 0.0f) * dm, p_in);
+        float e_raw = max(flux[9u * plane + idx], 0.0f) * dm;
+        float e = min(e_raw, p_in);
         float p_mean = 0.5f * (p + p_in - e);
         bool liq = t_c > f_par2.x;
         float f_ice = clamp((f_par2.x - t_c) * inv_t_span, 0.0f, 1.0f);
@@ -13049,7 +13052,9 @@ kernel void aerosol_rainout_col(
             float om_ew = _aoba_neg_expm1_neg(cp_arg);
             float lost = chi * (r * f_in * ew + om_ew);
             a[t] += lost * dm;
-            float rel = (p_in > 1.0e-12f) ? a[t] * (e / p_in) : 0.0f;
+            float rel = (e_raw > 0.0f && a[t] > 0.0f)
+                ? ((p_in <= 1.0e-12f || (p_in - e) <= 1.0e-12f) ? a[t] : (a[t] * (e / p_in)))
+                : 0.0f;
             q_io[ulong(t) * plane + idx] = chi - lost + rel / dm;
             a[t] -= rel;
         }
