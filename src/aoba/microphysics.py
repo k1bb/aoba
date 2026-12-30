@@ -527,7 +527,7 @@ RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effectiv
 RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effective radius [um]
 RE_ICE_MIN_UM: float = 20.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]
-INP_MIN_HET_M3: float = 1100.0       # Background heterogeneous INP floor [m^-3] (DeMott et al., 2016; McCluskey et al., 2018)
+INP_MIN_HET_M3: float = 2000.0       # Background heterogeneous INP floor [m^-3] (DeMott et al., 2016; McCluskey et al., 2018)
 # Physical upper-bound single-particle masses derived from RE_LIQ_MAX_UM & RE_ICE_MAX_UM (SSOT for n_c, n_i floors)
 M_MAX_DROP_KG: float = (4.0 * math.pi / 3.0) * 1000.0 * LIQ_DISP_KAPPA * ((RE_LIQ_MAX_UM * 1.0e-6) ** 3)
 M_MAX_ICE_KG: float = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * (((RE_ICE_MAX_UM * 1.0e-6) / 1.15) ** 3)

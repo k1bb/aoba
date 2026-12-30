@@ -49,17 +49,17 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (900) -> 1.25 km CRM (~95880).
-KK00_6C_SCALE_EXP: float = 1.27
+KK00_6C_SCALE_EXP: float = 1.36
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 1.45
+KK00_6C_ACCR_COEF: float = 1.65
 KK00_6C_ACCR_EXP: float = 0.65
 # Entrainment-buffered KK00 CDNC exponent at >=1 km CRM spacing (Wood, 2005; Gryspeerdt et al., 2019; Bellouin et al., 2020)
-KK00_6C_NC_EXP_CRM: float = -0.80
+KK00_6C_NC_EXP_CRM: float = -0.85
 SUBGRID_DRH_6C_BASE: float = 0.077
-K_WBF_COEF: float = 3.0e-5
+K_WBF_COEF: float = 4.2e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
-IMM_FREEZE_RATE: float = 1.7e-6
+IMM_FREEZE_RATE: float = 2.0e-6
 IMM_FREEZE_SLOPE: float = 0.40
 
 
