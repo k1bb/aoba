@@ -7986,7 +7986,7 @@ def step_aoba_model(
 
     u_cfl_cap = 320.0 if float(cfg.z_top) >= 68000.0 else 160.0
     _use_cg_hdyn = can_use_cuda_graph(atmos.rho_d.device)
-    _cad_u = 24 if _use_cg_hdyn else 12
+    _cad_u = 12
     _step_h_cnt = int(getattr(model, "step_count", 0))
     _u_samp = model.rad_cache.get("_u_max_hdyn_sample")
     _u_refreshed = False
@@ -8000,11 +8000,11 @@ def step_aoba_model(
         model.rad_cache["_u_max_hdyn_sample"] = _u_samp
         _u_refreshed = True
     if _u_samp is not None:
-        u_cfl_eff = min(u_cfl_cap, max(85.0, 1.08 * float(_u_samp[1])))
-        dt_adv_host = min(900.0, 1.32 * dc_min / u_cfl_eff)
+        u_cfl_eff = min(u_cfl_cap, max(85.0, 1.12 * float(_u_samp[1])))
+        dt_adv_host = min(900.0, 1.20 * dc_min / u_cfl_eff)
     else:
         u_cfl_ref = 140.0 if float(cfg.z_top) >= 68000.0 else 100.0
-        dt_adv_host = min(900.0, 1.32 * dc_min / u_cfl_ref)
+        dt_adv_host = min(900.0, 1.20 * dc_min / u_cfl_ref)
     if not bool(cfg.enable_superparam):
         # Vertical acoustic/buoyancy modes are implicit HEVI and RK3 vertical momentum advection is
         # locally CFL-bounded (`scvt_dynamics.py:906-930`); only throttle `dt_adv_host` when real
@@ -8062,7 +8062,7 @@ def step_aoba_model(
             for _hk in ("_cg_hw_nhdyn", "_cg_hw_nsub_full", "_cg_hw_nsub_trop", "_cg_hw_nsub_cfull", "_cg_hw_nsub_ctrop"):
                 model.rad_cache.pop(_hk, None)
             if nc >= 4096:
-                _nh_floor = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(min(900.0, 1.32 * float(dc_min) / _u_ref_full), 1.0)))) if bool(cfg.enable_superparam) else 1
+                _nh_floor = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(min(900.0, 1.20 * float(dc_min) / _u_ref_full), 1.0)))) if bool(cfg.enable_superparam) else 1
                 model.rad_cache["_cg_hw_nhdyn"] = _nh_floor
                 model.rad_cache["_cg_hw_nsub_full"] = _fct_floor(dt, _u_ref_full)
                 model.rad_cache["_cg_hw_nsub_trop"] = _fct_floor(dt, _u_ref_trop) if nz > 1 else _fct_floor(dt, _u_ref_full)
@@ -8071,10 +8071,15 @@ def step_aoba_model(
             model.rad_cache["_cg_hw_nhdyn"] = int(n_hdyn)
             model.rad_cache["_cg_hw_nhdyn_low_cnt"] = 0
         else:
+            _u_cfl_hys = min(u_cfl_cap, max(85.0, 1.10 * (u_cfl_eff if _u_samp is not None else u_cfl_ref)))
+            _n_hdyn_hys = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(min(900.0, 1.20 * dc_min / _u_cfl_hys), 1.0))))
             _low_cnt = int(model.rad_cache.get("_cg_hw_nhdyn_low_cnt", 0))
             if _u_refreshed:
-                _low_cnt += 1
-            if _low_cnt >= 4:
+                if _n_hdyn_hys < _prev_hw_nh:
+                    _low_cnt += 1
+                else:
+                    _low_cnt = 0
+            if _low_cnt >= 6:
                 model.rad_cache["_cg_hw_nhdyn"] = int(n_hdyn)
                 model.rad_cache["_cg_hw_nhdyn_low_cnt"] = 0
             else:
@@ -8291,7 +8296,7 @@ def step_aoba_model(
         low_cnt = int(model.rad_cache.get(lc_key, 0))
         if _u_refreshed:
             low_cnt += 1
-        if low_cnt >= 4:
+        if low_cnt >= 6:
             model.rad_cache[key] = int(val)
             model.rad_cache[lc_key] = 0
             return int(val)

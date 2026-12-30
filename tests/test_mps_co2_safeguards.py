@@ -313,3 +313,54 @@ def test_crm_dz_pointer_reuse_no_stale_cache() -> None:
     exp_cs = _scotti_cs_lam2(dz_s2, 1250.0, 1250.0, 0.18)
     rel_cs = float(((ws_sgs["cs_lam2"] - exp_cs).abs() / torch.clamp(exp_cs.abs(), min=1.0e-12)).max().item())
     assert rel_cs < 1.0e-6, f"Stale cs_lam2 detected: rel_err={rel_cs}"
+
+
+def test_host_rk3_cfl_margin_and_hysteresis_deadband() -> None:
+    """Verify host RK3 CFL margin (1.20 / 1.12), refresh cadence (12), and 10% / 6-sample hysteresis."""
+    import math
+    from pathlib import Path
+
+    src = Path("src/aoba/coupled_model.py").read_text(encoding="utf-8")
+    assert "_cad_u = 12\n" in src
+    assert "u_cfl_eff = min(u_cfl_cap, max(85.0, 1.12 * float(_u_samp[1])))" in src
+    assert "dt_adv_host = min(900.0, 1.20 * dc_min / u_cfl_eff)" in src
+    assert "dt_adv_host = min(900.0, 1.20 * dc_min / u_cfl_ref)" in src
+    assert "1.20 * float(dc_min) / _u_ref_full" in src
+    assert "1.32 * dc_min" not in src
+    assert "1.32 * float(dc_min)" not in src
+    assert "if _low_cnt >= 6:" in src
+    assert "if low_cnt >= 6:" in src
+
+    dc_min, dt, u_cap = 95300.0, 720.0, 320.0
+
+    def _step(cache: dict, u_max: float) -> int:
+        u_eff = min(u_cap, max(85.0, 1.12 * u_max))
+        nh = max(1, int(math.ceil(dt / max(min(900.0, 1.20 * dc_min / u_eff), 1.0))))
+        prev = int(cache.get("_cg_hw_nhdyn", 1))
+        if nh >= prev:
+            cache["_cg_hw_nhdyn"] = nh
+            cache["_cg_hw_nhdyn_low_cnt"] = 0
+            return nh
+        u_hys = min(u_cap, max(85.0, 1.10 * u_eff))
+        nh_hys = max(1, int(math.ceil(dt / max(min(900.0, 1.20 * dc_min / u_hys), 1.0))))
+        cnt = int(cache.get("_cg_hw_nhdyn_low_cnt", 0))
+        cnt = cnt + 1 if nh_hys < prev else 0
+        if cnt >= 6:
+            cache["_cg_hw_nhdyn"] = nh
+            cache["_cg_hw_nhdyn_low_cnt"] = 0
+            return nh
+        cache["_cg_hw_nhdyn_low_cnt"] = cnt
+        return prev
+
+    # Spike raises n_hdyn to 2 immediately; 135 m/s stays inside the 10% deadband and holds n_hdyn=2
+    cache: dict = {}
+    assert _step(cache, 150.0) == 2
+    for _ in range(10):
+        assert _step(cache, 135.0) == 2
+        assert cache["_cg_hw_nhdyn_low_cnt"] == 0
+    # Below 128.9 m/s requires 6 consecutive refreshes to step down from 2 -> 1
+    for i in range(1, 6):
+        assert _step(cache, 120.0) == 2
+        assert cache["_cg_hw_nhdyn_low_cnt"] == i
+    assert _step(cache, 120.0) == 1
+    assert cache["_cg_hw_nhdyn_low_cnt"] == 0
