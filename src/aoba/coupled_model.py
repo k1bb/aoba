@@ -8281,18 +8281,31 @@ def step_aoba_model(
         _dt_chem = float(dt)
         _nsub_chem_full = 1
         _nsub_chem_trop = 1
+    def _hyst_hw_nsub(key: str, val: int, floor_val: int) -> int:
+        prev_v = int(model.rad_cache.get(key, floor_val))
+        lc_key = f"{key}_low_cnt"
+        if int(val) >= prev_v:
+            model.rad_cache[key] = int(val)
+            model.rad_cache[lc_key] = 0
+            return int(val)
+        low_cnt = int(model.rad_cache.get(lc_key, 0))
+        if _u_refreshed:
+            low_cnt += 1
+        if low_cnt >= 4:
+            model.rad_cache[key] = int(val)
+            model.rad_cache[lc_key] = 0
+            return int(val)
+        model.rad_cache[lc_key] = low_cnt
+        return prev_v
+
     if _use_cg_hdyn and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device):
-        _nsub_adv_full = max(int(_nsub_adv_full), int(model.rad_cache.get("_cg_hw_nsub_full", 1)))
-        model.rad_cache["_cg_hw_nsub_full"] = _nsub_adv_full
-        _nsub_adv_trop = max(int(_nsub_adv_trop), int(model.rad_cache.get("_cg_hw_nsub_trop", 1)))
-        model.rad_cache["_cg_hw_nsub_trop"] = _nsub_adv_trop
+        _nsub_adv_full = _hyst_hw_nsub("_cg_hw_nsub_full", int(_nsub_adv_full), 1)
+        _nsub_adv_trop = _hyst_hw_nsub("_cg_hw_nsub_trop", int(_nsub_adv_trop), 1)
         if chem_phase == 3:
             _cfull_def = _fct_floor(_dt_chem, _u_ref_full) if (_pass_full_idx and nc >= 4096) else 1
             _ctrop_def = _fct_floor(_dt_chem, _u_ref_trop) if (_pass_trop_idx and nc >= 4096) else 1
-            _nsub_chem_full = max(int(_nsub_chem_full), int(model.rad_cache.get("_cg_hw_nsub_cfull", _cfull_def)))
-            model.rad_cache["_cg_hw_nsub_cfull"] = _nsub_chem_full
-            _nsub_chem_trop = max(int(_nsub_chem_trop), int(model.rad_cache.get("_cg_hw_nsub_ctrop", _ctrop_def)))
-            model.rad_cache["_cg_hw_nsub_ctrop"] = _nsub_chem_trop
+            _nsub_chem_full = _hyst_hw_nsub("_cg_hw_nsub_cfull", int(_nsub_chem_full), _cfull_def)
+            _nsub_chem_trop = _hyst_hw_nsub("_cg_hw_nsub_ctrop", int(_nsub_chem_trop), _ctrop_def)
     _want_ac_rms = bool(compute_diagnostics)
     has_u_xyz = atmos_mode in ("a", "ac")
     has_ac_rms = atmos_mode == "ac"

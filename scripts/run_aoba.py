@@ -5097,7 +5097,7 @@ def main() -> None:
         *CRM_SHADOW_KEYS,
         *RAD_SHADOW_KEYS,
     ]
-    shadow_stride_steps = max(int(cfg.rad_stride), 1)
+    shadow_stride_steps = max(int(round(6.0 * 3600.0 / float(cfg.dt_host))), int(cfg.rad_stride), 1)
     last_shadow_metrics: dict[str, float] = {}
     if shadow_csv is not None and (
         not shadow_csv.exists() or (start_year == 1 and resume_step_in_yr == 0 and not resumed_existing)
