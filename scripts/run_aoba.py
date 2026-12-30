@@ -2851,6 +2851,22 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         def _is_forcing_shifted(old_sig: Any) -> bool:
             return _is_ossp_forcing_shifted(old_sig, model.cfg)
 
+        def _crm_shift_min_replay() -> int:
+            pool_obj = getattr(model, "sparse_crm_pool", None)
+            if pool_obj is not None and getattr(pool_obj, "n_pool", 0) > 0:
+                n_pool_eff = int(pool_obj.n_pool)
+            else:
+                n_pool_eff = max(1, int(round(nc_new / max(int(getattr(model.cfg, "crm_distill_stride", 1)), 1))))
+            tea_str_eff = (
+                max(1, int(getattr(model.cfg, "async_teacher_stride", 1)))
+                if bool(getattr(model.cfg, "enable_async_teacher", True))
+                else 1
+            )
+            steps_per_day = max(1.0, 86400.0 / max(float(getattr(model.cfg, "dt_host", 720.0)), 1.0))
+            cols_per_day = max(1.0, float(n_pool_eff) * (steps_per_day / float(tea_str_eff)) * 0.78)
+            cap_quarter = max(int(model.crm_distill.replay.capacity) // 4, 1024)
+            return int(min(8192, cap_quarter, max(1024, int(round(7.0 * cols_per_day)))))
+
         if ckpt.get("crm_distill") is not None and getattr(model, "crm_distill", None) is not None:
             ck_cd = ckpt["crm_distill"]
             from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER
@@ -2879,9 +2895,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.crm_distill.ema_loss = 0.5
                     model.crm_distill.ema_val_rmse_thm = 0.55
                     model.crm_distill.ema_val_rmse_qn = 1.0e-4
-                    model.crm_distill.min_replay_override = min(
-                        8192, max(int(model.crm_distill.replay.capacity) // 4, 2048)
-                    )
+                    model.crm_distill.min_replay_override = _crm_shift_min_replay()
                 else:
                     print(
                         f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
@@ -2919,12 +2933,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             model.crm_distill.ema_loss = 0.5
                             model.crm_distill.ema_val_rmse_thm = 0.55
                             model.crm_distill.ema_val_rmse_qn = 1.0e-4
-                            model.crm_distill.min_replay_override = min(
-                                8192, max(int(model.crm_distill.replay.capacity) // 4, 2048)
-                            )
+                            _crm_ovr = _crm_shift_min_replay()
+                            model.crm_distill.min_replay_override = _crm_ovr
                             print(
                                 f"  [OSSP Physics Shift] CRM parameters changed ({', '.join(_crm_changed[:8])}): "
-                                "retained warm weights, flushed stale replay/opt state, deferred AdamW until replay >= 8192, "
+                                f"retained warm weights, flushed stale replay/opt state, deferred AdamW until replay >= {_crm_ovr}, "
                                 "and switched to moderate adaptation LR.",
                                 flush=True,
                             )

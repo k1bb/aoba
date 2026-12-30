@@ -3257,6 +3257,66 @@ def test_train_student_online_honors_min_replay_override() -> None:
     assert st.min_replay_override == 0, "Should reset min_replay_override to 0 after triggering"
 
 
+def test_train_student_online_small_pool_and_lower_override() -> None:
+    """Verify throughput-scaled override can lower min_replay and b_fresh<=8 unlocks at 1024."""
+    from aoba.crm_self_distill import init_crm_self_distill_state, train_student_online
+
+    nz, n_cells = 8, 64
+    dev = torch.device("cpu")
+
+    def _make_batch(st_obj, b: int):
+        d_in = int(st_obj.replay.d_in)
+        x = torch.zeros((b, d_in), device=dev)
+        cp = torch.zeros((b, 10, nz), device=dev)
+        cp[:, 0, :] = 1.0
+        cp[:, 1, :] = 200.0
+        cp[:, 2, :] = 0.95
+        cp[:, 3, :] = 300.0
+        cp[:, 4, :] = 5.0e-3
+        cs = torch.zeros((b, 7), device=dev)
+        cs[:, 0] = 290.0
+        tp = torch.zeros((b, 8, nz), device=dev)
+        tp[:, 0, :] = 300.0
+        tp[:, 1, :] = 5.0e-3
+        ts = torch.zeros((b, 3), device=dev)
+        return x, cp, cs, tp, ts
+
+    # Case 1: explicit override=1024 lowers post-warmup gate from 2048 to 1024 (b_fresh > 8)
+    st1 = init_crm_self_distill_state(
+        n_cells=n_cells, nz=nz, device=dev,
+        stride=4, warmup_steps=4, dwell_steps=4, hidden_dim=32, replay_size=4096,
+    )
+    st1.steps_seen = st1.warmup_steps + 1200
+    st1.grad_updates = 10
+    st1.ema_val_rmse_thm = 0.55
+    st1.min_replay_override = 1024
+    train_student_online(st1, *_make_batch(st1, 1008), dt=720.0, n_grad_steps=1, batch_size=32)
+    assert st1.replay.size == 1008
+    assert st1.grad_updates == 10
+    assert st1.min_replay_override == 1024
+    train_student_online(st1, *_make_batch(st1, 16), dt=720.0, n_grad_steps=1, batch_size=32)
+    assert st1.replay.size == 1024
+    assert st1.grad_updates == 11
+    assert st1.min_replay_override == 0
+
+    # Case 2: sparse pool (b_fresh=4 <= 8) with min_replay_override=0 unlocks at 1024
+    st2 = init_crm_self_distill_state(
+        n_cells=n_cells, nz=nz, device=dev,
+        stride=4, warmup_steps=4, dwell_steps=4, hidden_dim=32, replay_size=4096,
+    )
+    st2.steps_seen = st2.warmup_steps + 1200
+    st2.grad_updates = 10
+    st2.ema_val_rmse_thm = 0.55
+    st2.min_replay_override = 0
+    # Pre-fill 1020 rows directly in replay to test b_fresh=4 boundary cheaply
+    st2.replay.push(*_make_batch(st2, 1020))
+    assert st2.replay.size == 1020
+    # Pushing b_fresh=4 reaches 1024 and unlocks AdamW immediately
+    train_student_online(st2, *_make_batch(st2, 4), dt=720.0, n_grad_steps=1, batch_size=32)
+    assert st2.replay.size == 1024
+    assert st2.grad_updates == 11
+
+
 def test_pack_teacher_targets_density_consistent_water() -> None:
     """Verify rho_post/rho_pre rescaling preserves exact column water and q_c + q_i <= q_n."""
     from aoba.crm_self_distill import pack_teacher_context_and_targets

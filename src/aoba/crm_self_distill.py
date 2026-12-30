@@ -3155,12 +3155,15 @@ def train_student_online(
     )
     # On restart resume (`steps_seen >= warmup_steps`), refill the empty GPU replay buffer with
     # globally diverse teacher samples before running AdamW updates on pretrained weights.
-    min_replay = 2048 if (state.steps_seen >= state.warmup_steps and state.replay.capacity >= 4096) else 64
+    if state.steps_seen >= state.warmup_steps and state.replay.capacity >= 4096:
+        min_replay = 1024 if b_fresh <= 8 else 2048
+    else:
+        min_replay = 64
     if state.steps_seen < state.warmup_steps and state.replay.capacity >= 16384 and state.n_cells >= 10240 and b_fresh <= 64:
         min_replay = max(min_replay, 1024)
     ovr = int(getattr(state, "min_replay_override", 0))
-    if ovr > min_replay:
-        min_replay = min(ovr, max(int(state.replay.capacity) // 2, min_replay))
+    if ovr > 0:
+        min_replay = min(max(ovr, 64), max(int(state.replay.capacity) // 2, 64))
     if state.replay.size < min_replay:
         return
     if ovr > 0:
