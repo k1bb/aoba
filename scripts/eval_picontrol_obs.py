@@ -654,11 +654,11 @@ def evaluate_run(
     so_o = wet_o & (lat_o >= -78) & (lat_o <= -65)
     print(f"  WP tau_x (120-160E)         : {np.nanmean(taux_m[:, wp_a]):+.4f} Pa (|tau_x|={np.nanmean(np.abs(taux_m[:, wp_a])):.4f} Pa, obs ~0.02-0.05)")
     if "u_zonal" in g and "pres" in g:
-        u3 = np.asarray(g["u_zonal"][:])[cal_idx]
-        p3 = np.asarray(g["pres"][:])[cal_idx]
-        p_prof = np.nanmean(p3[:, :, ep_a], axis=(0, 2)) / 100.0
+        p_m0 = np.asarray(g["pres"][int(cal_idx[0]), :, :])
+        p_prof = np.nanmean(p_m0[:, ep_a], axis=1) / 100.0
         k250 = int(np.argmin(np.abs(p_prof - 250.0)))
-        print(f"  Walker u250 (p={p_prof[k250]:.0f} hPa)   : EP={np.nanmean(u3[:, k250, ep_a]):+.2f} m/s (obs >0), WP={np.nanmean(u3[:, k250, wp_a]):+.2f} m/s")
+        u250 = np.asarray(g["u_zonal"][:, k250, :])[cal_idx]
+        print(f"  Walker u250 (p={p_prof[k250]:.0f} hPa)   : EP={np.nanmean(u250[:, ep_a]):+.2f} m/s (obs >0), WP={np.nanmean(u250[:, wp_a]):+.2f} m/s")
     so_asr_obs = float(np.nanmean(asr_obs_ann[(lat_cer >= -70) & (lat_cer <= -50), :]))
     print(f"  SO (50-70S) ASR             : MOD={np.nanmean(asr_m[:, so_a]):6.2f}  OBS={so_asr_obs:6.2f} W/m2 | AntShelf HBL_JAS={np.nanmean(hbl_m[6:9, so_o]):5.1f} m | HBL_DJF={np.nanmean(hbl_m[[11,0,1]][:, so_o]):5.1f} m")
 
