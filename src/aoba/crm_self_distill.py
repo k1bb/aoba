@@ -2567,8 +2567,9 @@ def _select_hybrid_teacher_indices(
     teach_mask[teacher_idx] = True
     n_stud = n_cells - int(teacher_idx.numel())
     if n_stud > 0:
-        # Fixed-shape topk avoids dynamic-shape torch.nonzero CPU-GPU synchronization
-        _, student_idx = torch.topk((~teach_mask).to(torch.int8), k=n_stud, largest=True, sorted=False)
+        # Radix sort avoids slow topk(k=n_cells-n_teach) and dynamic-shape torch.nonzero CPU-GPU sync
+        _, _ord = torch.sort(teach_mask.to(torch.uint8), stable=False)
+        student_idx = _ord[:n_stud]
     else:
         student_idx = torch.empty((0,), device=teacher_idx.device, dtype=torch.int64)
     return teacher_idx, student_idx

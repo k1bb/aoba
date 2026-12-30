@@ -843,7 +843,6 @@ class LightningSelfDistillState:
     all_res_ptr: int = 0
     all_res_seen: int = 0
     all_res_stride: int = 1
-    all_ptr_gpu: torch.Tensor | None = None
     all_res_ptr_gpu: torch.Tensor | None = None
     all_res_size_gpu: torch.Tensor | None = None
     all_res_seen_gpu: torch.Tensor | None = None
@@ -1743,7 +1742,19 @@ def step_ossp_distilled_lightning(
                         if is_post_wup
                         else 0.0
                     )
-                    warmup_alpha_t = torch.tensor(warmup_alpha_val, device=dev, dtype=dtype)
+                    _wa_buf = getattr(distill_state, "_warmup_alpha_buf", None)
+                    if (
+                        not isinstance(_wa_buf, torch.Tensor)
+                        or _wa_buf.device != dev
+                        or _wa_buf.dtype != dtype
+                    ):
+                        _wa_buf = torch.tensor(warmup_alpha_val, device=dev, dtype=dtype)
+                        distill_state._warmup_alpha_buf = _wa_buf  # type: ignore[attr-defined]
+                        distill_state._warmup_alpha_val = warmup_alpha_val  # type: ignore[attr-defined]
+                    elif getattr(distill_state, "_warmup_alpha_val", None) != warmup_alpha_val:
+                        _wa_buf.fill_(warmup_alpha_val)
+                        distill_state._warmup_alpha_val = warmup_alpha_val  # type: ignore[attr-defined]
+                    warmup_alpha_t = _wa_buf
                     area_w = area_cell.to(device=dev, dtype=dtype)
 
                     def _ossp_stu_lt_only_cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -2614,7 +2625,19 @@ def step_ossp_distilled_lightning(
                     if is_post_wup
                     else 0.0
                 )
-                warmup_alpha_t = torch.tensor(warmup_alpha_val, device=dev, dtype=dtype)
+                _wa_buf = getattr(distill_state, "_warmup_alpha_buf", None)
+                if (
+                    not isinstance(_wa_buf, torch.Tensor)
+                    or _wa_buf.device != dev
+                    or _wa_buf.dtype != dtype
+                ):
+                    _wa_buf = torch.tensor(warmup_alpha_val, device=dev, dtype=dtype)
+                    distill_state._warmup_alpha_buf = _wa_buf  # type: ignore[attr-defined]
+                    distill_state._warmup_alpha_val = warmup_alpha_val  # type: ignore[attr-defined]
+                elif getattr(distill_state, "_warmup_alpha_val", None) != warmup_alpha_val:
+                    _wa_buf.fill_(warmup_alpha_val)
+                    distill_state._warmup_alpha_val = warmup_alpha_val  # type: ignore[attr-defined]
+                warmup_alpha_t = _wa_buf
                 area_w = area_cell.to(device=dev, dtype=dtype)
 
                 def _ossp_stu_lt_cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:

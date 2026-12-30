@@ -2294,6 +2294,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
                 model.lightning_distill.ema_loss = 1.5
                 model.lightning_distill.ema_val_corr = 0.0
+                model.lightning_distill.all_res_ptr_gpu = None
+                model.lightning_distill.all_res_size_gpu = None
+                model.lightning_distill.all_res_seen_gpu = None
                 if getattr(model.lightning_distill, "ema_loss_gpu", None) is not None:
                     model.lightning_distill.ema_loss_gpu.fill_(1.5)
                     if getattr(model.lightning_distill, "ema_loss_valid_gpu", None) is not None:
@@ -2356,6 +2359,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 for _sk in ("all_ptr", "all_size", "all_ring_size", "all_res_size", "all_res_ptr", "all_res_seen"):
                     if _sk in ck_ld:
                         setattr(model.lightning_distill, _sk, int(ck_ld.get(_sk, 0)))
+                model.lightning_distill.all_res_ptr_gpu = None
+                model.lightning_distill.all_res_size_gpu = None
+                model.lightning_distill.all_res_seen_gpu = None
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:

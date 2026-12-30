@@ -4535,7 +4535,7 @@ def step_aoba_model(
                     replay_size=int(cfg.crm_distill_replay_size),
                 )
             rad_sel = None
-            if use_rad_distill and model.rad_distill is not None:
+            if (not has_pool) and use_rad_distill and model.rad_distill is not None:
                 from aoba.crm_self_distill import (
                     evaluate_rad_shadow_on_teachers,
                     extract_rad_distill_features,
