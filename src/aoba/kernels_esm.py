@@ -5457,7 +5457,7 @@ def run_microphysics_6class_metal(
     kk00_nc_exp: float = -1.79,
     subgrid_rh_halfwidth: float = 0.0,
     f_scale_mp: float = -1.0,
-    inp_min_het_m3: float = 3000.0,
+    inp_min_het_m3: float = 1100.0,
     k_wbf_coef: float = 2.2e-5,
     imm_freeze_rate: float = 2.0e-6,
     imm_freeze_slope: float = 0.45,

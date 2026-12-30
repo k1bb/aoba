@@ -55,11 +55,11 @@ KK00_6C_SCALE_EXP: float = 1.27
 KK00_6C_ACCR_COEF: float = 1.45
 KK00_6C_ACCR_EXP: float = 0.65
 # Entrainment-buffered KK00 CDNC exponent at >=1 km CRM spacing (Wood, 2005; Gryspeerdt et al., 2019; Bellouin et al., 2020)
-KK00_6C_NC_EXP_CRM: float = -1.15
-SUBGRID_DRH_6C_BASE: float = 0.074
-K_WBF_COEF: float = 2.6e-5
+KK00_6C_NC_EXP_CRM: float = -0.80
+SUBGRID_DRH_6C_BASE: float = 0.077
+K_WBF_COEF: float = 3.0e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
-IMM_FREEZE_RATE: float = 1.3e-6
+IMM_FREEZE_RATE: float = 1.7e-6
 IMM_FREEZE_SLOPE: float = 0.40
 
 

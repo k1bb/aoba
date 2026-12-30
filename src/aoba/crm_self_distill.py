@@ -3178,15 +3178,13 @@ def train_student_online(
     if n_steps <= 0:
         return
 
-    # Adaptive continual-learning LR: keep high during Month-1 convergence/OOD shifts, 10x lower in steady state
+    # Adaptive continual-learning LR: keep high during Month-1 convergence/OOD shifts, 0.25x floor in steady state
     if state.steps_seen < state.warmup_steps + 1200 or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
         target_lr = state.base_lr
-    elif state.steps_seen < max(state.warmup_steps + 3600, 3600) or state.ema_val_rmse_thm > 0.40:
+    elif state.steps_seen < max(state.warmup_steps + 3600, 3600) or state.ema_val_rmse_thm > 0.35:
         target_lr = 0.5 * state.base_lr
-    elif state.ema_val_rmse_thm > 0.25:
-        target_lr = 0.25 * state.base_lr
     else:
-        target_lr = 0.10 * state.base_lr
+        target_lr = 0.25 * state.base_lr
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     state.net.train()

@@ -3481,7 +3481,7 @@ def test_select_teacher_indices_teacher_stride_scaling() -> None:
 
 
 def test_crm_steady_state_lr_decay_and_ood_recovery() -> None:
-    """Verify steady-state LR drops to 0.10*base_lr when RMSE<0.25 and recovers to 1.0*base_lr on OOD spike."""
+    """Verify steady-state LR drops to 0.25*base_lr when RMSE<0.35 and recovers to 1.0*base_lr on OOD spike."""
     from aoba.crm_self_distill import init_crm_self_distill_state, train_student_online
 
     nz, n_cells = 8, 64
@@ -3509,11 +3509,11 @@ def test_crm_steady_state_lr_decay_and_ood_recovery() -> None:
     st.steps_seen = 5000
     st.ema_val_rmse_thm = 0.20
     train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
-    assert abs(float(st._last_lr) - 0.10 * float(st.base_lr)) < 1.0e-9
-
-    st.ema_val_rmse_thm = 0.30
-    train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
     assert abs(float(st._last_lr) - 0.25 * float(st.base_lr)) < 1.0e-9
+
+    st.ema_val_rmse_thm = 0.45
+    train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
+    assert abs(float(st._last_lr) - 0.50 * float(st.base_lr)) < 1.0e-9
 
     st.ema_val_rmse_thm = 0.80
     train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
