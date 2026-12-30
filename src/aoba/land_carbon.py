@@ -107,7 +107,7 @@ PHI_N_EMA_DAYS: float = 15.0       # Smoothing timescale for N sufficiency facto
 FIRE_DI_MAX: float = 5000.0        # Nesterov dryness index saturation cap [K^2]
 FIRE_DI_K: float = 3.0e-4          # Fire danger index FDI = 1 - exp(-k * DI) [K^-2]
 FIRE_FUEL_MIN_KGC: float = 0.12    # Minimum litter fuel load required to sustain fire [kg C m^-2]
-FIRE_IGNIT_EFF: float = 0.18       # Effective natural dry-fuel ignition efficiency per total CG flash (Pfeiffer et al., 2013; Thonicke et al., 2010) [-]
+FIRE_IGNIT_EFF: float = 0.205      # Effective natural dry-fuel ignition efficiency per total CG flash (Pfeiffer et al., 2013; Thonicke et al., 2010) [-]
 FIRE_CG_EMA_DAYS: float = 2.0      # Multi-day smoldering holdover / dry-lightning ignition EMA timescale [days]
 FIRE_MAX_DURATION_MIN: float = 241.0  # Max unsuppressed SPITFIRE fire duration [min] (Thonicke et al., 2010, Eq. 14)
 FIRE_BG_CG_FLASH_M2S: float = 1.5e-14  # Fallback global mean CG flash density when lightning module disabled [fl m^-2 s^-1]

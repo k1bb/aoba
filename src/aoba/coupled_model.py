@@ -319,9 +319,9 @@ class AOBAConfig:
     enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
-    crm_distill_stride: int = 10241          # Teacher column stride (N_pool=4 at glevel=6; auto-scaled across glevels)
+    crm_distill_stride: int = 3414           # Teacher column stride (N_pool=12 at glevel=6; auto-scaled across glevels)
     crm_distill_warmup_steps: int = 24       # Initial 100%-CRM warmup steps before activating student inference
-    crm_distill_dwell_steps: int = 60        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
+    crm_distill_dwell_steps: int = 15        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_async_teacher_crm: bool = True    # Overlap OSSP 3D Teacher CRM execution on a dedicated CUDA stream with host integration

@@ -3480,6 +3480,46 @@ def test_select_teacher_indices_teacher_stride_scaling() -> None:
     assert not torch.equal(t3_0, t3_12)
 
 
+def test_crm_steady_state_lr_decay_and_ood_recovery() -> None:
+    """Verify steady-state LR drops to 0.10*base_lr when RMSE<0.25 and recovers to 1.0*base_lr on OOD spike."""
+    from aoba.crm_self_distill import init_crm_self_distill_state, train_student_online
+
+    nz, n_cells = 8, 64
+    dev = torch.device("cpu")
+    st = init_crm_self_distill_state(
+        n_cells=n_cells, nz=nz, device=dev,
+        stride=4, warmup_steps=4, dwell_steps=4, hidden_dim=32, replay_size=1024,
+    )
+    d_in = int(st.replay.d_in)
+    x = torch.zeros((64, d_in), device=dev)
+    cp = torch.zeros((64, 10, nz), device=dev)
+    cp[:, 0, :] = 1.0
+    cp[:, 1, :] = 200.0
+    cp[:, 2, :] = 0.95
+    cp[:, 3, :] = 300.0
+    cp[:, 4, :] = 5.0e-3
+    cs = torch.zeros((64, 7), device=dev)
+    cs[:, 0] = 290.0
+    tp = torch.zeros((64, 8, nz), device=dev)
+    tp[:, 0, :] = 300.0
+    tp[:, 1, :] = 5.0e-3
+    ts = torch.zeros((64, 3), device=dev)
+    st.replay.push(x.repeat(10, 1)[:600], cp.repeat(10, 1, 1)[:600], cs.repeat(10, 1)[:600], tp.repeat(10, 1, 1)[:600], ts.repeat(10, 1)[:600])
+
+    st.steps_seen = 5000
+    st.ema_val_rmse_thm = 0.20
+    train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
+    assert abs(float(st._last_lr) - 0.10 * float(st.base_lr)) < 1.0e-9
+
+    st.ema_val_rmse_thm = 0.30
+    train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
+    assert abs(float(st._last_lr) - 0.25 * float(st.base_lr)) < 1.0e-9
+
+    st.ema_val_rmse_thm = 0.80
+    train_student_online(st, x, cp, cs, tp, ts, dt=720.0, n_grad_steps=1, batch_size=32)
+    assert abs(float(st._last_lr) - float(st.base_lr)) < 1.0e-9
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()
