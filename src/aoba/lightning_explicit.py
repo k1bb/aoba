@@ -843,6 +843,10 @@ class LightningSelfDistillState:
     all_res_ptr: int = 0
     all_res_seen: int = 0
     all_res_stride: int = 1
+    all_ptr_gpu: torch.Tensor | None = None
+    all_res_ptr_gpu: torch.Tensor | None = None
+    all_res_size_gpu: torch.Tensor | None = None
+    all_res_seen_gpu: torch.Tensor | None = None
     act_ptr: int = 0
     act_size: int = 0
     act_ptr_gpu: torch.Tensor | None = None
@@ -873,6 +877,13 @@ class LightningSelfDistillState:
 
     def sync_cpu_metrics(self) -> None:
         """Pull GPU scalar EMAs into CPU diagnostics only at log/checkpoint boundaries."""
+        if self.all_res_ptr_gpu is not None:
+            self.all_res_ptr = int(self.all_res_ptr_gpu.detach().cpu().item())
+        if self.all_res_size_gpu is not None:
+            self.all_res_size = int(self.all_res_size_gpu.detach().cpu().item())
+            self.all_size = int(self.all_ring_size) + int(self.all_res_size)
+        if self.all_res_seen_gpu is not None:
+            self.all_res_seen = int(self.all_res_seen_gpu.detach().cpu().item())
         if (
             self.ema_loss_gpu is not None
             and self.ema_loss_valid_gpu is not None
@@ -1154,7 +1165,7 @@ def _push_all_lightning_dual(
     res_cap = max(cap - ring_cap, 0)
     if b > 128 and distill_state.all_ring_size >= 2048:
         sub_stride = _pick_coprime_stride(b)
-        sub_off = int(distill_state.all_res_seen % b)
+        sub_off = int((distill_state.all_ptr + distill_state.steps_seen) % b)
         sub_idx = _replay_stride_indices(sub_off, sub_stride, 128, b, dev)
         x_t = x_t.index_select(0, sub_idx)
         hit_t = hit_t.index_select(0, sub_idx)
@@ -1203,45 +1214,76 @@ def _push_all_lightning_dual(
     distill_state.all_ptr = (w0 + n_ring) % ring_cap
     distill_state.all_ring_size = min(ring_cap, int(distill_state.all_ring_size) + n_ring)
 
-    res_cand_m = all_valid_t[n_ring:] > 0.5
-    n_res_cand = int(res_cand_m.sum().item()) if int(res_cand_m.numel()) > 0 else 0
-    n_res = min(n_res_cand, res_cap)
-    if n_res > 0 and res_cap > 0:
-        xr_s = x_t[n_ring:][res_cand_m]
-        hr_s = hit_t[n_ring:][res_cand_m]
-        cr_s = ccd_norm_t[n_ring:][res_cand_m]
-        vr_s = all_valid_t[n_ring:][res_cand_m]
-        fr_s = fl_norm_t[n_ring:][res_cand_m]
-        gr_s = gate_all_t[n_ring:][res_cand_m]
-        if distill_state.all_res_size < res_cap:
-            take = min(n_res, res_cap - int(distill_state.all_res_size))
-            r0 = ring_cap + int(distill_state.all_res_size)
-            distill_state.all_x[r0 : r0 + take].copy_(xr_s[:take])
-            distill_state.all_hit[r0 : r0 + take].copy_(hr_s[:take])
-            distill_state.all_ccd[r0 : r0 + take].copy_(cr_s[:take])
-            distill_state.all_valid[r0 : r0 + take].copy_(vr_s[:take])
-            distill_state.all_fl[r0 : r0 + take].copy_(fr_s[:take])
-            distill_state.all_gate[r0 : r0 + take].copy_(gr_s[:take])
-            distill_state.all_res_size = int(distill_state.all_res_size) + take
-        else:
-            stride = int(distill_state.all_res_stride)
-            if stride <= 1 or math.gcd(stride, res_cap) != 1:
-                stride = _pick_coprime_stride(res_cap)
-                distill_state.all_res_stride = stride
-            idx_r = ring_cap + _replay_stride_indices(
-                int(distill_state.all_res_ptr), stride, n_res, res_cap, dev
+    # Zero-sync dual-zone reservoir update (matches `_ring_push_masked_active` GPU-pointer pattern).
+    n_cand = int(x_t.shape[0]) - n_ring
+    if n_cand > 0 and res_cap > 0:
+        if distill_state.all_res_ptr_gpu is None:
+            distill_state.all_res_ptr_gpu = torch.tensor(int(distill_state.all_res_ptr) % res_cap, device=dev, dtype=torch.int64)
+        if distill_state.all_res_size_gpu is None:
+            distill_state.all_res_size_gpu = torch.tensor(
+                min(max(int(distill_state.all_res_size), 0), res_cap), device=dev, dtype=torch.int64
             )
-            distill_state.all_res_ptr = (int(distill_state.all_res_ptr) + n_res * stride) % res_cap
-            p_acc = max(min(1.0, float(res_cap) / float(max(int(distill_state.all_res_seen) + n_res, 1))), 0.02)
-            accept = torch.rand((n_res,), device=dev) < p_acc
-            _reservoir_blend(distill_state.all_x, idx_r, xr_s[:n_res], accept)
-            _reservoir_blend(distill_state.all_hit, idx_r, hr_s[:n_res], accept)
-            _reservoir_blend(distill_state.all_ccd, idx_r, cr_s[:n_res], accept)
-            _reservoir_blend(distill_state.all_valid, idx_r, vr_s[:n_res], accept)
-            _reservoir_blend(distill_state.all_fl, idx_r, fr_s[:n_res], accept)
-            _reservoir_blend(distill_state.all_gate, idx_r, gr_s[:n_res], accept)
-        distill_state.all_res_seen = int(distill_state.all_res_seen) + n_res
-    distill_state.all_size = int(distill_state.all_ring_size) + int(distill_state.all_res_size)
+        if distill_state.all_res_seen_gpu is None:
+            distill_state.all_res_seen_gpu = torch.tensor(max(int(distill_state.all_res_seen), 0), device=dev, dtype=torch.int64)
+
+        vf_cand = (all_valid_t[n_ring:] > 0.5).to(torch.float32)
+        _, perm_c = torch.sort(vf_cand, dim=0, descending=True)
+        k_res = min(n_cand, res_cap)
+        perm_c = perm_c[:k_res]
+        v_s = vf_cand.index_select(0, perm_c)
+        m_1d = v_s > 0.5
+        m_2d = m_1d.unsqueeze(-1)
+        xr_s = x_t[n_ring:].index_select(0, perm_c)
+        hr_s = hit_t[n_ring:].index_select(0, perm_c)
+        cr_s = ccd_norm_t[n_ring:].index_select(0, perm_c)
+        fr_s = fl_norm_t[n_ring:].index_select(0, perm_c)
+        gr_s = gate_all_t[n_ring:].index_select(0, perm_c)
+        n_add = v_s.sum().to(torch.int64)
+
+        stride = int(distill_state.all_res_stride)
+        if stride <= 1 or math.gcd(stride, res_cap) != 1:
+            stride = _pick_coprime_stride(res_cap)
+            distill_state.all_res_stride = stride
+
+        is_growing = distill_state.all_res_size_gpu < res_cap
+        ar_k = torch.arange(k_res, device=dev, dtype=torch.int64)
+        p_acc = torch.clamp(
+            float(res_cap) / torch.clamp(distill_state.all_res_seen_gpu.float() + n_add.float(), min=1.0),
+            min=0.02,
+            max=1.0,
+        )
+        accept = torch.where(is_growing, m_1d, m_1d & (torch.rand((k_res,), device=dev) < p_acc))
+        acc_2d = accept.unsqueeze(-1)
+        dst_seq = ring_cap + ((distill_state.all_res_ptr_gpu + ar_k) % res_cap)
+        dst_rand = ring_cap + ((distill_state.all_res_ptr_gpu + ar_k * stride) % res_cap)
+        dst_r = torch.where(is_growing, dst_seq, dst_rand)
+
+        distill_state.all_x.index_copy_(0, dst_r, torch.where(acc_2d, xr_s, distill_state.all_x.index_select(0, dst_r)))
+        distill_state.all_hit.index_copy_(0, dst_r, torch.where(accept, hr_s, distill_state.all_hit.index_select(0, dst_r)))
+        distill_state.all_ccd.index_copy_(0, dst_r, torch.where(accept, cr_s, distill_state.all_ccd.index_select(0, dst_r)))
+        distill_state.all_valid.index_copy_(0, dst_r, torch.where(accept, v_s, distill_state.all_valid.index_select(0, dst_r)))
+        distill_state.all_fl.index_copy_(0, dst_r, torch.where(accept, fr_s, distill_state.all_fl.index_select(0, dst_r)))
+        distill_state.all_gate.index_copy_(0, dst_r, torch.where(accept, gr_s, distill_state.all_gate.index_select(0, dst_r)))
+
+        n_res_add = torch.where(is_growing, n_add, torch.zeros((), device=dev, dtype=torch.int64))
+        n_res_ptr_step = torch.where(
+            is_growing,
+            n_add,
+            torch.full((), int(k_res) * int(stride), device=dev, dtype=torch.int64),
+        )
+        distill_state.all_res_ptr_gpu.copy_((distill_state.all_res_ptr_gpu + n_res_ptr_step) % res_cap)
+        distill_state.all_res_size_gpu.copy_(torch.clamp(distill_state.all_res_size_gpu + n_res_add, max=res_cap))
+        distill_state.all_res_seen_gpu.copy_(distill_state.all_res_seen_gpu + n_add)
+
+        if dev.type == "cpu":
+            distill_state.all_res_ptr = int(distill_state.all_res_ptr_gpu.item())
+            distill_state.all_res_size = int(distill_state.all_res_size_gpu.item())
+            distill_state.all_res_seen = int(distill_state.all_res_seen_gpu.item())
+            distill_state.all_size = int(distill_state.all_ring_size) + int(distill_state.all_res_size)
+        else:
+            distill_state.all_size = int(distill_state.all_ring_size) + min(res_cap, max(int(distill_state.all_res_size), 0))
+    else:
+        distill_state.all_size = int(distill_state.all_ring_size) + int(distill_state.all_res_size)
 
 
 def _sample_all_lightning_indices(
@@ -1252,7 +1294,18 @@ def _sample_all_lightning_indices(
     """Sample 50% recency ring + 50% long-term reservoir indices for all-sky Hurdle training."""
     cap = int(distill_state.all_x.shape[0])
     ring_cap = max(cap // 2, 1)
+    res_cap = max(cap - ring_cap, 0)
     r_sz = int(distill_state.all_ring_size)
+    if dev.type != "cpu" and distill_state.all_res_size_gpu is not None and res_cap > 0 and r_sz > 0:
+        n1 = b_all // 2
+        n2 = b_all - n1
+        i1 = torch.randint(0, r_sz, (n1,), device=dev)
+        n_res = distill_state.all_res_size_gpu
+        n_res_eff = torch.clamp(n_res, min=1).to(torch.float32)
+        i2_raw = ring_cap + torch.clamp((torch.rand((n2,), device=dev, dtype=torch.float32) * n_res_eff).to(torch.int64), 0, res_cap - 1)
+        i2_fb = torch.randint(0, r_sz, (n2,), device=dev)
+        i2 = torch.where(n_res > 0, i2_raw, i2_fb)
+        return torch.cat([i1, i2], dim=0)
     res_sz = int(distill_state.all_res_size)
     if r_sz > 0 and res_sz > 0:
         n1 = b_all // 2

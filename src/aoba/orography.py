@@ -196,6 +196,75 @@ def compute_orographic_drag_lott_miller(
     return du_blk + du_gwd, dv_blk + dv_gwd
 
 
+def _get_cross_ridge_edge_cache(
+    mesh: object,
+    c_bar: float,
+    tau_bar_s: float,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> dict[str, object]:
+    """Cache static cross-ridge edge geometry and active-ridge index subset on `mesh`."""
+    sig_t = mesh.sigma_topo  # type: ignore[attr-defined]
+    dc_t = mesh.dc_edge  # type: ignore[attr-defined]
+    an_t = mesh.aniso_topo  # type: ignore[attr-defined]
+    ang_t = mesh.angle_topo  # type: ignore[attr-defined]
+    key = (
+        id(sig_t), int(sig_t._version) if hasattr(sig_t, "_version") else 0,
+        id(dc_t), int(dc_t._version) if hasattr(dc_t, "_version") else 0,
+        id(an_t), int(an_t._version) if hasattr(an_t, "_version") else 0,
+        id(ang_t), int(ang_t._version) if hasattr(ang_t, "_version") else 0,
+        float(c_bar), float(tau_bar_s), dtype, device,
+    )
+    cache = getattr(mesh, "_cross_ridge_edge_cache", None)
+    if isinstance(cache, dict) and cache.get("key") == key:
+        return cache
+
+    c0 = mesh.cells_on_edge[:, 0]  # type: ignore[attr-defined]
+    c1 = mesh.cells_on_edge[:, 1]  # type: ignore[attr-defined]
+    dc_e = torch.clamp(mesh.dc_edge, min=1.0)  # type: ignore[attr-defined]
+    sigma_e = torch.maximum(sig_t[c0], sig_t[c1])
+    h_bar_e = 2.0 * torch.clamp(sigma_e, min=0.0)
+    active_idx = torch.nonzero(h_bar_e > 100.0, as_tuple=False).reshape(-1)
+    n_act = int(active_idx.shape[0])
+
+    if n_act > 0:
+        c0_a = c0.index_select(0, active_idx)
+        c1_a = c1.index_select(0, active_idx)
+        dc_a = dc_e.index_select(0, active_idx)
+        h_bar_a = h_bar_e.index_select(0, active_idx).to(dtype)
+        # Gray-zone scale attenuation vanishing cleanly as dc_e -> 0
+        r_og = dc_a / 25000.0
+        f_gz = (r_og * r_og) / (1.0 + r_og * r_og)
+        # Cross-ridge orientation alignment chi_perp in [1 - gamma, 1]
+        # Note: in scvt_mesh.py (Lott & Miller App. A), angle_topo is the principal gradient axis psi_grad
+        gamma_a = torch.clamp(0.5 * (mesh.aniso_topo[c0_a] + mesh.aniso_topo[c1_a]), 0.0, 1.0)  # type: ignore[attr-defined]
+        s0_a = sig_t[c0_a]
+        s1_a = sig_t[c1_a]
+        psi_a = torch.where(s0_a >= s1_a, mesh.angle_topo[c0_a], mesh.angle_topo[c1_a])  # type: ignore[attr-defined]
+        theta_n = torch.atan2(mesh.north_normal_edge.index_select(0, active_idx), mesh.east_normal_edge.index_select(0, active_idx))  # type: ignore[attr-defined]
+        cos_ang = torch.cos(theta_n - psi_a)
+        chi_perp = (1.0 - gamma_a) + gamma_a * (cos_ang * cos_ang)
+        coef_a = ((float(c_bar) / max(float(tau_bar_s), 1.0)) * f_gz * chi_perp).to(dtype)
+        h_env_a = torch.clamp(h_bar_a, min=250.0).unsqueeze(0)
+        entry: dict[str, object] = {
+            "key": key,
+            "n_act": n_act,
+            "active_idx": active_idx,
+            "c0_a": c0_a,
+            "c1_a": c1_a,
+            "h_bar_a": h_bar_a,
+            "h_env_a": h_env_a,
+            "coef_a": coef_a,
+        }
+    else:
+        entry = {"key": key, "n_act": 0}
+    try:
+        setattr(mesh, "_cross_ridge_edge_cache", entry)
+    except Exception:
+        pass
+    return entry
+
+
 # AOBA Formulation Eq. (8.9a)
 def compute_cross_ridge_edge_barrier(
     mesh: object,
@@ -215,32 +284,24 @@ def compute_cross_ridge_edge_barrier(
     below the Lott & Miller (1997) blocked-flow depth `Z_b,e` while vanishing automatically as
     gray-zone factor `r_og^2 / (1 + r_og^2)` (`r_og = dc_e / 25 km`) approaches kilometer scale.
     """
-    c0 = mesh.cells_on_edge[:, 0]  # type: ignore[attr-defined]
-    c1 = mesh.cells_on_edge[:, 1]  # type: ignore[attr-defined]
-    dc_e = torch.clamp(mesh.dc_edge, min=1.0)  # type: ignore[attr-defined]
-    sigma_e = torch.maximum(mesh.sigma_topo[c0], mesh.sigma_topo[c1])  # type: ignore[attr-defined]
-    h_bar_e = 2.0 * torch.clamp(sigma_e, min=0.0)
-    active_e = h_bar_e > 100.0
+    cache = _get_cross_ridge_edge_cache(mesh, c_bar, tau_bar_s, u_edge.dtype, u_edge.device)
+    out = torch.zeros_like(u_edge)
+    if int(cache["n_act"]) == 0:  # type: ignore[arg-type]
+        return out
 
-    # Gray-zone scale attenuation vanishing cleanly as dc_e -> 0
-    r_og = dc_e / 25000.0
-    f_gz = (r_og * r_og) / (1.0 + r_og * r_og)
+    active_idx: torch.Tensor = cache["active_idx"]  # type: ignore[assignment]
+    c0_a: torch.Tensor = cache["c0_a"]  # type: ignore[assignment]
+    c1_a: torch.Tensor = cache["c1_a"]  # type: ignore[assignment]
+    h_bar_a: torch.Tensor = cache["h_bar_a"]  # type: ignore[assignment]
+    h_env_a: torch.Tensor = cache["h_env_a"]  # type: ignore[assignment]
+    coef_a: torch.Tensor = cache["coef_a"]  # type: ignore[assignment]
 
-    # Cross-ridge orientation alignment chi_perp in [1 - gamma, 1]
-    # Note: in scvt_mesh.py (Lott & Miller App. A), angle_topo is the principal gradient axis psi_grad
-    gamma_e = torch.clamp(0.5 * (mesh.aniso_topo[c0] + mesh.aniso_topo[c1]), 0.0, 1.0)  # type: ignore[attr-defined]
-    s0 = mesh.sigma_topo[c0]  # type: ignore[attr-defined]
-    s1 = mesh.sigma_topo[c1]  # type: ignore[attr-defined]
-    psi_e = torch.where(s0 >= s1, mesh.angle_topo[c0], mesh.angle_topo[c1])  # type: ignore[attr-defined]
-    theta_n = torch.atan2(mesh.north_normal_edge, mesh.east_normal_edge)  # type: ignore[attr-defined]
-    cos_ang = torch.cos(theta_n - psi_e)
-    chi_perp = (1.0 - gamma_e) + gamma_e * (cos_ang * cos_ang)
-
-    # Edge-averaged height, thickness, density, and Brunt-Vaisala frequency
-    z_rel_e = 0.5 * (z_rel_c[:, c0] + z_rel_c[:, c1])
-    dz_e = 0.5 * (dz_c[:, c0] + dz_c[:, c1])
-    rho_e = 0.5 * (rho_d[:, c0] + rho_d[:, c1])
-    thv_e = 0.5 * (theta_v[:, c0] + theta_v[:, c1])
+    # Edge-averaged height, thickness, density, and Brunt-Vaisala frequency on active ridge edges only
+    u_a = u_edge.index_select(1, active_idx)
+    z_rel_e = 0.5 * (z_rel_c.index_select(1, c0_a) + z_rel_c.index_select(1, c1_a))
+    dz_e = 0.5 * (dz_c.index_select(1, c0_a) + dz_c.index_select(1, c1_a))
+    rho_e = 0.5 * (rho_d.index_select(1, c0_a) + rho_d.index_select(1, c1_a))
+    thv_e = 0.5 * (theta_v.index_select(1, c0_a) + theta_v.index_select(1, c1_a))
     dz_int = torch.clamp(z_rel_e[1:] - z_rel_e[:-1], min=10.0)
     thv_int = torch.clamp(0.5 * (thv_e[1:] + thv_e[:-1]), min=200.0)
     n_int = torch.sqrt(torch.clamp((C.GRAVITY / thv_int) * (thv_e[1:] - thv_e[:-1]) / dz_int, 2.5e-5, 1.0e-3))
@@ -250,23 +311,23 @@ def compute_cross_ridge_edge_barrier(
     n_e[-1] = n_int[-1]
 
     # Low-level incident normal flow & blocked-layer depth Z_b,e
-    in_env = (z_rel_e <= torch.clamp(h_bar_e.unsqueeze(0), min=250.0)).to(u_edge.dtype)
+    in_env = (z_rel_e <= h_env_a).to(u_a.dtype)
     in_env[:2] = 1.0
     w_env = rho_e * dz_e * in_env
     w_sum = torch.clamp(w_env.sum(dim=0), min=1.0)
-    u_low_abs = (w_env * torch.abs(u_edge)).sum(dim=0) / w_sum
+    u_low_abs = (w_env * torch.abs(u_a)).sum(dim=0) / w_sum
     n_low = (w_env * n_e).sum(dim=0) / w_sum
-    hn_e = n_low * h_bar_e / torch.clamp(u_low_abs, min=0.5)
+    hn_e = n_low * h_bar_a / torch.clamp(u_low_abs, min=0.5)
     zb_e = torch.where(
-        active_e & (hn_e > HN_CRIT),
-        h_bar_e * torch.clamp(1.0 - HN_CRIT / torch.clamp(hn_e, min=HN_CRIT), min=0.0, max=1.0),
-        torch.zeros_like(h_bar_e),
+        hn_e > HN_CRIT,
+        h_bar_a * torch.clamp(1.0 - HN_CRIT / torch.clamp(hn_e, min=HN_CRIT), min=0.0, max=1.0),
+        torch.zeros_like(h_bar_a),
     )
 
     # Unconditionally contractive implicit braking below Z_b,e
-    h_scale = torch.clamp(zb_e + 0.25 * h_bar_e, min=50.0).unsqueeze(0)
+    h_scale = torch.clamp(zb_e + 0.25 * h_bar_a, min=50.0).unsqueeze(0)
     z_frac = torch.clamp((zb_e.unsqueeze(0) - z_rel_e) / h_scale, min=0.0, max=1.0)
-    coef_e = (float(c_bar) / max(float(tau_bar_s), 1.0)) * f_gz * chi_perp * active_e.to(u_edge.dtype)
-    r_bar = coef_e.unsqueeze(0) * z_frac
+    r_bar = coef_a.unsqueeze(0) * z_frac
     eff_rate = r_bar / (1.0 + max(float(dt), 0.0) * r_bar)
-    return -eff_rate * u_edge
+    out.index_copy_(1, active_idx, -eff_rate * u_a)
+    return out
