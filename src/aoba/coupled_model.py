@@ -319,13 +319,13 @@ class AOBAConfig:
     enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
-    crm_distill_stride: int = 1280           # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step; 1280 -> N_pool=32 at glevel=6)
+    crm_distill_stride: int = 10241          # Teacher column stride (N_pool=4 at glevel=6; auto-scaled across glevels)
     crm_distill_warmup_steps: int = 24       # Initial 100%-CRM warmup steps before activating student inference
     crm_distill_dwell_steps: int = 60        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_async_teacher_crm: bool = True    # Overlap OSSP 3D Teacher CRM execution on a dedicated CUDA stream with host integration
-    async_teacher_stride: int = 1            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1)
+    async_teacher_stride: int = 3            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1; default 3 for ~20 SYPD)
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
     dust_emis_factor: float = 4.5e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
@@ -3790,9 +3790,12 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 _m_loc = _mc[1]
             _sh_loc = _m_loc
 
+    _tea_str_h = max(int(getattr(model.cfg, "async_teacher_stride", 1)), 1)
+    _tea_launch_idx = step_count_launch // _tea_str_h
+    _sh_div_h = 2 if _tea_str_h >= 3 else max(4 // _tea_str_h, 1)
     _strat_t_full = _get_pool_strat_mask(pool, model.crm_distill, n_pool_act, t_idx.device)
     if not _skip_shadow_immature and bool(model.cfg.enable_distill_shadow_diag) and (
-        step_count_launch < 8 or (step_count_launch % 4 == 0)
+        step_count_launch < 8 or (_tea_launch_idx % _sh_div_h == 0)
     ):
         ny_f, nx_f = int(pool.crm.u.shape[-2]), int(pool.crm.u.shape[-1])
         ny_t, nx_t = int(pool.ny_tile), int(pool.nx_tile)
@@ -3863,9 +3866,11 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
     if model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
         n_cgrad = 4
     elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 7200, 7200) and model.crm_distill.ema_val_rmse_thm < 0.8:
-        n_cgrad = 1 if (step_count_launch % 4 == 0) else 0
+        _cgrad_div = 2 if _tea_str_h >= 3 else max(4 // _tea_str_h, 1)
+        n_cgrad = 1 if (_tea_launch_idx % _cgrad_div == 0) else 0
     elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 3600, 3600) and model.crm_distill.ema_val_rmse_thm < 1.2:
-        n_cgrad = 1 if (step_count_launch % 2 == 0) else 0
+        _cgrad_div2 = 2 if _tea_str_h == 1 else 1
+        n_cgrad = 1 if (_tea_launch_idx % _cgrad_div2 == 0) else 0
     elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
         n_cgrad = 1
     else:
@@ -4060,7 +4065,10 @@ def step_aoba_model(
                 * (torch.clamp(atmos.q_c[:_kl_s], min=0.0) + torch.clamp(atmos.q_i[:_kl_s], min=0.0))
             ).sum(dim=0)
             pool_sel = select_teacher_indices(
-                model.crm_distill, allow_sparse_warmup=True, state_ood_score=_cwp_ood
+                model.crm_distill,
+                allow_sparse_warmup=True,
+                state_ood_score=_cwp_ood,
+                teacher_stride=(1 if _in_wup_top else _async_tea_str),
             )
             assert pool_sel is not None
             t_raw_pool, s_sel = pool_sel
@@ -7981,6 +7989,7 @@ def step_aoba_model(
     _cad_u = 24 if _use_cg_hdyn else 12
     _step_h_cnt = int(getattr(model, "step_count", 0))
     _u_samp = model.rad_cache.get("_u_max_hdyn_sample")
+    _u_refreshed = False
     if (not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device)) and (
         _u_samp is None or abs(_step_h_cnt - int(_u_samp[0])) >= _cad_u
     ):
@@ -7989,12 +7998,13 @@ def step_aoba_model(
             _u_now = u_cfl_cap
         _u_samp = (_step_h_cnt, _u_now)
         model.rad_cache["_u_max_hdyn_sample"] = _u_samp
+        _u_refreshed = True
     if _u_samp is not None:
         u_cfl_eff = min(u_cfl_cap, max(85.0, 1.08 * float(_u_samp[1])))
-        dt_adv_host = min(900.0, 1.20 * dc_min / u_cfl_eff)
+        dt_adv_host = min(900.0, 1.32 * dc_min / u_cfl_eff)
     else:
         u_cfl_ref = 140.0 if float(cfg.z_top) >= 68000.0 else 100.0
-        dt_adv_host = min(900.0, 1.20 * dc_min / u_cfl_ref)
+        dt_adv_host = min(900.0, 1.32 * dc_min / u_cfl_ref)
     if not bool(cfg.enable_superparam):
         # Vertical acoustic/buoyancy modes are implicit HEVI and RK3 vertical momentum advection is
         # locally CFL-bounded (`scvt_dynamics.py:906-930`); only throttle `dt_adv_host` when real
@@ -8052,12 +8062,24 @@ def step_aoba_model(
             for _hk in ("_cg_hw_nhdyn", "_cg_hw_nsub_full", "_cg_hw_nsub_trop", "_cg_hw_nsub_cfull", "_cg_hw_nsub_ctrop"):
                 model.rad_cache.pop(_hk, None)
             if nc >= 4096:
-                _nh_floor = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(min(900.0, 1.20 * float(dc_min) / _u_ref_full), 1.0)))) if bool(cfg.enable_superparam) else 1
+                _nh_floor = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(min(900.0, 1.32 * float(dc_min) / _u_ref_full), 1.0)))) if bool(cfg.enable_superparam) else 1
                 model.rad_cache["_cg_hw_nhdyn"] = _nh_floor
                 model.rad_cache["_cg_hw_nsub_full"] = _fct_floor(dt, _u_ref_full)
                 model.rad_cache["_cg_hw_nsub_trop"] = _fct_floor(dt, _u_ref_trop) if nz > 1 else _fct_floor(dt, _u_ref_full)
-        n_hdyn = max(int(n_hdyn), int(model.rad_cache.get("_cg_hw_nhdyn", 1)))
-        model.rad_cache["_cg_hw_nhdyn"] = n_hdyn
+        _prev_hw_nh = int(model.rad_cache.get("_cg_hw_nhdyn", 1))
+        if int(n_hdyn) >= _prev_hw_nh:
+            model.rad_cache["_cg_hw_nhdyn"] = int(n_hdyn)
+            model.rad_cache["_cg_hw_nhdyn_low_cnt"] = 0
+        else:
+            _low_cnt = int(model.rad_cache.get("_cg_hw_nhdyn_low_cnt", 0))
+            if _u_refreshed:
+                _low_cnt += 1
+            if _low_cnt >= 4:
+                model.rad_cache["_cg_hw_nhdyn"] = int(n_hdyn)
+                model.rad_cache["_cg_hw_nhdyn_low_cnt"] = 0
+            else:
+                model.rad_cache["_cg_hw_nhdyn_low_cnt"] = _low_cnt
+                n_hdyn = _prev_hw_nh
     dt_hdyn = dt / float(n_hdyn)
 
     has_dust_adv = bool(cfg.enable_dust and (atmos.q_dust is not None or atmos.q_dust_fine is not None))
@@ -8993,7 +9015,8 @@ def step_aoba_model(
             #   convective CAPE stabilization & cold-pool lifecycle without a 12-min CAPE-pump runaway.
             # - Fast enough that multi-day (64..480 step) dwells stay tightly anchored to the live
             #   host atmosphere with zero open-loop moisture/temperature runaway.
-            _shadow_alpha = float(-math.expm1(-dt / 10800.0))
+            _eff_tea_str_nudge = _async_tea_str if (has_pool and not _in_wup_top) else 1
+            _shadow_alpha = float(-math.expm1(-float(dt) * float(_eff_tea_str_nudge) / 10800.0))
             _shadow_ls_scale = 1.0 - _shadow_alpha
 
             def _reanchor_shadow_crm_to_host(
@@ -9793,7 +9816,7 @@ def step_aoba_model(
                         _async_tea_key = (
                             "super_ossp_async_teacher",
                             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_pool_act, ny_full, nx_full, ny_t, nx_t,
-                            round(float(dt), 6), int(n_crm_dyn_eff), str(cfg.microphysics_scheme), k_top_crm_sp,
+                            round(float(dt), 6), round(float(_shadow_alpha), 6), int(n_crm_dyn_eff), str(cfg.microphysics_scheme), k_top_crm_sp,
                             _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t, _opt_crm_keys,
                             bool(cfg.enable_2d_crm_cmt), bool(cfg.enable_crm_rk3_tracer_transport), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _use_ms24_t,
                         )
@@ -10335,7 +10358,7 @@ def step_aoba_model(
                     ossp_t_key = (
                         "super_ossp_pre_teacher",
                         id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_pool_act, ny_full, nx_full, ny_t, nx_t,
-                        round(float(dt), 6), str(cfg.microphysics_scheme), k_top_crm_sp,
+                        round(float(dt), 6), round(float(_shadow_alpha), 6), str(cfg.microphysics_scheme), k_top_crm_sp,
                         _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t, _opt_crm_keys,
                         bool(cfg.enable_2d_crm_cmt), bool(cfg.enable_crm_rk3_tracer_transport), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _want_kh_iso, _use_ms24_t,
                     )

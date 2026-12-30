@@ -3384,6 +3384,42 @@ def test_blelloch_ice_sedimentation_scan_fwd_and_bwd_parity() -> None:
         )
 
 
+def test_select_teacher_indices_teacher_stride_scaling() -> None:
+    from aoba.crm_self_distill import init_crm_self_distill_state, select_teacher_indices
+
+    dev = torch.device("cpu")
+    st1 = init_crm_self_distill_state(
+        n_cells=64, nz=8, device=dev, stride=8, warmup_steps=4, dwell_steps=4, hidden_dim=16,
+    )
+    st3 = init_crm_self_distill_state(
+        n_cells=64, nz=8, device=dev, stride=8, warmup_steps=4, dwell_steps=4, hidden_dim=16,
+    )
+    st1_ref = init_crm_self_distill_state(
+        n_cells=64, nz=8, device=dev, stride=8, warmup_steps=4, dwell_steps=4, hidden_dim=16,
+    )
+    for st in (st1, st3, st1_ref):
+        st.ema_val_rmse_thm = 0.2
+        st.last_uncertainty = torch.linspace(0.0, 1.0, 64, device=dev)
+
+    # Bit-identical match between default and explicit teacher_stride=1
+    st1.steps_seen = 10
+    st1_ref.steps_seen = 10
+    t_def, s_def = select_teacher_indices(st1_ref, allow_sparse_warmup=True)
+    t_one, s_one = select_teacher_indices(st1, allow_sparse_warmup=True, teacher_stride=1)
+    assert torch.equal(t_def, t_one)
+    assert torch.equal(s_def, s_one)
+
+    # Cohort dwell scales by 3x when teacher_stride=3 (dwell_steps=4 -> eff_dwell=12)
+    st3.steps_seen = 4
+    t3_0, _ = select_teacher_indices(st3, allow_sparse_warmup=True, teacher_stride=3)
+    st3.steps_seen = 15
+    t3_11, _ = select_teacher_indices(st3, allow_sparse_warmup=True, teacher_stride=3)
+    assert torch.equal(t3_0, t3_11)
+    st3.steps_seen = 16
+    t3_12, _ = select_teacher_indices(st3, allow_sparse_warmup=True, teacher_stride=3)
+    assert not torch.equal(t3_0, t3_12)
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

@@ -5340,11 +5340,11 @@ def main() -> None:
         resume_mon_esm_cnt = 0
         t_day0 = time.perf_counter()
         last_log_wall_t = t_day0
+        last_preview_wall_t = t_day0
         prev_cal_month = model.calendar.date_at(model.sim_time_sec).month
 
         day_accum_gpu = torch.zeros(7, device=dev, dtype=torch.float64 if dev.type == "cuda" else torch.float32) if bool(out_cfg.daily_csv_enabled) else None
         for step_in_yr in range(step_start, steps_per_year + 1):
-            is_preview_step = preview_enabled and (step_in_yr % preview_stride_steps == 0)
             is_monthly_end = (
                 out_cfg.monthly_mean_enabled
                 and m_idx + 1 < len(mean_bounds)
@@ -5364,7 +5364,13 @@ def main() -> None:
                 max_total_steps is not None and (model.step_count + 1) >= max_total_steps
             )
             is_daily_flush = (step_in_yr % csv_stride_steps == 0) or is_monthly_end or is_month_restart or is_year_end
-            is_nan_check = (step_in_yr % 12 == 0) or is_daily_flush
+            if cfg_preview_stride > 0:
+                is_preview_step = preview_enabled and (step_in_yr % preview_stride_steps == 0)
+            else:
+                is_preview_step = preview_enabled and (step_in_yr % preview_stride_steps == 0) and (
+                    step_in_yr == 1 or is_daily_flush or (time.perf_counter() - last_preview_wall_t) >= 10.0
+                )
+            is_nan_check = (step_in_yr % 60 == 0) or is_daily_flush
             is_sync_step = is_preview_step or is_monthly_sample or is_snap_step or is_month_restart or is_year_end
 
             diag = step_aoba_model(
@@ -5578,7 +5584,7 @@ def main() -> None:
                     if len(hf_times) >= 120:
                         _flush_highfreq_buffers()
 
-            if preview_enabled and step_in_yr % preview_stride_steps == 0 and hr_cnt > 0:
+            if is_preview_step and hr_cnt > 0:
                 wall_hr = time.perf_counter() - t_hr0
                 t_hr0 = time.perf_counter()
                 _write_live_preview_atomic(
@@ -5587,7 +5593,7 @@ def main() -> None:
                     year,
                     float(step_in_yr) / float(steps_per_day),
                     model.sim_time_sec / C.SECONDS_PER_DAY,
-                    wall_hr * (float(steps_per_day) / float(preview_stride_steps)),
+                    wall_hr * (float(steps_per_day) / float(max(hr_cnt, 1))),
                     t2_k_override=hr_t2_sum / float(hr_cnt),
                     precip_mm_day_override=hr_precip_sum / float(hr_cnt),
                     olr_override=hr_olr_sum / float(hr_cnt),
@@ -5598,6 +5604,7 @@ def main() -> None:
                     gigantic_jet_override=(hr_gjet_sum / float(hr_cnt)) if hr_gjet_sum is not None else None,
                     async_write=True,
                 )
+                last_preview_wall_t = time.perf_counter()
                 now_live_t = time.perf_counter()
                 if (now_live_t - last_log_wall_t) >= 20.0:
                     day_now = float(step_in_yr) / float(max(steps_per_day, 1))
@@ -6113,17 +6120,31 @@ def main() -> None:
                                         _age_t = _ages.to(device=_sids.device, dtype=torch.int64)
                                     else:
                                         _age_t = torch.zeros_like(_sids)
-                                    _val_m40 = _val & (_age_t >= 40)
-                                    _val_m4 = _val & (_age_t >= 4)
-                                    if int(_val_m40.sum().item()) >= 4:
+                                    _is_strat = _pool.get("slot_is_strat_cpu") if isinstance(_pool, dict) else getattr(_pool, "slot_is_strat_cpu", None)
+                                    if isinstance(_is_strat, (list, tuple)) and len(_is_strat) == int(_sids.numel()):
+                                        _strat_t = torch.tensor([bool(x) for x in _is_strat], device=_sids.device, dtype=torch.bool)
+                                    elif isinstance(_is_strat, torch.Tensor) and int(_is_strat.numel()) == int(_sids.numel()):
+                                        _strat_t = _is_strat.to(device=_sids.device, dtype=torch.bool)
+                                    else:
+                                        _strat_t = torch.ones_like(_val)
+                                    _val_strat = _val & _strat_t
+                                    _ood_n = int((_val & ~_strat_t).sum().item())
+                                    _val_m40 = _val_strat & (_age_t >= 40)
+                                    _val_m4 = _val_strat & (_age_t >= 4)
+                                    if int(_val_m40.sum().item()) >= 1:
                                         _sel = _val_m40
-                                        _age_tag = f"age>=40 n={int(_val_m40.sum().item())}"
-                                    elif int(_val_m4.sum().item()) >= 4:
+                                        _age_tag = f"strat age>=40 n={int(_val_m40.sum().item())}"
+                                    elif int(_val_m4.sum().item()) >= 1:
                                         _sel = _val_m4
-                                        _age_tag = f"age>=4 n={int(_val_m4.sum().item())}"
+                                        _age_tag = f"strat age>=4 n={int(_val_m4.sum().item())}"
+                                    elif int(_val_strat.sum().item()) >= 1:
+                                        _sel = _val_strat
+                                        _age_tag = f"strat n={int(_val_strat.sum().item())}"
                                     else:
                                         _sel = _val
                                         _age_tag = f"all n={int(_val.sum().item())}"
+                                    if _ood_n > 0:
+                                        _age_tag += f" ood_n={_ood_n}"
                                     _sel_idx = torch.nonzero(_sel, as_tuple=False).squeeze(-1)
                                     _t_ids = _sids[_sel].long()
                                     _pqc = _pc.q_c.index_select(1, _sel_idx).mean(dim=(-2, -1))

@@ -2600,6 +2600,7 @@ def select_teacher_indices(
     *,
     allow_sparse_warmup: bool = False,
     state_ood_score: torch.Tensor | None = None,
+    teacher_stride: int = 1,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Return `(teacher_idx, student_idx)` or `None` during dense warmup (100% genuine 2D/3D CRM).
 
@@ -2612,22 +2613,27 @@ def select_teacher_indices(
         return None
     if (not in_warmup) and (not allow_sparse_warmup) and state.ema_val_rmse_thm > 1.5:
         return None
+    ts_eff = max(int(teacher_stride), 1)
+    eff_dwell = state.dwell_steps * ts_eff
+    eff_ood_dwell = max(min(eff_dwell, 6 * ts_eff), 1)
     pin_t = getattr(state, "pinned_teacher_ids", None)
     pin_key = (int(pin_t.data_ptr()), int(pin_t.numel())) if pin_t is not None else None
     if in_warmup:
         dwell_w = max(state.warmup_steps // 4, 1)
         bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup, pin_key)
+        dwell_for_sel = state.dwell_steps
     else:
-        coh_bucket = (state.steps_seen - state.warmup_steps) // state.dwell_steps
-        ood_bucket = (state.steps_seen - state.warmup_steps) // max(min(state.dwell_steps, 6), 1)
-        bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup, pin_key)
+        coh_bucket = (state.steps_seen - state.warmup_steps) // eff_dwell
+        ood_bucket = (state.steps_seen - state.warmup_steps) // eff_ood_dwell
+        bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup, pin_key, ts_eff)
+        dwell_for_sel = eff_dwell
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
         return cached[1]
     members = _get_cohort_members(state.cohort_id, state.stride, state)
     res = _select_hybrid_teacher_indices(
         state.cohort_id, state.last_uncertainty,
-        state.n_cells, state.stride, state.steps_seen, state.warmup_steps, state.dwell_steps,
+        state.n_cells, state.stride, state.steps_seen, state.warmup_steps, dwell_for_sel,
         allow_sparse_warmup=allow_sparse_warmup,
         cohort_members=members,
         pinned_teacher_ids=pin_t,

@@ -287,8 +287,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable pre-update (prequential) shadow evaluation of OSSP CRM and radiation students on active teacher columns (default true). Evaluates each student strictly before online gradient updates to log physical-vs-surrogate divergence for both Host Atmosphere coupling (theta_m, q_n, cloud, winds, precipitation, OLR, ASR, Q_rad) and Land Surface tile coupling (lowest-layer theta_m0, q_v0, wind speed, tile precipitation, downward SW/PAR/LW) to distill_shadow.csv without affecting model state or training.",
     },
     "crm_distill_stride": {
-        "ja": "OSSP の教師列ストライド [-]。毎ステップ全球の 1/stride の列のみ本物 2D/3D CRM を実行する（既定 5121：Glevel-6 で N_pool=8 教師、低 Glevel では N_pool=8 へ自動スケール）。大きいほど高速。",
-        "en": "Teacher sampling stride [-] for OSSP (1 in `stride` columns executes the genuine 2D/3D CRM per step; default 5121 gives N_pool=8 at glevel=6 and auto-scales at lower glevels). Larger values increase speedup.",
+        "ja": "OSSP の教師列ストライド [-]。毎ステップ全球の 1/stride の列のみ本物 2D/3D CRM を実行する（既定 10241：Glevel-6 で N_pool=4 教師、低 Glevel では N_pool=4 へ自動スケール）。大きいほど高速。",
+        "en": "Teacher sampling stride [-] for OSSP (1 in `stride` columns executes the genuine 2D/3D CRM per step; default 10241 gives N_pool=4 at glevel=6 and auto-scales at lower glevels). Larger values increase speedup.",
     },
     "crm_distill_warmup_steps": {
         "ja": "OSSP の初期ウォームアップステップ数 [-]。この期間中は本物 CRM でリプレイバッファを充填し代理モデルを初期学習する（既定 24）。",
@@ -839,8 +839,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable high-frequency 2D convective/wave output (`highfreq.zarr`: diurnal precipitation cycle, Wheeler–Kiladis equatorial waves, upper-air waves) and full-column zonal-mean wave/GWD diagnostics (`zonal_waves.zarr`: QBO, EP flux, CRM-lid continuity, GWD).",
     },
     "highfreq_interval_hours": {
-        "ja": "`highfreq.zarr` および `zonal_waves.zarr` の出力時間間隔 [時間]（既定 1.0 時間＝1日24回；IMERG 対比の1時間降水日周期・極端降水・高周波重力波・熱潮汐・準2日波・赤道波スペクトルを解像）。",
-        "en": "Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (default 1.0 h = 24x/day; resolves 1-hourly IMERG-comparable diurnal precipitation, extreme rain, high-frequency gravity waves, tides, Q2DW, and equatorial waves).",
+        "ja": "`highfreq.zarr` および `zonal_waves.zarr` の出力時間間隔 [時間]（既定 3.0 時間＝1日8回；降水日周期・極端降水・高周波重力波・熱潮汐・準2日波・赤道波スペクトルを解像）。",
+        "en": "Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (default 3.0 h = 8x/day; resolves diurnal precipitation, extreme rain, high-frequency gravity waves, tides, Q2DW, and equatorial waves).",
     },
     "highfreq_include_upper_air": {
         "ja": "`highfreq.zarr` に指定高度スライスの瞬時上層場（気温・東西風・南北風・鉛直速度）を含める（ジェット流路・ストームトラック・重力波・中間圏ノーマルモード解析用）。",
@@ -1401,7 +1401,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # =========================================================================
     "crm_distill_closure_version": {"ja": "OSSP CRM 学習チェックポイント互換性を管理するクロージャ仕様バージョン番号 [-]。", "en": "Closure specification version integer [-] ensuring OSSP checkpoint semantic compatibility."},
     "enable_async_teacher_crm": {"ja": "ウォームアップ後に OSSP 教師 3D CRM 積分を専用 CUDA ストリーム上へ分離し、ホスト Student 推論・陸面・海洋と並列パイプライン実行する [-]（既定 true）。", "en": "Run post-warmup OSSP 3D Teacher CRM integration asynchronously on a dedicated CUDA stream overlapped with Student inference, surface, and ocean steps [-] (default true)."},
-    "async_teacher_stride": {"ja": "ウォームアップ後の OSSP シャドウ教師 3D CRM 実行間隔（ホストステップ数、≥1; 既定 1）。", "en": "Host step interval (>=1, default 1) between post-warmup OSSP shadow 3D Teacher CRM updates."},
+    "async_teacher_stride": {"ja": "ウォームアップ後の OSSP シャドウ教師 3D CRM 実行間隔（ホストステップ数、≥1; 既定 3）。", "en": "Host step interval (>=1, default 3) between post-warmup OSSP shadow 3D Teacher CRM updates."},
 
     # =========================================================================
     # [socioecon] (12)

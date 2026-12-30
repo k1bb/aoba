@@ -75,7 +75,7 @@ class OutputConfig:
     cmip7_daily_enabled: bool = False           # Optional CMIP7 daily stream (`cmip7_daily.zarr`: MJO/extremes/storm tracks)
     cmip7_cosp_enabled: bool = False            # Optional GPU-native AOBA-COSP2 satellite simulators (CALIPSO/ISCCP/MODIS/CloudSat)
     highfreq_enabled: bool = True               # Enable high-frequency (e.g. 1-hourly) convective/wave Zarr streams (`highfreq.zarr`, `zonal_waves.zarr`)
-    highfreq_interval_hours: float = 1.0        # Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (1.0 h = 24x/day; IMERG diurnal & high-freq GW)
+    highfreq_interval_hours: float = 3.0        # Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (3.0 h = 8x/day; IMERG diurnal & high-freq GW)
     highfreq_include_upper_air: bool = True     # Include selected upper-air altitude slices (T, u, v, w) in `highfreq.zarr`
     highfreq_upper_air_km: str = "10,20,30,50,75"  # Target altitudes [km] for `highfreq.zarr` upper-air slices (jet, CRM lid, stratopause, mesosphere)
     zarr_compressor: str = "blosc_zstd"         # Zarr v3 codec: "blosc_zstd", "blosc_lz4", "zstd", or "none"
