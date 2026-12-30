@@ -2729,7 +2729,7 @@ def _compute_distill_loss(
         # Downweight OOD active-learning slots in pointwise MSE via importance-sampling reweighting
         # so extreme storms contribute on-policy anvil relaxation without swamping stratified clouds
         # (OSSP Invariant 1).
-        w_pt = 0.15 + 0.85 * w_s
+        w_pt = 0.35 + 0.65 * w_s
         inv_wpt = 1.0 / torch.clamp(w_pt.sum(), min=1.0)
         # Per-head mean-squared-bias helpers prevent head_a and head_b from anti-correlating.
         def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
@@ -2972,12 +2972,17 @@ def _compute_distill_loss(
     # Input-conditioned regime mean-bias losses (strictly conditioned on pre-step ctx_p, never targets)
     if dm_loc is not None and (qi_in_loc is not None or qp_in_loc is not None or qc_in_loc is not None):
         dm2_reg = torch.cat([dm_loc, dm_loc], dim=1)
-        def _reg_bias_1d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float) -> torch.Tensor:
+        def _reg_bias_1d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float, *, allow_dagger_hi: bool = False) -> torch.Tensor:
             va, vb = v[:b_h], v[b_h:]
-            w_r = (w_s1 * mask_b) if strat_mask is not None else mask_b
+            if strat_mask is not None:
+                w_base = (0.35 + 0.65 * w_s1) if allow_dagger_hi else w_s1
+                w_r = w_base * mask_b
+            else:
+                w_r = mask_b
             w_sum = w_r.sum()
-            has_r = (w_sum >= 1.0).to(v.dtype)
-            inv_w = 1.0 / torch.clamp(w_sum, min=1.0)
+            min_w = 0.35 if allow_dagger_hi else 1.0
+            has_r = (w_sum >= min_w).to(v.dtype)
+            inv_w = 1.0 / torch.clamp(w_sum, min=min_w)
             ma = (va * w_r).sum() * inv_w
             mb = (vb * w_r).sum() * inv_w
             return has_r * 0.5 * ((ma * scale).square() + (mb * scale).square())
@@ -2993,10 +2998,10 @@ def _compute_distill_loss(
             loss = loss + 2.0 * (
                 _reg_bias_1d_sq(iwp_diff_reg, m_i_lo, 1.0 / 5.0)
                 + _reg_bias_1d_sq(iwp_diff_reg, m_i_md, 1.0 / 8.0)
-                + _reg_bias_1d_sq(iwp_diff_reg, m_i_hi, 1.0 / 12.0)
+                + _reg_bias_1d_sq(iwp_diff_reg, m_i_hi, 1.0 / 12.0, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(p_diff_reg, m_i_lo, 1.0 / 0.4)
                 + _reg_bias_1d_sq(p_diff_reg, m_i_md, 1.0 / 0.8)
-                + _reg_bias_1d_sq(p_diff_reg, m_i_hi, 1.0 / 1.5)
+                + _reg_bias_1d_sq(p_diff_reg, m_i_hi, 1.0 / 1.5, allow_dagger_hi=True)
             )
         if qp_in_loc is not None:
             rwp_in_b = torch.clamp((dm_loc * qp_in_loc).sum(dim=0) * 1.0e3, min=0.0)
@@ -3007,9 +3012,9 @@ def _compute_distill_loss(
             )
             loss = loss + 1.5 * (
                 _reg_bias_1d_sq(p_diff_reg, m_r_lo, 1.0 / 0.4)
-                + _reg_bias_1d_sq(p_diff_reg, m_r_hi, 1.0 / 2.0)
+                + _reg_bias_1d_sq(p_diff_reg, m_r_hi, 1.0 / 2.0, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(rwp_diff_reg, m_r_lo, 1.0 / 10.0)
-                + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 30.0)
+                + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 30.0, allow_dagger_hi=True)
             )
 
         if qc_in_loc is not None:
@@ -3026,7 +3031,7 @@ def _compute_distill_loss(
             loss = loss + 1.5 * (
                 _reg_bias_1d_sq(lwp_diff_reg, m_l_lo, 1.0 / 3.0)
                 + _reg_bias_1d_sq(lwp_diff_reg, m_l_md, 1.0 / 8.0)
-                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 25.0)
+                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 25.0, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.015)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_md, 1.0 / 0.025)
             )
@@ -3041,7 +3046,7 @@ def _compute_distill_loss(
         s_sed_i = F.softplus(sed_i_logit_loc[1:])
         f_sed_i = s_sed_i / (1.0 + s_sed_i)
         if int(f_sed_i.shape[0]) >= 3:
-            loss = loss + 0.5 * _ptmean_2d((f_sed_i[2:] - 2.0 * f_sed_i[1:-1] + f_sed_i[:-2]).square())
+            loss = loss + 1.5 * _ptmean_2d((f_sed_i[2:] - 2.0 * f_sed_i[1:-1] + f_sed_i[:-2]).square())
 
     with torch.no_grad():
         rmse_t = torch.sqrt(F.mse_loss(t_p2[:, :b_h], t_tgt))
@@ -3124,6 +3129,8 @@ def train_student_online(
     # On restart resume (`steps_seen >= warmup_steps`), refill the empty GPU replay buffer with
     # globally diverse teacher samples before running AdamW updates on pretrained weights.
     min_replay = 2048 if (state.steps_seen >= state.warmup_steps and state.replay.capacity >= 4096) else 64
+    if state.steps_seen < state.warmup_steps and state.replay.capacity >= 16384 and state.n_cells >= 10240 and b_fresh <= 64:
+        min_replay = max(min_replay, 1024)
     ovr = int(getattr(state, "min_replay_override", 0))
     if ovr > min_replay:
         min_replay = min(ovr, max(int(state.replay.capacity) // 2, min_replay))
@@ -3337,7 +3344,7 @@ def train_student_online(
         last_loss, last_rthm, last_rqn = loss, r_thm, r_qn
 
     if last_loss is not None and state.ema_net is not None:
-        if state.steps_seen < state.warmup_steps:
+        if state.steps_seen < state.warmup_steps or state.grad_updates <= n_steps:
             ema_d = 0.0
         elif state.grad_updates < 5000:
             ema_d = 0.94
@@ -3400,7 +3407,7 @@ def predict_student_columns(
     want_flux: bool = False,  # also return out["water_flux"], the closure's internal water fluxes
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched student inference with exact conservation closure, spatial scores, and epistemic uncertainty."""
-    infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
+    infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps and state.grad_updates > 0) else state.net
     infer_net.eval()
     n_s = int(x_stu.shape[0])
     nz = int(rho_d.shape[0])
@@ -5383,7 +5390,7 @@ def predict_rad_student_columns(
     use_cuda_graph: bool = True,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched FP16/BF16 radiation student inference with exact per-subcolumn energy closure."""
-    infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
+    infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps and state.grad_updates > 0) else state.net
     infer_net.eval()
     m_s = int(x_stu.shape[0])
     nz = int(cp_layer.shape[0])

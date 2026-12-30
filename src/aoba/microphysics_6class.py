@@ -283,7 +283,7 @@ def step_microphysics_six_class_2m(
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
     accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
     subgrid_drh = compute_subgrid_rh_halfwidth_6c(dx_m)
-    f_scale_mp = min(max((float(dx_m) - 100.0) / 900.0, 0.0), 1.0)
+    f_scale_mp = min(max((float(dx_m) - 100.0) / 1150.0, 0.0), 1.0)
     if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
         return dispatch_microphysics_6class_metal(
             rho_d=rho_d,
@@ -461,12 +461,15 @@ def step_microphysics_six_class_2m(
         ectei_pre = eis_pre - 0.23 * (C.L_V0 / C.CP_D) * torch.clamp(qn0_mp - q_700_pre, min=0.0)
         w_ectei_pre = torch.where(
             th700_den_pre > 1.0e-5,
-            torch.clamp((ectei_pre + 2.8) / 3.8, min=0.0, max=1.0) * torch.clamp((t0_pre - 267.15) / 3.5, min=0.0, max=1.0),
+            torch.clamp((ectei_pre + 4.5) / 5.2, min=0.0, max=1.0)
+            * torch.clamp((eis_pre - 0.8) / 2.4, min=0.0, max=1.0)
+            * torch.clamp((t0_pre - 267.15) / 3.5, min=0.0, max=1.0),
             torch.zeros_like(ectei_pre),
         )
         dth01_pre = (th_li1_mp - th_li0_mp) / dz01_mp
         w_coupled_pre = torch.clamp((0.025 - dth01_pre) / 0.015, min=0.0, max=1.0)
-        w_sc_pre = is_ocn * float(f_scale_mp) * (0.12 + 0.88 * w_dry_pre) * w_ectei_pre * w_coupled_pre
+        w_dry_sc_pre = w_dry_pre * torch.sqrt(torch.clamp(w_dry_pre, min=0.0))
+        w_sc_pre = is_ocn * float(f_scale_mp) * w_dry_sc_pre * w_ectei_pre * w_coupled_pre
         w_pbl_k = torch.clamp((pi_ex - 0.920 * pi_ex0_init) / (0.020 * pi_ex0_init), min=0.0, max=1.0)
         w_sc_pbl = torch.clamp(w_sc_pre * w_pbl_k, min=0.0, max=1.0)
     else:
@@ -870,7 +873,7 @@ def step_microphysics_six_class_2m(
     f_th_sub = torch.clamp((300.0 - th_li_final) / 12.0, 0.04, 1.00) * f_cold_sub
     drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
     # Decouple Sc inversion grid-scale factor f_scale_mp from base subgrid RH half-width tuning.
-    f_scale_mp = min(max((float(dx_m) - 100.0) / 900.0, 0.0), 1.0)
+    f_scale_mp = min(max((float(dx_m) - 100.0) / 1150.0, 0.0), 1.0)
     if nz >= 3 and f_scale_mp > 0.0:
         rh_chk = torch.clamp(qn_final / torch.clamp(qsat_chk, min=1.0e-7), min=0.0, max=1.5)
         in_mft_mp = (pi_ex <= 0.905 * pi_ex0) & (pi_ex >= 0.815 * pi_ex0)
@@ -914,12 +917,14 @@ def step_microphysics_six_class_2m(
         ectei_s = eis_s - 0.23 * (C.L_V0 / C.CP_D) * torch.clamp(qn0_mp - q_700_mp, min=0.0)
         w_eis_mp = torch.where(
             th700_den_s > 1.0e-5,
-            torch.clamp((ectei_s + 2.8) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 267.15) / 3.5, min=0.0, max=1.0),
+            torch.clamp((ectei_s + 4.5) / 5.2, min=0.0, max=1.0)
+            * torch.clamp((eis_s - 0.8) / 2.4, min=0.0, max=1.0)
+            * torch.clamp((t_0_mp - 267.15) / 3.5, min=0.0, max=1.0),
             torch.zeros_like(ectei_s),
         )
         dz01_mp = torch.clamp(0.5 * (dz_4d[1:2] + dz_4d[0:1]), min=20.0)
         w_coupled_mp = torch.clamp((0.025 - (th_li_final[1:2] - th_li_final[0:1]) / dz01_mp) / 0.015, min=0.0, max=1.0)
-        w_dry_sc_mp = 0.12 + 0.88 * w_dry_mp
+        w_dry_sc_mp = w_dry_mp * torch.sqrt(torch.clamp(w_dry_mp, min=0.0))
         w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp
         k_mp = torch.arange(nz, device=rho_d.device).view(nz, 1, 1, 1)
         valid_mp = (k_mp >= 1) & (k_mp < (nz - 1))

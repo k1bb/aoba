@@ -1942,8 +1942,11 @@ kernel void microphysics_6class_col(
                 float q_700_pre = q700_pre_num * inv_d700_pre;
                 float eis_pre = lts_pre - gamma_m_850_pre * max(z_700_pre - z_lcl_pre, 0.0f);
                 float ectei_pre = eis_pre - 0.23f * (L_V0 / CP_D) * max(qn0_mp - q_700_pre, 0.0f);
-                float w_ectei_pre = clamp((ectei_pre + 2.8f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_pre - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f);
-                float w_sc_pre = is_ocn * f_scale_mp * (0.12f + 0.88f * w_dry_pre) * w_ectei_pre * w_coupled_mp;
+                float w_ectei_pre = clamp((ectei_pre + 4.5f) * (1.0f / 5.2f), 0.0f, 1.0f)
+                                  * clamp((eis_pre - 0.8f) * (1.0f / 2.4f), 0.0f, 1.0f)
+                                  * clamp((t_0_pre - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f);
+                float w_dry_sc_pre = w_dry_pre * sqrt(max(w_dry_pre, 0.0f));
+                float w_sc_pre = is_ocn * f_scale_mp * w_dry_sc_pre * w_ectei_pre * w_coupled_mp;
                 w_sc_pbl = clamp(w_sc_pre * w_pbl_k, 0.0f, 1.0f);
             }
             float r6_thr = (5.5f - 1.2f * w_warm_kk) + 3.5f * w_sc_pbl;
@@ -2272,9 +2275,11 @@ kernel void microphysics_6class_col(
                 // Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3 & Fig. 2b): ECTEI
                 float ectei_mp = eis_mp - 0.23f * (L_V0 / CP_D) * max(qn0_mp - q_700_mp, 0.0f);
                 float w_eis_mp = (th700_den_mp > 1.0e-5f)
-                    ? (clamp((ectei_mp + 2.8f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
+                    ? (clamp((ectei_mp + 4.5f) * (1.0f / 5.2f), 0.0f, 1.0f)
+                     * clamp((eis_mp - 0.8f) * (1.0f / 2.4f), 0.0f, 1.0f)
+                     * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
                     : 0.0f;
-                float w_dry_sc_mp = 0.12f + 0.88f * w_dry_mp;
+                float w_dry_sc_mp = w_dry_mp * sqrt(max(w_dry_mp, 0.0f));
                 float w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp;
                 float w_liq_top_mp = clamp((t_li_f - 248.15f) / 12.0f, 0.0f, 1.0f);
                 float drh_sc_k = wz_mp * w_liq_top_mp * w_sc_mp * min(0.30f, 68.0f * max(cap_mp - 0.0018f, 0.0f));

@@ -187,6 +187,7 @@ def recompute_derived_constants() -> None:
     global _FALL_PREF_R, _FALL_PREF_S, _FALL_PREF_G
     global _ACCR_RC, _ACCR_SC, _ACCR_GC, _ACCR_RI, _ACCR_SI, _ACCR_GI
     global _AEM_R, _BEM_R, _AEM_S, _BEM_S, _AEM_G, _BEM_G
+    global KK00_AUTO_COEF, M_MAX_DROP_KG, M_MAX_ICE_KG
     _FALL_PREF_R = _precompute_fall_coeff(A_FALL_RAIN, B_FALL_RAIN, RHO_RAIN, N0_RAIN)
     _FALL_PREF_S = _precompute_fall_coeff(A_FALL_SNOW, B_FALL_SNOW, RHO_SNOW, N0_SNOW)
     _FALL_PREF_G = _precompute_fall_coeff(A_FALL_GRAUPEL, B_FALL_GRAUPEL, RHO_GRAUPEL, N0_GRAUPEL)
@@ -199,6 +200,9 @@ def recompute_derived_constants() -> None:
     _AEM_R, _BEM_R = _precompute_evap_coeffs(A_FALL_RAIN, B_FALL_RAIN, RHO_RAIN, N0_RAIN, AF_RAIN, BF_RAIN)
     _AEM_S, _BEM_S = _precompute_evap_coeffs(A_FALL_SNOW, B_FALL_SNOW, RHO_SNOW, N0_SNOW, AF_SNOW, BF_SNOW)
     _AEM_G, _BEM_G = _precompute_evap_coeffs(A_FALL_GRAUPEL, B_FALL_GRAUPEL, RHO_GRAUPEL, N0_GRAUPEL, AF_GRAUPEL, BF_GRAUPEL)
+    KK00_AUTO_COEF = compute_kk00_auto_coef(4000.0)
+    M_MAX_DROP_KG = (4.0 * math.pi / 3.0) * 1000.0 * LIQ_DISP_KAPPA * ((RE_LIQ_MAX_UM * 1.0e-6) ** 3)
+    M_MAX_ICE_KG = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * (((RE_ICE_MAX_UM * 1.0e-6) / 1.15) ** 3)
     _MP_METAL_CONSTS[:] = [
         C.P_REF, C.R_D, C.R_V, C.CP_D, C.GAMMA_D, C.KAPPA_D,
         C.RV_OVER_RD, C.EPS_WATER, C.L_V0, C.L_F0, C.L_S0,
@@ -500,21 +504,23 @@ CCN_LAND_BASE_CM3: float = 140.0     # Clean pre-industrial continental biogenic
 CCN_DUST_SCALE_CM3: float = 120.0    # Additional CCN per 10 ug m^-3 mineral dust [cm^-3]
 INP_DUST_ENHANCE: float = 4.0        # DeMott et al. (2010) dust immersion INP enhancement factor [-]
 KK00_AUTO_COEF_LES: float = 1100.0    # Khairoutdinov & Kogan (2000, Eq. 29) warm-rain autoconversion prefactor
-KK00_AUTO_COEF: float = 42000.0      # Reference 4 km CRM subgrid LWC-variance-enhanced KK00 (MG08 / Boutle et al., 2014)
 KK00_DX_LES_M: float = 50.0          # Reference LES grid spacing [m]
-KK00_SCALE_EXP: float = 0.784486     # Scale-aware power-law exponent bridging 50 m LES (1350) -> 4 km CRM (42000)
+KK00_SCALE_EXP: float = 0.784486     # Scale-aware power-law exponent bridging 50 m LES -> 4 km CRM
 
 
 def compute_kk00_auto_coef(dx_m: float = 4000.0) -> float:
     """Scale-aware KK00 warm-rain autoconversion coefficient as a function of grid spacing `dx_m` [m].
 
-    Smoothly bridges Khairoutdinov & Kogan (2000, Eq. 29) at 50 m LES (`1350`) to subgrid LWC-variance-enhanced
-    cloud-resolving grids (Morrison & Gettelman, 2008; Boutle et al., 2014; `42000` at 4 km).
+    Smoothly bridges Khairoutdinov & Kogan (2000, Eq. 29) at 50 m LES to subgrid LWC-variance-enhanced
+    cloud-resolving grids (Morrison & Gettelman, 2008; Boutle et al., 2014).
     AOBA Formulation Eqs. (5.11) & (5.13).
     """
     dx_eff = max(float(dx_m), KK00_DX_LES_M)
     c_raw = KK00_AUTO_COEF_LES * ((dx_eff / KK00_DX_LES_M) ** KK00_SCALE_EXP)
     return min(max(c_raw, KK00_AUTO_COEF_LES), 120000.0)
+
+
+KK00_AUTO_COEF: float = compute_kk00_auto_coef(4000.0)  # Reference 4 km CRM subgrid LWC-variance-enhanced KK00 (MG08 / Boutle et al., 2014)
 LIQ_DISP_KAPPA: float = 0.72         # Martin et al. (1994) droplet spectral dispersion kappa = (r_v/r_e)^3 [-]
 RHO_CLOUD_ICE: float = 500.0         # Effective cloud-ice crystal bulk density [kg m^-3] (Wyser, 1998)
 RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effective radius [um]
@@ -668,10 +674,11 @@ def compute_sulfate_aged_dust_inp_factor(
     return torch.where(has_dust, torch.clamp(fac, min=0.25, max=1.5), torch.ones_like(q_d))
 
 
-def _get_mp2m_metal_consts(kk00_auto_coef: float = KK00_AUTO_COEF) -> list[float]:
+def _get_mp2m_metal_consts(kk00_auto_coef: float | None = None) -> list[float]:
+    kk00_val = compute_kk00_auto_coef(4000.0) if kk00_auto_coef is None else float(kk00_auto_coef)
     return _MP_METAL_CONSTS + [
         CCN_OCEAN_BASE_CM3, CCN_LAND_BASE_CM3, CCN_DUST_SCALE_CM3, INP_DUST_ENHANCE,
-        float(kk00_auto_coef), RHO_CLOUD_ICE, RE_ICE_MIN_UM, RE_ICE_MAX_UM, INP_MIN_HET_M3,
+        kk00_val, RHO_CLOUD_ICE, RE_ICE_MIN_UM, RE_ICE_MAX_UM, INP_MIN_HET_M3,
     ]
 
 

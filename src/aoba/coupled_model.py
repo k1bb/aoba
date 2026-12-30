@@ -3730,11 +3730,14 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
         _min_mature = min(16, max(n_pool_act // 2, 1))
         _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
         if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
-            _m_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 or (not _strat_flags[i]))]
+            _m_list = [
+                i for i in range(n_pool_act)
+                if (pool.slot_age_cpu[i] >= 2 if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
+            ]
             _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
         else:
-            _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
-            _sh_list = _m_list
+            _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 2]
+            _sh_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
         _dev_loc = t_idx.device
         if len(_m_list) < _min_mature:
             _skip_immature_all = True
@@ -3758,8 +3761,34 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 else:
                     _sh_loc = _sc[1]
         else:
+            if len(_sh_list) < _min_mature:
+                _skip_shadow_immature = True
+            elif len(_sh_list) < n_pool_act:
+                _sh_key = tuple(_sh_list)
+                _sc = getattr(pool, "_sh_loc_cache", None)
+                if _sc is None or _sc[0] != _sh_key or _sc[1].device != _dev_loc:
+                    _sh_loc = torch.tensor(_sh_list, device=_dev_loc, dtype=torch.int64)
+                    pool._sh_loc_cache = (_sh_key, _sh_loc)  # type: ignore[attr-defined]
+                else:
+                    _sh_loc = _sc[1]
+    elif (
+        model.crm_distill.warmup_steps >= 12
+        and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
+    ):
+        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 1]
+        _dev_loc = t_idx.device
+        if len(_m_list) < 1:
+            _skip_immature_all = True
+            _skip_shadow_immature = True
+        elif len(_m_list) < n_pool_act:
+            _m_key = tuple(_m_list)
+            _mc = getattr(pool, "_m_loc_cache", None)
+            if _mc is None or _mc[0] != _m_key or _mc[1].device != _dev_loc:
+                _m_loc = torch.tensor(_m_list, device=_dev_loc, dtype=torch.int64)
+                pool._m_loc_cache = (_m_key, _m_loc)  # type: ignore[attr-defined]
+            else:
+                _m_loc = _mc[1]
             _sh_loc = _m_loc
-            _skip_shadow_immature = _skip_immature_all
 
     _strat_t_full = _get_pool_strat_mask(pool, model.crm_distill, n_pool_act, t_idx.device)
     if not _skip_shadow_immature and bool(model.cfg.enable_distill_shadow_diag) and (
@@ -10868,11 +10897,14 @@ def step_aoba_model(
                     _min_mature = min(16, max(n_pool_act // 2, 1))
                     _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
                     if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
-                        _m_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 or (not _strat_flags[i]))]
+                        _m_list = [
+                            i for i in range(n_pool_act)
+                            if (pool.slot_age_cpu[i] >= 2 if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
+                        ]
                         _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
                     else:
-                        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
-                        _sh_list = _m_list
+                        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 2]
+                        _sh_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
                     _dev_loc = t_idx.device
                     if len(_m_list) < _min_mature:
                         _skip_immature_all = True
@@ -10896,8 +10928,35 @@ def step_aoba_model(
                             else:
                                 _sh_loc = _sc[1]
                     else:
+                        if len(_sh_list) < _min_mature:
+                            _skip_shadow_immature = True
+                        elif len(_sh_list) < n_pool_act:
+                            _sh_key = tuple(_sh_list)
+                            _sc = getattr(pool, "_sh_loc_cache", None)
+                            if _sc is None or _sc[0] != _sh_key or _sc[1].device != _dev_loc:
+                                _sh_loc = torch.tensor(_sh_list, device=_dev_loc, dtype=torch.int64)
+                                pool._sh_loc_cache = (_sh_key, _sh_loc)  # type: ignore[attr-defined]
+                            else:
+                                _sh_loc = _sc[1]
+                elif (
+                    has_pool
+                    and model.crm_distill.warmup_steps >= 12
+                    and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
+                ):
+                    _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 1]
+                    _dev_loc = t_idx.device
+                    if len(_m_list) < 1:
+                        _skip_immature_all = True
+                        _skip_shadow_immature = True
+                    elif len(_m_list) < n_pool_act:
+                        _m_key = tuple(_m_list)
+                        _mc = getattr(pool, "_m_loc_cache", None)
+                        if _mc is None or _mc[0] != _m_key or _mc[1].device != _dev_loc:
+                            _m_loc = torch.tensor(_m_list, device=_dev_loc, dtype=torch.int64)
+                            pool._m_loc_cache = (_m_key, _m_loc)  # type: ignore[attr-defined]
+                        else:
+                            _m_loc = _mc[1]
                         _sh_loc = _m_loc
-                        _skip_shadow_immature = _skip_immature_all
 
                 _strat_t_full = _get_pool_strat_mask(
                     pool if has_pool else None, model.crm_distill, int(t_idx.numel()), t_idx.device
@@ -11036,7 +11095,14 @@ def step_aoba_model(
                 or _will_icesheet_remap
                 or (os.environ.get("AOBA_FORCE_FULL_STU_4D", "0") == "1")
             )
-            in_sparse_warmup = use_contig_stu and (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)
+            in_sparse_warmup = use_contig_stu and (
+                (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)
+                or (
+                    nc >= 10240
+                    and model.crm_distill.grad_updates == 0
+                    and model.crm_distill.steps_seen < max(model.crm_distill.warmup_steps, 48)
+                )
+            )
             if in_sparse_warmup:
                 # Sparse warmup (`steps_seen < warmup_steps`): advance host smoothly via 1D MYNN +
                 # thermodynamic saturation adjustment (no random-weight NN residuals and no uncondensed
@@ -11047,17 +11113,21 @@ def step_aoba_model(
                 t_w_sat, qv_w_sat, qc_w_sat, qi_w_sat = saturation_adjustment(
                     t_li_w, pres_mynn_sd, qn_mynn_sd
                 )
-                # Conservative warmup autoconversion fallout prevents artificial cloud pileup over 24 warmup steps
-                qc_w_fall = torch.clamp(qc_w_sat - 2.0e-4, min=0.0)
-                qi_w_fall = torch.clamp(qi_w_sat - 4.0e-5, min=0.0)
+                # Conservative warmup autoconversion & precipitation fallout prevents artificial cloud/q_p pileup
+                qc_w_fall = torch.clamp(qc_w_sat - 1.2e-4, min=0.0)
+                qi_w_fall = torch.clamp(qi_w_sat - 1.5e-5, min=0.0)
                 qc_w_sat = qc_w_sat - qc_w_fall
                 qi_w_sat = qi_w_sat - qi_w_fall
-                p_w_mass = (rho_pre_sd * atmos.dz_c * (qc_w_fall + qi_w_fall)).sum(dim=0) / dt
+                f_qp_w = -math.expm1(-float(dt) / 1800.0)
+                qp_w_pos = torch.clamp(qp_pre_sd, min=0.0)
+                qp_w_fall = f_qp_w * qp_w_pos
+                qp_w_rem = qp_w_pos - qp_w_fall
+                p_w_mass = (rho_pre_sd * atmos.dz_c * (qc_w_fall + qi_w_fall + qp_w_fall)).sum(dim=0) / dt
                 f_w_snow = torch.clamp((278.0 - t_w_sat[0]) / 6.0, min=0.0, max=1.0)
                 thm_w_sat = (t_w_sat / torch.clamp(exner_mynn_sd, min=1.0e-3)) * (1.0 + C.RV_OVER_RD * qv_w_sat)
                 atmos.theta_m = thm_w_sat
                 atmos.q_n = qv_w_sat + qc_w_sat + qi_w_sat
-                atmos.q_p = qp_pre_sd
+                atmos.q_p = qp_w_rem
                 atmos.q_v = qv_w_sat
                 atmos.q_c = qc_w_sat
                 atmos.q_i = qi_w_sat
@@ -11071,7 +11141,7 @@ def step_aoba_model(
                 crm.rho_d.copy_(atmos.rho_d.unsqueeze(-1).unsqueeze(-1))
                 crm.theta_m = thm_w_sat.unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm.theta_m - mean_2d(crm.theta_m, keepdim=True))
                 crm.q_n.copy_(atmos.q_n.unsqueeze(-1).unsqueeze(-1))
-                crm.q_p.copy_(qp_pre_sd.unsqueeze(-1).unsqueeze(-1))
+                crm.q_p.copy_(qp_w_rem.unsqueeze(-1).unsqueeze(-1))
                 crm.q_v.copy_(qv_w_sat.unsqueeze(-1).unsqueeze(-1))
                 crm.q_c.copy_(qc_w_sat.unsqueeze(-1).unsqueeze(-1))
                 crm.q_i.copy_(qi_w_sat.unsqueeze(-1).unsqueeze(-1))

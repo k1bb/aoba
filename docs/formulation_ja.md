@@ -1033,7 +1033,7 @@ $$
 \delta_{\mathrm{RH,base}} &= \min\!\left(0.20,\ \delta_{\mathrm{RH},0}(\Delta x)\,f_{\mathrm{LCL}}\,\operatorname{clamp}\!\left(\frac{p - 55000}{25000},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{300 - \theta_{li}}{12},\ 0.04,\ 1\right)\operatorname{clamp}\!\left(\frac{T_{li} - 250.15}{20},\ 0.30,\ 1\right)f_{\mathrm{inv}}\right), \\
 \mathrm{EIS} &= (\theta_{li,700} - \theta_{li,0}) - \Gamma_{m,850}\max(z_{700} - z_{\mathrm{LCL}},\ 0), \qquad \mathrm{ECTEI} = \mathrm{EIS} - 0.23\,\frac{L_{v0}}{c_{pd}}\max(q_{n,0} - q_{n,700},\ 0), \\
 S_{\mathrm{sc},k} &= \max_{j \ge k}\!\big(w_{z,\mathrm{sc},j}\,S_j\,e^{-(z_j - z_k)/450\ \mathrm{m}}\big), \\
-w_{\mathrm{sc}} &= f_{\mathrm{ocn}}\,f_{\mathrm{scale}}\,(0.12 + 0.88\,w_{\mathrm{dry}})\operatorname{clamp}\!\left(\frac{\mathrm{ECTEI} + 2.8}{3.8},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{T_{li,0} - 267.15}{3.5},\ 0,\ 1\right)w_{\mathrm{coupled}}, \\
+w_{\mathrm{sc}} &= f_{\mathrm{ocn}}\,f_{\mathrm{scale}}\,w_{\mathrm{dry}}^{3/2}\,\operatorname{clamp}\!\left(\frac{\mathrm{ECTEI} + 4.5}{5.2},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{\mathrm{EIS} - 0.8}{2.4},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{T_{li,0} - 267.15}{3.5},\ 0,\ 1\right)w_{\mathrm{coupled}}, \\
 \delta_{\mathrm{RH,sc},k} &= w_{z,\mathrm{sc},k}\,\operatorname{clamp}\!\left(\frac{T_{li,k} - 248.15}{12.0},\ 0,\ 1\right)w_{\mathrm{sc}}\,\min\!\big(68.0\max(S_{\mathrm{sc},k} - 0.0018,\ 0),\ 0.30\big), \\
 \delta_{\mathrm{RH}} &= \min(\delta_{\mathrm{RH,base}} + \delta_{\mathrm{RH,sc}},\ 0.34), \qquad d_s = \delta_{\mathrm{RH}}\,q_{\mathrm{sat}}(T, p), \qquad u = \frac{q_n - q_{\mathrm{sat}}(T, p)}{d_s}, \\
 q_{\mathrm{cond}} &= \begin{cases}
@@ -1045,7 +1045,7 @@ q_n - q_{\mathrm{sat}}, & u \ge 1
 \end{aligned} \tag{5.15b}
 $$
 
-ここで $f_{\mathrm{LCL}} = \operatorname{clamp}((\Pi_0 - \Pi - 0.0025\Pi_0)/(0.0055\Pi_0), 0, 1)$、$f_{\mathrm{inv}} = 1 + 10\operatorname{clamp}(\partial_z\theta_{li}^+ - 0.015, 0, 0.030)$、$w_{\mathrm{dry}} = \operatorname{clamp}((0.58 - \mathrm{RH}_{\mathrm{MFT}})/0.24, 0, 1)$（$\Pi/\Pi_0 \in [0.815, 0.905]$）、$w_{\mathrm{coupled}} = \operatorname{clamp}((0.025 - \partial_z\theta_{li,01})/0.015, 0, 1)$、$f_{\mathrm{scale}} = \operatorname{clamp}((\Delta x_{\mathrm{CRM}} - 100)/900, 0, 1)$ であり、減衰ニュートン反復によって $T_{li}$ と $\theta_{li}$ を厳密保存する。OSSP 生徒閉鎖（`src/aoba/crm_self_distill.py`, 第 8.7 節）では、無パラメータの Clausius–Clapeyron 飽和調節と、厳密な対称非負 PDF 実行可能区間 $[q_{\mathrm{eq}}, q_{\mathrm{cap}}]$ 上の凸包 3 次サブグリッド凝結補間（式 8.14b）を用い、CRM 上端リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）で厳密な剛体蓋恒等写像を課す。
+ここで $f_{\mathrm{LCL}} = \operatorname{clamp}((\Pi_0 - \Pi - 0.0025\Pi_0)/(0.0055\Pi_0), 0, 1)$、$f_{\mathrm{inv}} = 1 + 10\operatorname{clamp}(\partial_z\theta_{li}^+ - 0.015, 0, 0.030)$、$w_{\mathrm{dry}} = \operatorname{clamp}((0.58 - \mathrm{RH}_{\mathrm{MFT}})/0.24, 0, 1)$（$\Pi/\Pi_0 \in [0.815, 0.905]$）、$w_{\mathrm{coupled}} = \operatorname{clamp}((0.025 - \partial_z\theta_{li,01})/0.015, 0, 1)$、$f_{\mathrm{scale}} = \operatorname{clamp}((\Delta x_{\mathrm{CRM}} - 100)/1150, 0, 1)$ であり、減衰ニュートン反復によって $T_{li}$ と $\theta_{li}$ を厳密保存する。OSSP 生徒閉鎖（`src/aoba/crm_self_distill.py`, 第 8.7 節）では、無パラメータの Clausius–Clapeyron 飽和調節と、厳密な対称非負 PDF 実行可能区間 $[q_{\mathrm{eq}}, q_{\mathrm{cap}}]$ 上の凸包 3 次サブグリッド凝結補間（式 8.14b）を用い、CRM 上端リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）で厳密な剛体蓋恒等写像を課す。
 
 ### 5.6 選択制 CRM 非誘導帯電落雷・$\mathrm{LNO}_x$ および超高層発光現象 (`lightning_scheme`)
 

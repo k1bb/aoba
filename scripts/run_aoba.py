@@ -4958,7 +4958,34 @@ def main() -> None:
             model.rad_distill = None
         if getattr(model, "lightning_distill", None) is not None:
             model.lightning_distill = None
-        print("  [--reset-ossp] Cleared CRM/Rad/Lightning OSSP student weights for clean warmup on current closure.", flush=True)
+        _sp_rst = getattr(model, "sparse_crm_pool", None)
+        if _sp_rst is not None:
+            _sp_rst.slot_cell_ids.fill_(-1)
+            _sp_rst.slot_age_cpu = [0] * int(_sp_rst.n_pool)
+            _sp_rst.slot_is_strat_cpu = [True] * int(_sp_rst.n_pool)
+            _sp_rst.q_rad.zero_()
+            _sp_rst.q_rad_valid = False
+            for _attr in (
+                "_last_cohort",
+                "_sync_cache_ref",
+                "_sync_cache_slots_ptr",
+                "_cur_ids_cpu",
+                "_cur_ids_ptr",
+                "_m_loc_cache",
+                "_sh_loc_cache",
+            ):
+                if hasattr(_sp_rst, _attr):
+                    delattr(_sp_rst, _attr)
+        _lt_rst = getattr(model, "explicit_lightning", None)
+        if _lt_rst is not None:
+            _lt_rst.q_chg.zero_()
+            _lt_rst.phi_e.zero_()
+            _lt_rst.e_mag.zero_()
+            _lt_rst.e_z.zero_()
+            _lt_rst.last_flash_ic_s = 0.0
+            _lt_rst.last_flash_cg_s = 0.0
+            _lt_rst.last_e_max_kv_m = 0.0
+        print("  [--reset-ossp] Cleared CRM/Rad/Lightning OSSP student weights, sparse teacher pool, and explicit lightning state for clean warmup on current closure.", flush=True)
 
     model.slow_carbon_accel = max(float(args.slow_carbon_accel), 1.0)
     if model.slow_carbon_accel > 1.0:
