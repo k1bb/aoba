@@ -1707,7 +1707,7 @@ kernel void microphysics_6class_col(
     constant float4& f_p6        [[buffer(27)]], // [vr_scale, vs_scale, vg_scale, SUBGRID_DRH]
     device const float* w_eff_s  [[buffer(28)]],
     constant float4& f_p7        [[buffer(29)]], // [KK00_AUTO_LES, F_SCALE_MP_IN, INP_MIN_HET, K_WBF_COEF]
-    constant float4& f_p8        [[buffer(30)]], // [E_SI, E_GI, 0, 0]
+    constant float4& f_p8        [[buffer(30)]], // [E_SI, E_GI, KK00_NC_EXP, 0]
     uint col                     [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1756,6 +1756,7 @@ kernel void microphysics_6class_col(
     float E_GC_VAL  = f_p5.x;
     float E_SI_VAL  = f_p8.x;
     float E_GI_VAL  = f_p8.y;
+    float KK00_NC_EXP = (f_p8.z < -0.01f) ? f_p8.z : -1.79f;
     float VI_SCALE  = max(f_p5.y / 0.35f, 0.20f);
     float E_TRIPLE  = 611.2f;
     float IMM_FREEZE_SLOPE = (f_p5.z > 0.0f) ? f_p5.z : 0.45f;
@@ -1958,8 +1959,8 @@ kernel void microphysics_6class_col(
             float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : w0_up;
             float f_up_kk = has_weff ? (f_up_min + (1.0f - f_up_min) / (1.0f + exp(clamp((w0_up - w_val) / 0.15f, -20.0f, 20.0f)))) : (0.75f - 0.15f * w_sc_pbl);
             float kk_eff = KK00_AUTO_LES + (KK00_AUTO - KK00_AUTO_LES) * f_up_kk;
-            // Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
-            float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * (4.9906e-4f * pow(nc_cm3 * (1.0f / 70.0f), -1.79f));
+            // Scale-aware Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (LES -1.79 -> entrainment-buffered CRM)
+            float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * (4.9906e-4f * pow(nc_cm3 * (1.0f / 70.0f), KK00_NC_EXP));
             float k_accr = (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
             float dq_c2r = (-esm_expm1(-min((k_auto + k_accr) * dt, 10.0f))) * qc;
             float dq_auto_only = dq_c2r * (k_auto / max(k_auto + k_accr, 1.0e-12f));
@@ -5453,6 +5454,7 @@ def run_microphysics_6class_metal(
     inp_dust_enhance: float = 2.0,
     kk00_auto_coef: float = 13500.0,
     accr_enhance: float = 1.0,
+    kk00_nc_exp: float = -1.79,
     subgrid_rh_halfwidth: float = 0.0,
     f_scale_mp: float = -1.0,
     inp_min_het_m3: float = 3000.0,
@@ -5566,7 +5568,7 @@ def run_microphysics_6class_metal(
         ],
         w_b,
         [float(_mp.KK00_AUTO_COEF_LES), float(f_scale_mp), float(inp_min_het_m3), float(k_wbf_coef)],
-        [float(_mp.E_SI), float(_mp.E_GI), 0.0, 0.0],
+        [float(_mp.E_SI), float(_mp.E_GI), float(kk00_nc_exp), 0.0],
         threads=t_mp6,
         group_size=gs_mp6,
     )

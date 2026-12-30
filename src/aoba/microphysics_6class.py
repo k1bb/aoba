@@ -52,12 +52,14 @@ Q_EPS: float = 1.0e-12
 KK00_6C_SCALE_EXP: float = 1.27
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 1.00
+KK00_6C_ACCR_COEF: float = 1.45
 KK00_6C_ACCR_EXP: float = 0.65
-SUBGRID_DRH_6C_BASE: float = 0.070
-K_WBF_COEF: float = 2.2e-5
+# Entrainment-buffered KK00 CDNC exponent at >=1 km CRM spacing (Wood, 2005; Gryspeerdt et al., 2019; Bellouin et al., 2020)
+KK00_6C_NC_EXP_CRM: float = -1.15
+SUBGRID_DRH_6C_BASE: float = 0.080
+K_WBF_COEF: float = 3.2e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
-IMM_FREEZE_RATE: float = 8.5e-7
+IMM_FREEZE_RATE: float = 2.0e-6
 IMM_FREEZE_SLOPE: float = 0.40
 
 
@@ -82,6 +84,15 @@ def compute_kk00_accr_enhance_6c(dx_m: float = 4000.0) -> float:
     """
     excess_km = max((float(dx_m) - _mp.KK00_DX_LES_M) / 1000.0, 0.0)
     return min(1.0 + KK00_6C_ACCR_COEF * (excess_km ** KK00_6C_ACCR_EXP), 5.5)
+
+
+def compute_kk00_nc_exp_6c(dx_m: float = 4000.0) -> float:
+    """Scale-aware KK00 CDNC exponent bridging LES (-1.79 at <=50 m) to entrainment-buffered CRM (>=1 km).
+
+    References: Khairoutdinov & Kogan (2000, Eq. 29); Wood (2005); Gryspeerdt et al. (2019); Bellouin et al. (2020).
+    """
+    f_gz = min(max((float(dx_m) - _mp.KK00_DX_LES_M) / 950.0, 0.0), 1.0)
+    return -1.79 + f_gz * (float(KK00_6C_NC_EXP_CRM) - (-1.79))
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
@@ -282,6 +293,7 @@ def step_microphysics_six_class_2m(
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
     accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
+    kk00_nc_exp = compute_kk00_nc_exp_6c(dx_m)
     subgrid_drh = compute_subgrid_rh_halfwidth_6c(dx_m)
     f_scale_mp = min(max((float(dx_m) - 100.0) / 1150.0, 0.0), 1.0)
     if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
@@ -313,6 +325,7 @@ def step_microphysics_six_class_2m(
             inp_dust_enhance=_mp.INP_DUST_ENHANCE,
             kk00_auto_coef=kk00_coef,
             accr_enhance=accr_enhance,
+            kk00_nc_exp=kk00_nc_exp,
             subgrid_rh_halfwidth=subgrid_drh,
             f_scale_mp=f_scale_mp,
             inp_min_het_m3=_mp.INP_MIN_HET_M3,
@@ -489,8 +502,8 @@ def step_microphysics_six_class_2m(
     else:
         f_up_kk = 0.75 - 0.15 * w_sc_pbl
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
-    # Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
-    k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, -1.79))
+    # Scale-aware Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (LES -1.79 -> entrainment-buffered CRM)
+    k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, float(kk00_nc_exp)))
     k_accr = (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))

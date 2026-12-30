@@ -62,13 +62,13 @@ from aoba.thermodynamics import diagnose_pressure_temperature
 # Physical constants for explicit bulk electrification & discharge
 EPSILON_0: float = 8.854187817e-12      # Vacuum permittivity [F m^-1]
 RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^-3]
-E_CRIT_SEA_LEVEL: float = 102000.0      # Marshall et al. (1995) / Fierro et al. (2013) km-scale initiation threshold at sea level [V m^-1]
+E_CRIT_SEA_LEVEL: float = 115000.0      # Marshall et al. (1995) / Fierro et al. (2013) km-scale initiation threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
 Q_CHARGE_PER_FLASH_C: float = 15.0      # Fleet-average IC+CG bipolar charge neutralized per lightning flash (15.0 C; Fierro et al., 2013; Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 1.0e-13     # Peak charge separated per rebounding graupel-ice collision (100 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
-W_CHARGE_HALF_REF_MS: float = 2.55      # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
+W_CHARGE_HALF_REF_MS: float = 3.40      # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
 NC_CHARGE_HALF_M3: float = 2.05e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (205 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
@@ -868,11 +868,13 @@ class LightningSelfDistillState:
     teacher_frac_last: float = 1.0
     ema_loss: float = 0.0
     ema_val_corr: float = 0.0
+    ema_val_lrmse: float = 0.0
     # Zero-sync GPU scalar EMAs for live telemetry
     ema_loss_gpu: torch.Tensor | None = None
     ema_loss_valid_gpu: torch.Tensor | None = None
     ema_val_corr_gpu: torch.Tensor | None = None
     ema_val_corr_valid_gpu: torch.Tensor | None = None
+    ema_val_lrmse_gpu: torch.Tensor | None = None
 
     def sync_cpu_metrics(self) -> None:
         """Pull GPU scalar EMAs into CPU diagnostics only at log/checkpoint boundaries."""
@@ -895,6 +897,8 @@ class LightningSelfDistillState:
             and float(self.ema_val_corr_valid_gpu.detach().cpu().item()) > 0.5
         ):
             self.ema_val_corr = float(self.ema_val_corr_gpu.detach().cpu().item())
+            if self.ema_val_lrmse_gpu is not None:
+                self.ema_val_lrmse = float(self.ema_val_lrmse_gpu.detach().cpu().item())
 
 
 def init_lightning_self_distill_state(
@@ -947,6 +951,7 @@ def init_lightning_self_distill_state(
         ema_loss_valid_gpu=torch.zeros((), device=dev, dtype=torch.float32),
         ema_val_corr_gpu=torch.zeros((), device=dev, dtype=torch.float32),
         ema_val_corr_valid_gpu=torch.zeros((), device=dev, dtype=torch.float32),
+        ema_val_lrmse_gpu=torch.zeros((), device=dev, dtype=torch.float32),
     )
 
 
@@ -1079,7 +1084,7 @@ def _lt_loss_and_step(distill_state: LightningSelfDistillState, inp: list[torch.
             F.binary_cross_entropy_with_logits(pred_a[:, 0].float(), ha.float(), reduction="none") * w_g
         ).sum() / w_g_sum
         raw_rate_a = torch.clamp(F.softplus(pred_a[:, 1].float()), max=10.5)
-        mu_a = p_raw_a.detach() * torch.expm1(raw_rate_a)
+        mu_a = p_raw_a * torch.expm1(raw_rate_a)
         y_a = torch.clamp(fa.float(), min=0.0, max=4.0e4)
         eps_a = 1.0e-2
         d_pois = (mu_a - y_a) - (y_a + eps_a) * torch.log((mu_a + eps_a) / (y_a + eps_a))
@@ -1926,6 +1931,8 @@ def step_ossp_distilled_lightning(
         if distill_state.ema_val_corr_gpu is None or distill_state.ema_val_corr_valid_gpu is None:
             distill_state.ema_val_corr_gpu = torch.zeros((), device=dev, dtype=torch.float32)
             distill_state.ema_val_corr_valid_gpu = torch.zeros((), device=dev, dtype=torch.float32)
+        if distill_state.ema_val_lrmse_gpu is None:
+            distill_state.ema_val_lrmse_gpu = torch.zeros((), device=dev, dtype=torch.float32)
 
         _pre_sliced_lt = (int(rho_host.shape[1]) == n_t and int(rain_3d.shape[0]) == n_t and n_t < int(area_cell.numel()))
         if _pre_sliced_lt:
@@ -2030,8 +2037,12 @@ def step_ossp_distilled_lightning(
                 vs = (w_m * ds_v * ds_v).sum()
                 has_var = ((w_tot >= 4.0) & (vt > 1.0e-10) & (vs > 1.0e-10)).to(torch.float32)
                 r_cur = torch.clamp(cov / torch.sqrt(torch.clamp(vt * vs, min=1.0e-20)), -1.0, 1.0)
+                lrmse_cur = torch.sqrt(torch.clamp((w_m * (yt - ys) ** 2).sum() / w_sum, min=0.0))
+                has_lrmse = (w_tot >= 4.0).to(torch.float32)
                 alpha_r = torch.where(distill_state.ema_val_corr_valid_gpu < 0.5, has_var, 0.05 * has_var)
+                alpha_e = torch.where(distill_state.ema_val_corr_valid_gpu < 0.5, has_lrmse, 0.05 * has_lrmse)
                 distill_state.ema_val_corr_gpu.mul_(1.0 - alpha_r).add_(alpha_r * r_cur)
+                distill_state.ema_val_lrmse_gpu.mul_(1.0 - alpha_e).add_(alpha_e * lrmse_cur)
                 distill_state.ema_val_corr_valid_gpu.copy_(torch.maximum(distill_state.ema_val_corr_valid_gpu, has_var))
 
         _min_all_lt = 1024 if (distill_state.steps_seen >= 60 and int(distill_state.all_x.shape[0]) >= 2048) else 32
@@ -2040,15 +2051,28 @@ def step_ossp_distilled_lightning(
             from aoba.runtime import run_cuda_graph_train_step
 
             use_cg_lt = can_use_cuda_graph(dev)
-            _ood_lt = distill_state.grad_updates >= 60 and (distill_state.ema_val_corr < 0.55 or distill_state.ema_loss > 1.2)
+            _ood_lt = distill_state.grad_updates >= 60 and (
+                distill_state.ema_val_corr < 0.55
+                or distill_state.ema_loss > 1.2
+                or distill_state.ema_val_lrmse > 0.65
+            )
             if distill_state.steps_seen < 240 and distill_state.all_size < 4096:
                 n_lt_grad = 2
             elif distill_state.steps_seen < 1800 or _ood_lt:
                 n_lt_grad = 1
             else:
-                n_lt_grad = 1 if (distill_state.steps_seen % 4 == 0) else 0
+                _lt_call_idx = int(getattr(distill_state, "_tea_call_idx", 0))
+                n_lt_grad = 1 if (_lt_call_idx % 2 == 0) else 0
+            distill_state._tea_call_idx = int(getattr(distill_state, "_tea_call_idx", 0)) + 1  # type: ignore[attr-defined]
             if n_lt_grad > 0:
-                if distill_state.steps_seen < 240 or (distill_state.grad_updates >= 60 and (distill_state.ema_val_corr < 0.45 or distill_state.ema_loss > 1.2)):
+                if distill_state.steps_seen < 240 or (
+                    distill_state.grad_updates >= 60
+                    and (
+                        distill_state.ema_val_corr < 0.45
+                        or distill_state.ema_loss > 1.2
+                        or distill_state.ema_val_lrmse > 0.65
+                    )
+                ):
                     _tgt_lr_lt = distill_state.base_lr
                 elif distill_state.steps_seen < 1800 or (distill_state.grad_updates >= 60 and distill_state.ema_val_corr < 0.65):
                     _tgt_lr_lt = 0.5 * distill_state.base_lr
@@ -2099,7 +2123,7 @@ def step_ossp_distilled_lightning(
                         distill_state.ema_loss_gpu.mul_(1.0 - alpha_l).add_(alpha_l * loss_safe)
                         distill_state.ema_loss_valid_gpu.copy_(torch.maximum(distill_state.ema_loss_valid_gpu, is_fin))
                         if distill_state.ema_net is not None:
-                            _ema_d_lt = 0.0 if distill_state.steps_seen < 60 else (0.94 if (distill_state.grad_updates < 1500 or distill_state.ema_val_corr < 0.55) else float(distill_state.ema_decay))
+                            _ema_d_lt = 0.0 if distill_state.steps_seen < 60 else (0.94 if (distill_state.grad_updates < 1500 or distill_state.ema_val_corr < 0.55 or distill_state.ema_val_lrmse > 0.65) else float(distill_state.ema_decay))
                             _update_ema_weights(distill_state.ema_net, distill_state.net, _ema_d_lt)
                         if distill_state.grad_updates % 16 == 0:
                             distill_state.sync_cpu_metrics()

@@ -111,9 +111,9 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 
 # Evergreen vs. Deciduous leaf-habit EEO constants (Kikuzawa, 1991, Eqs. 1-5; Givnish, 2002;
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
-EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
+EVG_COST_RATIO_BASE: float = 1.42  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
 EVG_COST_RATIO_COLD: float = 0.11  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COLD_EFF_PENALTY: float = 0.128 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 28.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 14.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
@@ -988,7 +988,7 @@ def update_daily_acclimation_smith(
     dmax_sh = bio.ema_dmax_days if bio.ema_dmax_days is not None else torch.full_like(ai_sh, 20.0)
     f_sav_gap = torch.maximum(
         torch.sigmoid(5.0 * (ai_sh - 1.58)),
-        torch.sigmoid(5.0 * (ai_sh - 1.18)) * torch.sigmoid((dmax_sh - 82.0) / 10.0),
+        torch.sigmoid(5.0 * (ai_sh - 1.38)) * torch.sigmoid((dmax_sh - 102.0) / 10.0),
     )
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
     f_crown_sh = (1.0 - f_sav_gap) * (0.78 + 0.22 * fevg_sh) + f_sav_gap * (0.30 + 0.70 * fevg_sh)
@@ -1516,8 +1516,8 @@ def solve_darcy_pipe_canopy_height(
     f_gsl_c = torch.clamp(f_gsl, 0.05, 1.0)
     ai_wet = ai * torch.clamp(0.72 + 0.28 * f_gsl_c, 0.72, 1.0)
     seas_gate = torch.maximum(
-        torch.sigmoid(4.0 * (ai - 1.05)),
-        torch.sigmoid((d_eff_days - 74.0) / 10.0) * torch.sigmoid((t_home_k - 284.15) / 3.0),
+        torch.sigmoid(4.0 * (ai - 1.15)),
+        torch.sigmoid((d_eff_days - 100.0) / 10.0) * torch.sigmoid((t_home_k - 284.15) / 3.0),
     )
     dpsi_crit = dpsi_crit_mpa + 0.20 * seas_gate  # Dry-woodland/savanna P50 margin up to 2.60 MPa (Choat et al., 2012)
     d_eff_net = torch.clamp(d_eff_days, min=0.0) * seas_gate
@@ -1819,7 +1819,7 @@ def update_daily_lai_root_height(
     drought_stress = torch.maximum(
         torch.maximum(
             warm_off_gate * torch.sigmoid(5.0 * (ai - 1.52)) * (1.0 - f_gsl),
-            1.25 * warm_winter_gate * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 84.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
+            1.25 * warm_winter_gate * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 104.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.38)),
         ),
         1.55 * mcwd_stress,
     )
@@ -1881,8 +1881,8 @@ def update_daily_lai_root_height(
     # and belowground root/mycorrhizal maintenance & nutrient-acquisition support cost in cold soils (Reich et al., 2014).
     f_cold_reg = torch.sigmoid((279.15 - bio.ema_offseason_temp) / 4.5)
     f_tundra_reg = f_cold_reg * torch.sigmoid(22.0 * (0.205 - f_gsl))
-    k_can_eff = K_BEER_LAI * (1.0 + f_cold_reg * (0.20 + 0.55 * (1.0 - f_gsl)) + 0.30 * f_tundra_reg)
-    cold_soil_cost = 1.0 + f_cold_reg * (0.28 + 1.25 * (1.0 - f_gsl)) + 0.85 * f_tundra_reg
+    k_can_eff = K_BEER_LAI * (1.0 + f_cold_reg * (0.20 + 0.28 * (1.0 - f_gsl)) + 0.30 * f_tundra_reg)
+    cold_soil_cost = 1.0 + f_cold_reg * (0.15 + 0.55 * (1.0 - f_gsl)) + 0.85 * f_tundra_reg
     savanna_drought_cost = (
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st

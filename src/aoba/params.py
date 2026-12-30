@@ -166,6 +166,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "kk00_6c_scale_exp": (_mp6, "KK00_6C_SCALE_EXP"),
         "kk00_6c_accr_coef": (_mp6, "KK00_6C_ACCR_COEF"),
         "kk00_6c_accr_exp": (_mp6, "KK00_6C_ACCR_EXP"),
+        "kk00_6c_nc_exp_crm": (_mp6, "KK00_6C_NC_EXP_CRM"),
         "liq_disp_kappa": (_mp, "LIQ_DISP_KAPPA"),
         "re_liq_min_um": (_mp, "RE_LIQ_MIN_UM"),
         "re_liq_max_um": (_mp, "RE_LIQ_MAX_UM"),
