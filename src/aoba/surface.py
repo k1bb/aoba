@@ -126,8 +126,8 @@ PSI_AIR_MM: float = 1.0e7          # Air-dry matric potential Psi_air [mm] (CLM5
 RHO_SNOWPACK: float = 250.0        # Representative bulk snowpack density [kg m^-3]
 SWE_GLACIER_MAX: float = 200.0    # Maximum SWE before glacier calving/runoff [kg m^-2] (MATSIRO6 Eq. 8.44)
 TAU_SNOW_AGE: float = 1.0e6        # Snow aging timescale tau_age [s] (Yang et al., 1997; MATSIRO6 Eq. 8.60)
-ALB_SNOW_VIS_NEW: float = 0.90     # Fresh snow visible albedo [-] (MATSIRO6 Sec. 8.8.1)
-ALB_SNOW_NIR_NEW: float = 0.72     # Fresh snow near-IR albedo [-] (MATSIRO6 Sec. 8.8.1)
+ALB_SNOW_VIS_NEW: float = 0.95     # Clean fresh snow visible albedo [-] (SNICAR; Flanner et al., 2007)
+ALB_SNOW_NIR_NEW: float = 0.73     # Clean fresh snow near-IR albedo [-] (SNICAR; Flanner et al., 2007)
 ALB_SNOW_VIS_OLD: float = 0.74     # Aged snow visible albedo [-] (MATSIRO6 Sec. 8.8.1)
 ALB_SNOW_NIR_OLD: float = 0.48     # Aged snow near-IR albedo [-] (Yang et al., 1997)
 EMISSIVITY_LAND: float = 0.98      # Thermal IR emissivity of vegetated/bare/snow land [-]
@@ -137,6 +137,8 @@ EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [
 MC_SEAICE_CRIT: float = 760.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.83 m) [kg m^-2]
 ALB_SEAICE_VIS: float = 0.78       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
 ALB_SEAICE_NIR: float = 0.43       # Bare melting sea-ice near-IR albedo [-]
+ALB_SEAICE_COLD_VIS: float = 0.86  # Cold dry frozen bare sea-ice visible albedo [-] (Ebert & Curry, 1993)
+ALB_SEAICE_COLD_NIR: float = 0.60  # Cold dry frozen bare sea-ice near-IR albedo [-] (Ebert & Curry, 1993)
 # SNICAR Michaelis-Menten snow/sea-ice impurity darkening (Flanner et al., 2007, JGR, 112, D11202)
 SNICAR_BC_ABS_M2KG: float = 2.0e5  # BC visible darkening coefficient [m^2 kg^-1] (M_1/2 = 5e-6 kg m^-2 ~ 1000 ng/g)
 SNICAR_DUST_ABS_M2KG: float = 2.0e2  # Dust visible darkening coefficient [m^2 kg^-1] (M_1/2 = 5e-3 kg m^-2 ~ 1000 ppmw)
@@ -740,6 +742,7 @@ def compute_surface_albedos(
             soil_sand_top=sfc.soil_sand[0] if sfc.soil_sand is not None else None,
             soil_clay_top=sfc.soil_clay[0] if sfc.soil_clay is not None else None,
             f_org_top=sfc.f_org_soil[0] if sfc.f_org_soil is not None else None,
+            t_soil_top=sfc.t_soil[0],
             consts=(
                 float(ALB_SNOW_VIS_NEW),
                 float(ALB_SNOW_NIR_NEW),
@@ -757,6 +760,8 @@ def compute_surface_albedos(
                 float(CHI_LEAF_MAX),
                 float(SNICAR_BC_ABS_M2KG),
                 float(SNICAR_DUST_ABS_M2KG),
+                float(ALB_SEAICE_COLD_VIS),
+                float(ALB_SEAICE_COLD_NIR),
             ),
         )
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = out_8[0], out_8[1], out_8[2], out_8[3]
@@ -782,12 +787,15 @@ def compute_surface_albedos(
     lai_exp = (1.0 - a_sn) * sfc.bio.lai + a_sn * lai_buried
 
     sn_vis_dir, sn_vis_dif, sn_nir_dir, sn_nir_dif = compute_snow_albedo_yang(sfc.snow_age, mu0)
-    # Bare ablation-zone glacier ice where snowpack has melted away
+    # Cold dry wind-scoured polar firn (0.85/0.60) vs warm melting ablation glacier ice (0.55/0.35; Cuffey & Paterson, 2010)
     bare_glac = is_ice & (sfc.swe_land <= 1.0e-2)
-    sn_vis_dir = torch.where(bare_glac, torch.full_like(sn_vis_dir, 0.55), sn_vis_dir)
-    sn_vis_dif = torch.where(bare_glac, torch.full_like(sn_vis_dif, 0.55), sn_vis_dif)
-    sn_nir_dir = torch.where(bare_glac, torch.full_like(sn_nir_dir, 0.35), sn_nir_dir)
-    sn_nir_dif = torch.where(bare_glac, torch.full_like(sn_nir_dif, 0.35), sn_nir_dif)
+    w_abl = torch.clamp((sfc.t_soil[0] - (C.T_FREEZE - 3.0)) / 3.0, 0.0, 1.0)
+    glac_vis = 0.85 - 0.30 * w_abl
+    glac_nir = 0.60 - 0.25 * w_abl
+    sn_vis_dir = torch.where(bare_glac, glac_vis, sn_vis_dir)
+    sn_vis_dif = torch.where(bare_glac, glac_vis, sn_vis_dif)
+    sn_nir_dir = torch.where(bare_glac, glac_nir, sn_nir_dir)
+    sn_nir_dif = torch.where(bare_glac, glac_nir, sn_nir_dif)
 
     # Apply SNICAR light-absorbing impurity darkening directly on snow/sea-ice visible albedos
     # before canopy/ocean-ice two-stream partitioning.
@@ -860,9 +868,14 @@ def compute_surface_albedos(
     w_wet_sn = torch.clamp((sfc.t_seaice - (C.T_FREEZE - 1.5)) / 1.5, 0.0, 1.0)
     alb_sn_v_ice = ALB_SNOW_VIS_NEW - 0.12 * w_wet_sn
     alb_sn_n_ice = ALB_SNOW_NIR_NEW - 0.15 * w_wet_sn
-    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.12) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
-    bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
-    bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
+    # Cold frozen bare sea ice (Ebert & Curry, 1993) with refrozen melt-pond lid below freezing
+    w_melt_si = torch.clamp((sfc.t_seaice - (C.T_FREEZE - 2.0)) / 2.0, 0.0, 1.0)
+    fp_ice_raw = torch.clamp(sfc.f_pond, 0.0, 0.12) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp_ice = fp_ice_raw * w_melt_si
+    alb_si_v_eff = ALB_SEAICE_COLD_VIS + w_melt_si * (ALB_SEAICE_VIS - ALB_SEAICE_COLD_VIS)
+    alb_si_n_eff = ALB_SEAICE_COLD_NIR + w_melt_si * (ALB_SEAICE_NIR - ALB_SEAICE_COLD_NIR)
+    bare_vis = (1.0 - fp_ice) * alb_si_v_eff + fp_ice * ALB_POND_VIS
+    bare_nir = (1.0 - fp_ice) * alb_si_n_eff + fp_ice * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_v_ice) * imp_mult
     ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * alb_sn_n_ice
 
@@ -1558,10 +1571,13 @@ def _surface_land_pre_newton_core(
     sn_vis_d, sn_vis_f, sn_nir_d, sn_nir_f = compute_snow_albedo_yang(snow_age, mu0)
     if is_ice is not None:
         bare_glac = is_ice & (swe_land <= 1.0e-2)
-        sn_vis_d = torch.where(bare_glac, torch.full_like(sn_vis_d, 0.55), sn_vis_d)
-        sn_vis_f = torch.where(bare_glac, torch.full_like(sn_vis_f, 0.55), sn_vis_f)
-        sn_nir_d = torch.where(bare_glac, torch.full_like(sn_nir_d, 0.35), sn_nir_d)
-        sn_nir_f = torch.where(bare_glac, torch.full_like(sn_nir_f, 0.35), sn_nir_f)
+        w_abl = torch.clamp((t_soil0 - (C.T_FREEZE - 3.0)) / 3.0, 0.0, 1.0)
+        glac_vis = 0.85 - 0.30 * w_abl
+        glac_nir = 0.60 - 0.25 * w_abl
+        sn_vis_d = torch.where(bare_glac, glac_vis, sn_vis_d)
+        sn_vis_f = torch.where(bare_glac, glac_vis, sn_vis_f)
+        sn_nir_d = torch.where(bare_glac, glac_nir, sn_nir_d)
+        sn_nir_f = torch.where(bare_glac, glac_nir, sn_nir_f)
     if bc_snow is not None or dust_snow is not None:
         bc_m = torch.clamp(bc_snow, min=0.0) if bc_snow is not None else torch.zeros_like(mu0)
         du_m = torch.clamp(dust_snow, min=0.0) if dust_snow is not None else torch.zeros_like(mu0)
@@ -2228,7 +2244,7 @@ def _land_post_newton_core(
     )
     t_sn = torch.clamp(t_skin_final, max=C.T_FREEZE)
     f_age = torch.exp(5000.0 * (1.0 / C.T_FREEZE - 1.0 / torch.clamp(t_sn, min=200.0)))
-    r_dirt = torch.where(is_ice, torch.full_like(f_age, 0.01), torch.full_like(f_age, 0.30))
+    r_dirt = torch.where(is_ice, torch.zeros_like(f_age), torch.full_like(f_age, 0.30))
     age_inc = (f_age + torch.pow(f_age, 10.0) + r_dirt) * (dt / TAU_SNOW_AGE)
     fresh_refresh = torch.clamp(snow_thru * dt / 10.0, 0.0, 1.0)
     snow_age_next = torch.where(
@@ -2412,8 +2428,12 @@ def _ocean_seaice_post_core(
     w_wet_sn = torch.clamp((t_seaice - (C.T_FREEZE - 1.5)) / 1.5, 0.0, 1.0)
     alb_sn_v_ice = ALB_SNOW_VIS_NEW - 0.12 * w_wet_sn
     alb_sn_n_ice = ALB_SNOW_NIR_NEW - 0.15 * w_wet_sn
-    bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
-    bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
+    w_melt_si = torch.clamp((t_seaice - (C.T_FREEZE - 2.0)) / 2.0, 0.0, 1.0)
+    fp_eff = fp0 * w_melt_si
+    alb_si_v_eff = ALB_SEAICE_COLD_VIS + w_melt_si * (ALB_SEAICE_VIS - ALB_SEAICE_COLD_VIS)
+    alb_si_n_eff = ALB_SEAICE_COLD_NIR + w_melt_si * (ALB_SEAICE_NIR - ALB_SEAICE_COLD_NIR)
+    bare_vis = (1.0 - fp_eff) * alb_si_v_eff + fp_eff * ALB_POND_VIS
+    bare_nir = (1.0 - fp_eff) * alb_si_n_eff + fp_eff * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_v_ice) * imp_mult
     ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * alb_sn_n_ice
     sw_abs_si = (sw1_dir_down + sw1_dif_down) * (1.0 - ice_vis) + (sw2_dir_down + sw2_dif_down) * (1.0 - ice_nir)
@@ -3602,6 +3622,7 @@ def _step_surface_compacted_impl(
                 emiss_ocn=EMISSIVITY_OCEAN, rho_snow=RHO_SNOWPACK,
                 alb_si_v=ALB_SEAICE_VIS, alb_si_n=ALB_SEAICE_NIR,
                 alb_sn_v=ALB_SNOW_VIS_NEW, alb_sn_n=ALB_SNOW_NIR_NEW,
+                alb_si_cold_v=ALB_SEAICE_COLD_VIS, alb_si_cold_n=ALB_SEAICE_COLD_NIR,
                 bc_snow=bc_snow_o, dust_snow=dust_snow_o,
                 t_seaice_layers=t_si_layers_o,
                 s_ocean_ml=s_ml_o, f_pond=fp_o, return_f_pond=True,

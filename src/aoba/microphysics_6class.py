@@ -54,7 +54,7 @@ KK00_6C_SCALE_EXP: float = 1.27
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
 KK00_6C_ACCR_COEF: float = 1.00
 KK00_6C_ACCR_EXP: float = 0.65
-SUBGRID_DRH_6C_BASE: float = 0.060
+SUBGRID_DRH_6C_BASE: float = 0.065
 K_WBF_COEF: float = 2.2e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
 IMM_FREEZE_RATE: float = 8.5e-7
@@ -282,8 +282,8 @@ def step_microphysics_six_class_2m(
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
     accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
-    f_scale_mp = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    subgrid_drh = float(SUBGRID_DRH_6C_BASE) * f_scale_mp
+    subgrid_drh = compute_subgrid_rh_halfwidth_6c(dx_m)
+    f_scale_mp = min(max((float(dx_m) - 100.0) / 900.0, 0.0), 1.0)
     if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
         return dispatch_microphysics_6class_metal(
             rho_d=rho_d,
@@ -329,6 +329,8 @@ def step_microphysics_six_class_2m(
     pres, pi_ex, temp = diagnose_pressure_temperature(rho_d, theta_m, q_v)
     qc = torch.clamp(q_c, min=0.0)
     qi = torch.clamp(q_i, min=0.0)
+    qv_pos0 = torch.clamp(q_v, min=0.0)
+    qn0_mp = qv_pos0[0:1] + qc[0:1] + qi[0:1]
     pi_ex0_init = torch.clamp(pi_ex[0:1], min=0.005)
     th_li0_mp = (temp[0:1] - (C.L_V0 * qc[0:1] + C.L_S0 * qi[0:1]) / C.CP_D) / pi_ex0_init
     if nz >= 2:
@@ -341,7 +343,6 @@ def step_microphysics_six_class_2m(
     qr = torch.clamp(q_r, min=0.0)
     qs = torch.clamp(q_s, min=0.0)
     qg = torch.clamp(q_g, min=0.0)
-    qv_pos0 = torch.clamp(q_v, min=0.0)
     qv = qv_pos0.clone()
 
     # 1. Aerosol-aware cloud droplet & ice crystal number activation (Morrison et al., 2005)
@@ -412,15 +413,16 @@ def step_microphysics_six_class_2m(
         0.70 * w_warm_sfc * torch.clamp((temp - 258.15) / 15.0, min=0.0, max=1.0),
     )
     w_cold_kk = w_cold_sfc * torch.clamp((276.15 - temp) / 6.0, min=0.0, max=1.0)
-    r6_thr = 5.5 - 1.2 * w_warm_kk
-    f_r6_gate = 0.50 + 0.50 * torch.sigmoid(rv_um - r6_thr)
+    # Liu & Daum (2004, JAS) droplet-radius collision threshold & Boutle et al. (2014) weak-updraft variance gate
+    r6_thr = 9.5 - 1.5 * w_warm_kk
+    f_r6_gate = 0.12 + 0.88 * torch.sigmoid((rv_um - r6_thr) * (1.0 / 1.2))
     if w_eff is not None:
         w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
         while w_t4.ndim < rho_d.ndim:
             w_t4 = w_t4.unsqueeze(0)
-        f_up_kk = 0.42 + 0.58 * torch.sigmoid((w_t4 - 0.35) / 0.15)
+        f_up_kk = 0.08 + 0.92 * torch.sigmoid((w_t4 - 0.42) * (1.0 / 0.14))
     else:
-        f_up_kk = 0.75
+        f_up_kk = 0.60
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
     # Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
     k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, -1.79))
@@ -806,7 +808,7 @@ def step_microphysics_six_class_2m(
     f_th_sub = torch.clamp((300.0 - th_li_final) / 12.0, 0.04, 1.00) * f_cold_sub
     drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
     # Decouple Sc inversion grid-scale factor f_scale_mp from base subgrid RH half-width tuning.
-    f_scale_mp = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
+    f_scale_mp = min(max((float(dx_m) - 100.0) / 900.0, 0.0), 1.0)
     if nz >= 3 and f_scale_mp > 0.0:
         rh_chk = torch.clamp(qn_final / torch.clamp(qsat_chk, min=1.0e-7), min=0.0, max=1.5)
         in_mft_mp = (pi_ex <= 0.905 * pi_ex0) & (pi_ex >= 0.815 * pi_ex0)
@@ -842,12 +844,16 @@ def step_microphysics_six_class_2m(
             (t_0_mp * t_0_mp / 5420.0) * (-torch.log(torch.clamp(rh_chk[0:1], min=0.05, max=1.0))),
             min=0.0, max=4000.0,
         )
+        q700_num_s = torch.flip(torch.cumsum(torch.flip(w_700_mp * qn_final, dims=[0]), dim=0), dims=[0])
+        q_700_mp = q700_num_s / torch.clamp(th700_den_s, min=1.0e-6)
         lts_s = (th700_num_s / torch.clamp(th700_den_s, min=1.0e-6)) - th_li0_mp
         eis_s = lts_s - gamma_m_850_mp * torch.clamp(z_700_mp - z_lcl_mp, min=0.0)
+        # Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3): ECTEI
+        ectei_s = eis_s - 0.23 * (C.L_V0 / C.CP_D) * torch.clamp(qn0_mp - q_700_mp, min=0.0)
         w_eis_mp = torch.where(
             th700_den_s > 1.0e-5,
-            torch.clamp((eis_s - 3.1) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 267.15) / 3.5, min=0.0, max=1.0),
-            torch.zeros_like(eis_s),
+            torch.clamp((ectei_s + 0.3) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 267.15) / 3.5, min=0.0, max=1.0),
+            torch.zeros_like(ectei_s),
         )
         dz01_mp = torch.clamp(0.5 * (dz_4d[1:2] + dz_4d[0:1]), min=20.0)
         w_coupled_mp = torch.clamp((0.025 - (th_li_final[1:2] - th_li_final[0:1]) / dz01_mp) / 0.015, min=0.0, max=1.0)

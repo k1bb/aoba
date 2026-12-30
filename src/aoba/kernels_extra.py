@@ -1439,7 +1439,7 @@ kernel void crm_microphysics_2m_col(
         float re_i = 48.0f;
         if (qi > 1.0e-8f && ni_mid > 10.0f) {
             float den_i = (4.1887902f * rho_ci) * ni_mid;
-            re_i = clamp(0.85f * pow(qi / den_i, 0.33333334f) * 1.0e6f, rei_min, rei_max);
+            re_i = clamp(1.15f * pow(qi / den_i, 0.33333334f) * 1.0e6f, rei_min, rei_max);
         }
         float vt_ice_eff = clamp(vt_ci * (re_i / 48.0f), 0.04f, 1.0f);
 
@@ -8165,13 +8165,16 @@ kernel void surface_land_pre_newton_elem(
         d_frac_imp = 0.45f * (tau_imp / (1.0f + tau_imp));
     }
 
-    // Snow + bare glacier ice + bare soil ground albedos
+    // Snow + cold polar firn vs warm bare ablation glacier ice + bare soil ground albedos
     float sn_vd, sn_vf, sn_nd, sn_nf;
     if (is_ice_l && (swe <= 1.0e-2f)) {
-        sn_vd = 0.55f * (1.0f - d_frac_imp);
-        sn_vf = 0.55f * (1.0f - d_frac_imp);
-        sn_nd = 0.35f;
-        sn_nf = 0.35f;
+        float w_abl = clamp((ts0 - (t_frz - 3.0f)) * (1.0f / 3.0f), 0.0f, 1.0f);
+        float gv = 0.85f - 0.30f * w_abl;
+        float gn = 0.60f - 0.25f * w_abl;
+        sn_vd = gv * (1.0f - d_frac_imp);
+        sn_vf = sn_vd;
+        sn_nd = gn;
+        sn_nf = gn;
     } else {
         float f_alb = clamp(sn_age / (1.0f + max(sn_age, 0.0f)), 0.0f, 0.999f);
         float vis0 = alb_sn_vn + f_alb * (alb_sn_vo - alb_sn_vn);
@@ -8565,7 +8568,7 @@ kernel void surface_land_post_newton_elem(
     float t_sn = min(t_skin_fin, t_frz);
     float f_age = exp(5000.0f * (1.0f / t_frz - 1.0f / max(t_sn, 200.0f)));
     float f2 = f_age * f_age; float f4 = f2 * f2; float f10 = f4 * f4 * f2;
-    float r_dirt = is_ice ? 0.01f : 0.30f;
+    float r_dirt = is_ice ? 0.0f : 0.30f;
     float age_inc = (f_age + f10 + r_dirt) * (dt / tau_sn_age);
     float fresh_ref = clamp(snow_thru * dt * 0.1f, 0.0f, 1.0f);
     float sn_age_next = (swe_next <= 1.0e-3f) ? 0.0f : ((1.0f - fresh_ref) * (sn_age_in[i] + age_inc));

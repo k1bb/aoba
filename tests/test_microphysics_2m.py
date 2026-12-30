@@ -140,7 +140,7 @@ def test_six_class_cold_cirrus_nucleation_and_habit_fallspeed_parity() -> None:
     ni_cpu, qi_cpu = out_cpu[8], out_cpu[3]
     assert float(ni_cpu[-1, 0, 0, 0]) > 2.0 * float(ni_cpu[-1, 1, 0, 0])
     assert float(qi_cpu[-1, 0, 0, 0]) > float(qi_cpu[-1, 1, 0, 0])
-    assert float(qi_cpu[0, 0, 0, 0]) < float(qi_cpu[0, 1, 0, 0])
+    assert float(qi_cpu[0, 0, 0, 0] / qi_cpu[-1, 0, 0, 0]) < float(qi_cpu[0, 1, 0, 0] / qi_cpu[-1, 1, 0, 0])
 
     if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
         dev = torch.device("mps")

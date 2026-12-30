@@ -118,8 +118,10 @@ def test_two_moment_vt_cloud_ice_unclamped_parity() -> None:
     try:
         mp.RATE_ICE_AGGREG = 0.0
         mp.VT_CLOUD_ICE = 0.30
+        mp.recompute_derived_constants()
         out_slow = step_microphysics_two_moment(rd, th, qn, qp, qv, nc_t, ni_t, dz, 300.0)
         mp.VT_CLOUD_ICE = 0.75
+        mp.recompute_derived_constants()
         out_fast = step_microphysics_two_moment(rd, th, qn, qp, qv, nc_t, ni_t, dz, 300.0)
         # Top-layer cloud ice must sediment noticeably faster at vt=0.75 than at vt=0.30
         assert float(out_fast.q_i[-1].mean()) < float(out_slow.q_i[-1].mean()) * 0.85
@@ -131,7 +133,7 @@ def test_two_moment_vt_cloud_ice_unclamped_parity() -> None:
                 nc_t.to(dev), ni_t.to(dev), dz.to(dev), 300.0,
             )
             pairs = [
-                (out_fast.theta_m, out_g.theta_m),
+                (out_fast.theta_m_c, out_g.theta_m_c),
                 (out_fast.q_v, out_g.q_v),
                 (out_fast.q_c, out_g.q_c),
                 (out_fast.q_i, out_g.q_i),
@@ -145,3 +147,4 @@ def test_two_moment_vt_cloud_ice_unclamped_parity() -> None:
             assert max_rel < 5.0e-4, f"two_moment vt_cloud_ice CPU/MPS mismatch: max_rel={max_rel}"
     finally:
         mp.VT_CLOUD_ICE, mp.RATE_ICE_AGGREG = orig_vt, orig_agg
+        mp.recompute_derived_constants()

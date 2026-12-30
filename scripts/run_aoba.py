@@ -487,6 +487,8 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
     rad = cur.get("radiation", {})
     lgt = cur.get("lightning", {})
     dust = cur.get("dust", {})
+    aero = cur.get("aerosols", {})
+    sfc = cur.get("surface", {})
     fund = cur.get("constants", {}) if isinstance(cur.get("constants"), dict) else {}
     crm_sig: dict[str, Any] = {
         "crm_nx": int(getattr(cfg, "crm_nx", 0)),
@@ -505,6 +507,8 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
     }
     crm_sig.update(mp)
     crm_sig.update(turb)
+    if "bc_inp_scale" in aero:
+        crm_sig["bc_inp_scale"] = aero["bc_inp_scale"]
     for k in ("gravity", "r_d", "cp_d", "r_v", "l_v0", "l_f0", "t_freeze", "t_ice_all", "t_liq_all", "omega"):
         if k in fund:
             crm_sig[k] = fund[k]
@@ -522,6 +526,16 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
     }
     rad_sig.update(rad)
     rad_sig.update({f"dust_{dk}": dv for dk, dv in dust.items() if "k_ext" in dk or "ssa" in dk or "k_abs" in dk})
+    for k in (
+        "alb_snow_vis_new", "alb_snow_nir_new", "alb_snow_vis_old", "alb_snow_nir_old",
+        "alb_seaice_vis", "alb_seaice_nir", "alb_seaice_cold_vis", "alb_seaice_cold_nir",
+        "snicar_bc_abs_m2kg", "snicar_dust_abs_m2kg", "emissivity_land", "emissivity_ocean",
+    ):
+        if k in sfc:
+            rad_sig[k] = sfc[k]
+    for k in ("mee_ss_550", "mee_so4_550", "mee_bc_550", "mee_oc_550"):
+        if k in aero:
+            rad_sig[k] = aero[k]
     for k in ("liq_disp_kappa", "re_liq_min_um", "re_liq_max_um", "re_ice_min_um", "re_ice_max_um"):
         if k in mp:
             rad_sig[k] = mp[k]
@@ -539,6 +553,8 @@ def _ossp_physics_signatures(cfg: AOBAConfig) -> dict[str, dict[str, Any]]:
     }
     lgt_sig.update(lgt)
     lgt_sig.update({f"mp_{mk}": mv for mk, mv in mp.items()})
+    if "bc_inp_scale" in aero:
+        lgt_sig["bc_inp_scale"] = aero["bc_inp_scale"]
     return {"crm": crm_sig, "rad": rad_sig, "lightning": lgt_sig}
 
 
@@ -5597,7 +5613,8 @@ def main() -> None:
                     chi_m = bio_m.chi_leaf if bio_m.chi_leaf is not None else torch.zeros_like(fc4_m)
                     dz_4m = model.atmos.dz_c[:, :, None, None]
                     lwp_4d = model.crm.rho_d * model.crm.q_c * dz_4m
-                    qs_4m = getattr(model.crm, "q_s", None)
+                    _has_crm_stu_m = bool(getattr(model.cfg, "enable_crm_self_distill", False)) and (getattr(model, "crm_distill", None) is not None)
+                    qs_4m = None if _has_crm_stu_m else getattr(model.crm, "q_s", None)
                     qs_4m_eff = (
                         qs_4m
                         if qs_4m is not None
@@ -5611,12 +5628,11 @@ def main() -> None:
                     lwp_sub_m = lwp_4d.sum(dim=0)
                     iwp_sub_m = iwp_4d.sum(dim=0)
                     nc_m = model.mesh.n_cells
-                    # COSP ISCCP/MODIS/CALIPSO-GOCCP simulator (Bodas-Salcedo et al., 2011; Chepfer et al., 2010):
-                    # r_e,ice = 60 um -> k_ext = 3/(2 * 917 * 60e-6) = 27.3 m^2/kg; lidar attenuates at tau_above >= 3.0.
-                    tau_4d = 150.0 * lwp_4d + 27.3 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * (model.crm.rho_d * qs_4m_eff * dz_4m)
+                    # CERES/MODIS IR+VIS radiative total-cloud detection threshold tau > 0.05 matching RAD_SNOW_OPT_FRAC
+                    tau_4d = 150.0 * lwp_4d + 27.3 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * float(C.RAD_SNOW_OPT_FRAC) * (model.crm.rho_d * qs_4m_eff * dz_4m)
                     p4 = pres_c[: tau_4d.shape[0], :, None, None]
                     if tau_4d.shape[2] * tau_4d.shape[3] == 1 and "f_cld" in model.rad_cache:
-                        # Single-column OSSP mode: deterministic N_cosp = 20 Räisänen (2004) max-random subcolumn overlap
+                        # Single-column OSSP mode: deterministic N_cosp = 20 non-colliding SCOPS max-random overlap
                         f_cld_2d = torch.clamp(model.rad_cache["f_cld"][: tau_4d.shape[0]], 0.0, 1.0)
                         tau_lay_2d = tau_4d[:, :, 0, 0]
                         p_2d = p4[:, :, 0, 0]
@@ -5635,8 +5651,9 @@ def main() -> None:
                             f_prev = torch.zeros_like(c_tot_acc)
                             for k_sc in range(int(f_cld_2d.shape[0]) - 1, -1, -1):
                                 f_k = f_cld_2d[k_sc]
-                                # Deterministic golden-ratio decorrelation when transitioning out of clear sky
-                                r_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                                u_norm = torch.clamp((r_cur - f_prev) / torch.clamp(1.0 - f_prev, min=1.0e-6), 0.0, 1.0 - 1.0e-7)
+                                u_ind = torch.frac(u_norm + 0.61803399 * float(k_sc + 1))
+                                r_ind = f_prev + (1.0 - f_prev) * u_ind
                                 r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
                                 hit = (r_cur < f_k).to(olr_c.dtype)
                                 dt_sc = hit * tau_in_2d[k_sc]
@@ -5647,10 +5664,10 @@ def main() -> None:
                                 tau_l = tau_l + torch.where(pk > 68000.0, dt_sc * unatt_sc, torch.zeros_like(dt_sc))
                                 tau_abv = tau_abv + dt_sc
                                 f_prev = f_k
-                            c_tot_acc = c_tot_acc + (tau_abv > 0.30).to(olr_c.dtype)
-                            c_l_acc = c_l_acc + (tau_l > 0.30).to(olr_c.dtype)
-                            c_m_acc = c_m_acc + (tau_m > 0.30).to(olr_c.dtype)
-                            c_h_acc = c_h_acc + (tau_h > 0.30).to(olr_c.dtype)
+                            c_tot_acc = c_tot_acc + (tau_abv > 0.05).to(olr_c.dtype)
+                            c_l_acc = c_l_acc + (tau_l > 0.05).to(olr_c.dtype)
+                            c_m_acc = c_m_acc + (tau_m > 0.05).to(olr_c.dtype)
+                            c_h_acc = c_h_acc + (tau_h > 0.05).to(olr_c.dtype)
                         sc_cosp = 100.0 / float(n_cosp)
                         clt_m = c_tot_acc * sc_cosp
                         cll_m = c_l_acc * sc_cosp
@@ -5659,10 +5676,10 @@ def main() -> None:
                     else:
                         tau_above_4d = torch.cumsum(tau_4d.flip(0), dim=0).flip(0) - tau_4d
                         unatt_4d = tau_above_4d < 4.8
-                        clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                        cll_m = ((tau_4d.masked_fill((p4 <= 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                        clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                        clh_m = ((tau_4d.masked_fill((p4 >= 44000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clt_m = ((tau_4d.sum(dim=0) > 0.05).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        cll_m = ((tau_4d.masked_fill((p4 <= 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.05).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.05).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clh_m = ((tau_4d.masked_fill((p4 >= 44000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.05).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)

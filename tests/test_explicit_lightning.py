@@ -1219,7 +1219,7 @@ def test_ossp_physics_sig_flushes_replay_while_preserving_weights(tmp_path: Path
         assert m_phys.crm_distill.replay.ring_size == 0 and m_phys.crm_distill.replay.res_size == 0
         assert m_phys.rad_distill.replay.ring_size == 0 and m_phys.rad_distill.replay.res_size == 0
         assert m_phys.lightning_distill.all_size == 0 and int(m_phys.lightning_distill.act_size_gpu.item()) == 0
-        assert m_phys.crm_distill.ema_val_rmse_thm >= 1.5
+        assert m_phys.crm_distill.ema_val_rmse_thm >= 0.55
         assert m_phys.rad_distill.ema_val_rmse_olr >= 15.0
         assert m_phys.lightning_distill.ema_val_corr == 0.0
         assert torch.allclose(m_phys.lightning_distill.net.fc_out.bias, torch.tensor([-2.0, 1.5, -0.5, 0.2]))

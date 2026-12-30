@@ -1788,6 +1788,7 @@ kernel void microphysics_6class_col(
     float qv0_mp = max(q_v[col], 0.0f);
     float qc0_mp = max(q_c[col], 0.0f);
     float qi0_mp = max(q_i[col], 0.0f);
+    float qn0_mp = qv0_mp + qc0_mp + qi0_mp;
     float temp0_mp = pi_ex0 * (theta_m[col] / (1.0f + RV_OVER_RD * qv0_mp));
     float th_li0_mp = (temp0_mp - (L_V0 * qc0_mp + L_S0 * qi0_mp) / CP_D) / pi_ex0;
     float p0_mp = P_REF * arg0 * pi_ex0;
@@ -1816,6 +1817,7 @@ kernel void microphysics_6class_col(
     }
     float mft_num_mp = 0.0f, mft_den_mp = 0.0f;
     float th700_num_mp = 0.0f, th700_den_mp = 0.0f;
+    float q700_num_mp = 0.0f;
     float t700_num_mp = 0.0f, z700_num_mp = 0.0f;
     float cap_mp = 0.0f;
     float f_scale_mp = (F_SCALE_MP_IN > 0.0f) ? clamp(F_SCALE_MP_IN, 0.0f, 1.5f) : clamp(SUBGRID_DRH / 0.034f, 0.0f, 1.5f);
@@ -1898,10 +1900,11 @@ kernel void microphysics_6class_col(
                 0.70f * w_warm_sfc * clamp((temp - 258.15f) * (1.0f / 15.0f), 0.0f, 1.0f)
             );
             float w_cold_kk = w_cold_sfc * clamp((276.15f - temp) * (1.0f / 6.0f), 0.0f, 1.0f);
-            float r6_thr = 5.5f - 1.2f * w_warm_kk;
-            float f_r6_gate = 0.50f + 0.50f / (1.0f + exp(clamp(r6_thr - rv_um, -20.0f, 20.0f)));
-            float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
-            float f_up_kk = has_weff ? (0.42f + 0.58f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
+            // Liu & Daum (2004, JAS) droplet-radius collision threshold & Boutle et al. (2014) weak-updraft variance gate
+            float r6_thr = 9.5f - 1.5f * w_warm_kk;
+            float f_r6_gate = 0.12f + 0.88f / (1.0f + exp(clamp((r6_thr - rv_um) * (1.0f / 1.2f), -20.0f, 20.0f)));
+            float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.42f;
+            float f_up_kk = has_weff ? (0.08f + 0.92f / (1.0f + exp(clamp((0.42f - w_val) * (1.0f / 0.14f), -20.0f, 20.0f)))) : 0.60f;
             float kk_eff = KK00_AUTO_LES + (KK00_AUTO - KK00_AUTO_LES) * f_up_kk;
             // Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
             float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * (4.9906e-4f * pow(nc_cm3 * (1.0f / 70.0f), -1.79f));
@@ -2190,6 +2193,7 @@ kernel void microphysics_6class_col(
             }
             if (pi_ex <= 0.915f * pi_ex0 && pi_ex >= 0.885f * pi_ex0) {
                 th700_num_mp += mk * th_li_f;
+                q700_num_mp += mk * qn_chk_k;
                 t700_num_mp += mk * t_li_f;
                 z700_num_mp += mk * z_rel_k;
                 th700_den_mp += mk;
@@ -2214,9 +2218,12 @@ kernel void microphysics_6class_col(
                 float qs_850_mp = clamp(EPS_W * es_850_mp / max(p_850_mp - es_850_mp, 100.0f), 1.0e-7f, 0.10f);
                 float gamma_m_850_mp = (9.80665f / CP_D) * (1.0f - (1.0f + (L_V0 * qs_850_mp) / (R_D * t_850_mp)) / (1.0f + (EPS_W * L_V0 * L_V0 * qs_850_mp) / (CP_D * R_D * t_850_mp * t_850_mp)));
                 float z_lcl_mp = 125.0f * clamp((t_0_mp * t_0_mp / 5420.0f) * (-log(rh0_mp)), 0.0f, 4000.0f);
+                float q_700_mp = q700_num_mp * inv_d700;
                 float eis_mp = lts_mp - gamma_m_850_mp * max(z_700_mp - z_lcl_mp, 0.0f);
+                // Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3): ECTEI
+                float ectei_mp = eis_mp - 0.23f * (L_V0 / CP_D) * max(qn0_mp - q_700_mp, 0.0f);
                 float w_eis_mp = (th700_den_mp > 1.0e-5f)
-                    ? (clamp((eis_mp - 3.1f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
+                    ? (clamp((ectei_mp + 0.3f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
                     : 0.0f;
                 float w_dry_sc_mp = 0.12f + 0.88f * w_dry_mp;
                 float w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp;
@@ -4553,6 +4560,7 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
     constant float4& f_p0             [[buffer(21)]],  // [dt, alpha_age_bc, bc_fire_phil_init, bc_anthro_phil_init]
     constant float4& f_p1             [[buffer(22)]],  // [T_FREEZE, R_D, EPS_WATER, L_V0]
     constant float4& f_p2             [[buffer(23)]],  // [GRAVITY, CP_D, w_scalar, max_ccn_m3]
+    constant float4& f_p3             [[buffer(24)]],  // [bc_inp_scale, 0, 0, 0]
     uint col                          [[thread_position_in_grid]])
 {
     const uint nz = uint(u_p0.x);
@@ -4579,6 +4587,7 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
     const float CP_D = f_p2.y;
     const float w_scalar = f_p2.z;
     const float max_ccn_m3 = f_p2.w;
+    const float bc_inp_scale = f_p3.x;
 
     const float r_v = R_D / EPS_WATER;
     const float rho_w = 1000.0f;
@@ -4640,7 +4649,7 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
         float f_dil = (q_tot_src > 1.0e-20f) ? (f_num / max(q_tot_src, 1.0e-20f)) : 0.0f;
         float f_phil_new = clamp(f_dil + alpha_age * (1.0f - f_dil), 0.0f, 1.0f);
         f_phil_out[idx] = f_phil_new;
-        inp_bc_out[idx] = clamp(q_bc[idx] * 5.0e8f, 0.0f, 2.0f);
+        inp_bc_out[idx] = clamp(q_bc[idx] * bc_inp_scale, 0.0f, 2.0f);
 
         if (z_bot < 22000.0f) {
             float t_c = has_temp ? clamp(temp_3d[idx], 200.0f, 340.0f) : 285.0f;
@@ -6200,6 +6209,7 @@ def run_aerosol_bc_aging_arg00_ccn_metal(
     w_eff: float | torch.Tensor = 0.4,
     max_ccn_m3: float = 5.0e9,
     use_ccn_loft: bool = True,
+    bc_inp_scale: float = 5.0e6,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute fused BC hydrophilic aging, BC deposition, and 5/6-mode ARG00 CCN activation on Metal/CUDA."""
     nz, nc = int(rho_d.shape[0]), int(rho_d.shape[1])
@@ -6262,6 +6272,7 @@ def run_aerosol_bc_aging_arg00_ccn_metal(
         [float(dt), float(alpha_age_bc), float(bc_fire_phil_init), float(bc_anthro_phil_init)],
         [float(C.T_FREEZE), float(C.R_D), float(C.EPS_WATER), float(C.L_V0)],
         [float(C.GRAVITY), float(C.CP_D), w_scalar, float(max_ccn_m3)],
+        [float(bc_inp_scale), 0.0, 0.0, 0.0],
         threads=nc,
     )
     return f_phil_out, ccn_3d_out, ccn_0_out, inp_bc_out, dep_bc_out

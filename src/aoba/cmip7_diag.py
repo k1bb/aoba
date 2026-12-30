@@ -592,7 +592,7 @@ def sample_cmip7_fields(
     iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
     clwvi = (lwp_sub + iwp_sub).reshape(nc, -1).mean(dim=-1)
     clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
-    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 matching RAD_SNOW_OPT_FRAC
+    # CERES/MODIS IR+VIS radiative total-cloud detection threshold tau > 0.05 (COSP cltmodis retains tau > 0.30)
     tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * float(C.RAD_SNOW_OPT_FRAC) * (crm.rho_d * qs_4 * dz_4)
     if tau_4.shape[2] * tau_4.shape[3] == 1 and "f_cld" in rc:
         f_cld_2 = torch.clamp(rc["f_cld"][: tau_4.shape[0]], 0.0, 1.0)
@@ -611,10 +611,10 @@ def sample_cmip7_fields(
                 r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
                 tau_abv = tau_abv + (r_cur < f_k).to(tas.dtype) * tau_in_2[k_sc]
                 f_prev = f_k
-            c_acc = c_acc + (tau_abv > 0.30).to(tas.dtype)
+            c_acc = c_acc + (tau_abv > 0.05).to(tas.dtype)
         clt = c_acc * (100.0 / float(n_cosp))
     else:
-        clt = ((tau_4.sum(dim=0) > 0.30).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
+        clt = ((tau_4.sum(dim=0) > 0.05).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
 
     # Precipitation (total, convective from strong CRM updraft subcolumns, snowfall)
     rain = rc.get("rain", torch.zeros_like(tas))

@@ -145,10 +145,10 @@ def test_soil_water_and_enthalpy_conservation_heterogeneous() -> None:
     l_f0 = 3.337e5
 
     def _enthalpy(ts: torch.Tensor, wl: torch.Tensor, wi: torch.Tensor, td: torch.Tensor) -> torch.Tensor:
-        mw = RHO_WATER * wl
-        mi = RHO_ICE_SOLID * wi
-        c_vol = cs_dry_k + 4186.0 * mw + 2106.0 * mi
-        return ((c_vol * (ts - 273.15) - l_f0 * mi) * dz).sum(dim=0) + (2.0e6 * 5.0) * (td - 273.15)
+        mw = RHO_WATER * wl.double()
+        mi = RHO_ICE_SOLID * wi.double()
+        c_vol = cs_dry_k.double() + 4186.0 * mw + 2106.0 * mi
+        return ((c_vol * (ts.double() - 273.15) - l_f0 * mi) * dz.double()).sum(dim=0) + (2.0e6 * 5.0) * (td.double() - 273.15)
 
     u0 = _enthalpy(t_soil, wl_new, w_ice, t_deep0)
     t1, wl1, wi1, td1 = step_multilayer_soil_thermodynamics(
@@ -156,7 +156,29 @@ def test_soil_water_and_enthalpy_conservation_heterogeneous() -> None:
         return_deep=True, soil_sand=sand, soil_clay=clay,
     )
     u1 = _enthalpy(t1, wl1, wi1, td1)
-    assert torch.allclose(u1 - u0, g_down * dt, atol=200.0, rtol=1e-4)
+    assert torch.allclose(u1 - u0, g_down.double() * dt, atol=320.0, rtol=1e-4)
+
+    # Verify exact machine-precision conservation in float64 (free of float32 output quantization)
+    _, _, _, _, cs_min_64, _ = pedotransfer_mineral_properties(
+        sand.double(), clay.double(), kappa_dry_ref=KAPPA_DRY_SOIL,
+    )
+    cs_dry_k64 = (1.0 - f_org.double()) * cs_min_64 + f_org.double() * 0.58e6
+    dz_64 = torch.tensor(SOIL_LAYER_DEPTHS, dtype=torch.float64).view(5, 1)
+
+    def _enthalpy_64(ts: torch.Tensor, wl: torch.Tensor, wi: torch.Tensor, td: torch.Tensor) -> torch.Tensor:
+        mw = RHO_WATER * wl.double()
+        mi = RHO_ICE_SOLID * wi.double()
+        c_vol = cs_dry_k64 + 4186.0 * mw + 2106.0 * mi
+        return ((c_vol * (ts.double() - 273.15) - l_f0 * mi) * dz_64).sum(dim=0) + (2.0e6 * 5.0) * (td.double() - 273.15)
+
+    u0_64 = _enthalpy_64(t_soil, wl_new, w_ice, t_deep0)
+    t1_64, wl1_64, wi1_64, td1_64 = step_multilayer_soil_thermodynamics(
+        t_soil.double(), wl_new.double(), w_ice.double(), g_down.double(), dt,
+        t_soil_deep=t_deep0.double(), f_org_soil=f_org.double(),
+        return_deep=True, soil_sand=sand.double(), soil_clay=clay.double(),
+    )
+    u1_64 = _enthalpy_64(t1_64, wl1_64, wi1_64, td1_64)
+    assert torch.allclose(u1_64 - u0_64, g_down.double() * dt, atol=1e-4, rtol=1e-11)
 
 
 def test_gpu_kernel_parity_and_cuda_transpile() -> None:

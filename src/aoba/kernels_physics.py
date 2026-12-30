@@ -2317,12 +2317,13 @@ kernel void surface_albedos_col(
     device const float* f_past_in    [[buffer(15)]],
     device float* out_8              [[buffer(16)]],
     device const float* sfc_consts   [[buffer(17)]],
-    constant ulong4& u_dim           [[buffer(18)]],  // [M, flags(has_chi|pond<<1|sn_can<<2|tsi<<3|fice<<4|tex<<5), has_imp, has_lulcc]
+    constant ulong4& u_dim           [[buffer(18)]],  // [M, flags(has_chi|pond<<1|sn_can<<2|tsi<<3|fice<<4|tex<<5|tgnd<<6), has_imp, has_lulcc]
     device const float* f_pond_in    [[buffer(19)]],
     device const float* w_sn_can_in  [[buffer(20)]],
     device const float* t_seaice_in  [[buffer(21)]],
     device const float* f_ice_prog_in [[buffer(22)]],
     device const float* soil_tex_top [[buffer(23)]],  // [3, M]: sand0, clay0, f_org0
+    device const float* t_gnd_in     [[buffer(24)]],
     uint col                         [[thread_position_in_grid]]
 ) {
     uint M = uint(u_dim.x);
@@ -2333,6 +2334,7 @@ kernel void surface_albedos_col(
     bool has_tsi = (uint(u_dim.y) & 8u) != 0u;
     bool has_fice_prog = (uint(u_dim.y) & 16u) != 0u;
     bool has_tex = (uint(u_dim.y) & 32u) != 0u;
+    bool has_tgnd = (uint(u_dim.y) & 64u) != 0u;
     bool has_imp = (uint(u_dim.z) != 0u);
     bool has_lulcc = (uint(u_dim.w) != 0u);
 
@@ -2352,6 +2354,8 @@ kernel void surface_albedos_col(
     float CHI_MAX     = sfc_consts[13];
     float SNICAR_K_BC = sfc_consts[14];
     float SNICAR_K_DU = sfc_consts[15];
+    float ALB_SI_CV   = sfc_consts[16];
+    float ALB_SI_CN   = sfc_consts[17];
 
     int st = surf_type[col];
     bool is_ocean = (st == 0);
@@ -2395,11 +2399,15 @@ kernel void surface_albedos_col(
         float swe_on_ice = max(swe_seaice[col], 0.0f) / max(f_ice, 1.0e-3f);
         float f_sn_ice = tanh(swe_on_ice / 15.0f);
         float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.12f) : 0.0f;
+        float w_melt_si = has_tsi ? clamp((t_seaice_in[col] - (273.15f - 2.0f)) * 0.5f, 0.0f, 1.0f) : 1.0f;
+        float fp_eff = fp * w_melt_si;
+        float si_v_eff = ALB_SI_CV + w_melt_si * (ALB_SI_V - ALB_SI_CV);
+        float si_n_eff = ALB_SI_CN + w_melt_si * (ALB_SI_N - ALB_SI_CN);
         float w_wet_sn = has_tsi ? clamp((t_seaice_in[col] - (273.15f - 1.5f)) / 1.5f, 0.0f, 1.0f) : 0.0f;
         float alb_sn_vi = ALB_SN_VN - 0.12f * w_wet_sn;
         float alb_sn_ni = ALB_SN_NN - 0.15f * w_wet_sn;
-        float bare_vis = (1.0f - fp) * ALB_SI_V + fp * 0.27f;
-        float bare_nir = (1.0f - fp) * ALB_SI_N + fp * 0.08f;
+        float bare_vis = (1.0f - fp_eff) * si_v_eff + fp_eff * 0.27f;
+        float bare_nir = (1.0f - fp_eff) * si_n_eff + fp_eff * 0.08f;
         float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_vi) * (1.0f - d_frac);
         float ice_nir = (1.0f - f_sn_ice) * bare_nir + f_sn_ice * alb_sn_ni;
         alb_vd = (1.0f - f_ice) * ocn_dir + f_ice * ice_vis;
@@ -2410,10 +2418,13 @@ kernel void surface_albedos_col(
         f_ice = 0.0f;
         float sn_vd, sn_vf, sn_nd, sn_nf;
         if (is_ice && (sn <= 1.0e-2f)) {
-            sn_vd = 0.55f * (1.0f - d_frac);
-            sn_vf = 0.55f * (1.0f - d_frac);
-            sn_nd = 0.35f;
-            sn_nf = 0.35f;
+            float w_abl = has_tgnd ? clamp((t_gnd_in[col] - (273.15f - 3.0f)) * (1.0f / 3.0f), 0.0f, 1.0f) : 1.0f;
+            float gv = 0.85f - 0.30f * w_abl;
+            float gn = 0.60f - 0.25f * w_abl;
+            sn_vd = gv * (1.0f - d_frac);
+            sn_vf = sn_vd;
+            sn_nd = gn;
+            sn_nf = gn;
         } else {
             float sage = snow_age[col];
             float f_alb = clamp(sage / (1.0f + max(sage, 0.0f)), 0.0f, 0.999f);
@@ -8286,6 +8297,7 @@ kernel void surface_ocean_seaice_post_col(
     constant float4& f_p4               [[buffer(27)]],  // [alb_sn_v, alb_sn_n, cp_ice, c_h_ice_ocn]
     device const float* aux_2_in        [[buffer(28)]],  // [3, N]: [s_ocean_ml, f_pond, u_star_ocean_atm]
     constant float4& f_p5               [[buffer(29)]],  // [grav, cool_skin_max_k, snicar_bc_abs, snicar_dust_abs]
+    constant float4& f_p6               [[buffer(30)]],  // [alb_si_cold_v, alb_si_cold_n, 0, 0]
     uint i                              [[thread_position_in_grid]])
 {
     uint n_tot = uint(u_dim.x);
@@ -8424,8 +8436,14 @@ kernel void surface_ocean_seaice_post_col(
     float w_wet_sn = clamp((t_si - (t_frz - 1.5f)) / 1.5f, 0.0f, 1.0f);
     float alb_sn_v_eff = alb_sn_v - 0.12f * w_wet_sn;
     float alb_sn_n_eff = alb_sn_n - 0.15f * w_wet_sn;
-    float bare_vis = (1.0f - fp0) * alb_si_v + fp0 * 0.27f;
-    float bare_nir = (1.0f - fp0) * alb_si_n + fp0 * 0.08f;
+    float w_melt_si = clamp((t_si - (t_frz - 2.0f)) * 0.5f, 0.0f, 1.0f);
+    float fp_eff = fp0 * w_melt_si;
+    float alb_si_cv = (f_p6.x > 0.0f) ? f_p6.x : alb_si_v;
+    float alb_si_cn = (f_p6.y > 0.0f) ? f_p6.y : alb_si_n;
+    float si_v_eff = alb_si_cv + w_melt_si * (alb_si_v - alb_si_cv);
+    float si_n_eff = alb_si_cn + w_melt_si * (alb_si_n - alb_si_cn);
+    float bare_vis = (1.0f - fp_eff) * si_v_eff + fp_eff * 0.27f;
+    float bare_nir = (1.0f - fp_eff) * si_n_eff + fp_eff * 0.08f;
     float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_v_eff) * (1.0f - d_frac_imp);
     float ice_nir = (1.0f - f_sn_ice) * bare_nir + f_sn_ice * alb_sn_n_eff;
     float sw_abs_si = (sw1_d + sw1_f) * (1.0f - ice_vis) + (sw2_d + sw2_f) * (1.0f - ice_nir);
@@ -11279,7 +11297,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     constant float4& f_p0           [[buffer(15)]], // [dt, sec_per_yr, crm_dx_m, soil_porosity]
     constant float4& f_p1           [[buffer(16)]], // [tau_leaf_yr, tau_root_yr, tau_wood_yr, tau_soil_base_yr]
     constant float4& f_p2           [[buffer(17)]], // [soil_q10, fire_ignit_eff, fire_max_rate_yr, soil_frozen_suppress]
-    constant float4& f_p3           [[buffer(18)]], // [fire_max_duration_min, 0, 0, 0]
+    constant float4& f_p3           [[buffer(18)]], // [fire_max_duration_min, fire_ros_base_m_min, n_leach_rate_yr, n_denit_rate_yr]
     uint i                          [[thread_position_in_grid]])
 {
     uint M = uint(u_dim.x);
@@ -11309,6 +11327,9 @@ kernel void land_carbon_cn_fire_prep_tile(
     float fire_max_rate_yr = f_p2.z;
     float soil_frz_sup = f_p2.w;
     float fire_max_dur_min = (f_p3.x > 0.0f) ? f_p3.x : 241.0f;
+    float fire_ros_base = (f_p3.y > 0.0f) ? f_p3.y : 3.5f;
+    float n_leach_rate = (f_p3.z > 0.0f) ? f_p3.z : 0.22f;
+    float n_denit_rate = (f_p3.w > 0.0f) ? f_p3.w : 0.28f;
     float dt_yr = dt / sec_yr;
     float slow_acc = (u_dim.w > 0ul) ? (float(u_dim.w) * 0.001f) : 1.0f;
     float dt_yr_slow = dt_yr * slow_acc;
@@ -11371,7 +11392,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     // 5-layer soil environment (depths: 0.05, 0.15, 0.40, 0.80, 3.10 m = 4.50 m total)
     const float dz[5] = {0.05f, 0.15f, 0.40f, 0.80f, 3.10f};
     const float z_mid[5] = {0.025f, 0.125f, 0.40f, 1.00f, 2.95f};
-    float f_t_s[5], f_frz[5], f_mst[5], env_s[5], sat_0 = 0.0f;
+    float f_t_s[5], f_frz[5], f_mst[5], env_s[5], sat_0 = 0.0f, sat_sub = 0.0f;
     float w_root_col = 0.0f;
     for (uint k = 0u; k < 5u; ++k) {
         uint idx = k * M + i;
@@ -11388,6 +11409,9 @@ kernel void land_carbon_cn_fire_prep_tile(
         f_mst[k] = fm;
         env_s[k] = ft * ff * fm;
         if (k == 0u) sat_0 = sf;
+        else if (k == 1u) sat_sub += 0.40f * sf;
+        else if (k == 2u) sat_sub += 0.35f * sf;
+        else if (k == 3u) sat_sub += 0.25f * sf;
         if (k < 3u) w_root_col += wl * dz[k] * 1000.0f;
     }
     w_root_col = max(w_root_col, 15.0f);
@@ -11700,8 +11724,8 @@ kernel void land_carbon_cn_fire_prep_tile(
         { float d=dn_bio+nminc; float t=nmin+d; nminc=(fabs(nmin)>=fabs(d))?((nmin-t)+d):((d-t)+nmin); nmin=t; }
 
         float nmin_pos = max(nmin, 0.0f);
-        float k_leach = 0.22f * clamp((sat_0 - 0.35f) / 0.65f, 0.0f, 1.0f) * f_frz[0];
-        float k_denit = 0.28f * clamp((sat_0 - 0.65f) / 0.35f, 0.0f, 1.0f) * f_t_s[0] * f_frz[0];
+        float k_leach = n_leach_rate * clamp((sat_0 - 0.35f) / 0.65f, 0.0f, 1.0f) * f_frz[0];
+        float k_denit = n_denit_rate * clamp((sat_0 - 0.65f) / 0.35f, 0.0f, 1.0f) * f_t_s[0] * f_frz[0];
         float k_ltot = k_leach + k_denit;
         float n_loss = _aoba_neg_expm1_neg(min(k_ltot * dt_yr, 20.0f)) * nmin_pos;
         float n_leach = (k_ltot > 1.0e-12f) ? (n_loss * (k_leach / max(k_ltot, 1.0e-12f))) : 0.0f;
@@ -11738,13 +11762,16 @@ kernel void land_carbon_cn_fire_prep_tile(
     float w_1h = c_fuel_1h / max(c_fuel_1h + c_fuel_100h, 1.0e-6f);
     float fuel_surf = c_fuel_1h + 0.65f * c_fuel_100h;
     float f_fuel = clamp((fuel_surf - 0.12f) / 0.38f, 0.0f, 1.0f);
-    float r_m_1h = clamp(1.0f - fdi * (1.0f - 0.30f * sat_0), 0.04f, 1.0f);
-    float r_m_100h = clamp(1.0f - 0.72f * fdi * (1.0f - 0.55f * sat_0), 0.08f, 1.0f);
+    float f_can_hum = clamp(fevg_in, 0.0f, 1.0f) * tanh(0.15f * h_canopy);
+    float sat_eff_1h = clamp(0.30f * sat_0 + 0.55f * sat_sub * f_can_hum, 0.0f, 0.95f);
+    float sat_eff_100h = clamp(0.55f * sat_0 + 0.40f * sat_sub * f_can_hum, 0.0f, 0.95f);
+    float r_m_1h = clamp(1.0f - fdi * (1.0f - sat_eff_1h), 0.04f, 1.0f);
+    float r_m_100h = clamp(1.0f - 0.72f * fdi * (1.0f - sat_eff_100h), 0.08f, 1.0f);
     float r_m = w_1h * r_m_1h + (1.0f - w_1h) * r_m_100h;
     float eta_m = clamp(1.0f + r_m * (-2.59f + r_m * (5.11f - 3.52f * r_m)), 0.0f, 1.0f);
     float eta_m_100h = clamp(1.0f + r_m_100h * (-2.59f + r_m_100h * (5.11f - 3.52f * r_m_100h)), 0.0f, 1.0f);
     float grass_ros_w = clamp(0.65f * fc4_in + 0.35f * w_1h * (1.0f - tanh(h_canopy * 0.25f)), 0.0f, 1.0f);
-    float ros_base = 3.5f + 5.0f * grass_ros_w;
+    float ros_base = fire_ros_base + 5.0f * grass_ros_w;
     float u_fwd = max(u10_ms, 0.0f) * (1.0f - 0.45f * tanh(h_canopy * 0.125f));
     float u_fwd_mmin = u_fwd * 60.0f;
     float u_fwd_cap = min(u_fwd_mmin, 1200.0f);
@@ -13625,11 +13652,17 @@ def run_surface_albedos_metal(
     soil_sand_top: torch.Tensor | None = None,
     soil_clay_top: torch.Tensor | None = None,
     f_org_top: torch.Tensor | None = None,
+    t_soil_top: torch.Tensor | None = None,
 ) -> torch.Tensor:
     shape = mu0.shape
     M = mu0.numel()
     dev = mu0.device
-    consts_eff = consts if len(consts) >= 16 else (tuple(consts) + (2.0e5, 2.0e2)[: max(16 - len(consts), 0)])
+    if len(consts) < 16:
+        consts_eff = tuple(consts) + (2.0e5, 2.0e2)[: max(16 - len(consts), 0)]
+    else:
+        consts_eff = tuple(consts)
+    if len(consts_eff) < 18:
+        consts_eff = consts_eff + (consts_eff[7], consts_eff[8])[: max(18 - len(consts_eff), 0)]
     c_key = (dev.type, resolve_device_index(dev), consts_eff)
     c_buf = _SFC_CONST_CACHE.get(c_key)
     if c_buf is None:
@@ -13655,12 +13688,14 @@ def run_surface_albedos_metal(
     fc_buf = f_crop.view(M).contiguous() if f_crop is not None else z_lu
     fp_buf = f_pasture.view(M).contiguous() if f_pasture is not None else z_lu
     has_tex = 1 if (soil_sand_top is not None and soil_clay_top is not None) else 0
+    has_tgnd = 1 if t_soil_top is not None else 0
     if has_tex:
         assert soil_sand_top is not None and soil_clay_top is not None
         fo0_t = f_org_top.view(M).contiguous() if f_org_top is not None else torch.zeros_like(mu_flat)
         tex_buf = torch.stack([soil_sand_top.view(M).contiguous(), soil_clay_top.view(M).contiguous(), fo0_t], dim=0).contiguous()
     else:
         tex_buf = mu_flat
+    tgnd_buf = t_soil_top.view(M).contiguous() if t_soil_top is not None else mu_flat
     out_8 = torch.empty((8, M), dtype=torch.float32, device=dev)
     lib.surface_albedos_col(
         surf_type_i32.view(M).contiguous(),
@@ -13681,12 +13716,13 @@ def run_surface_albedos_metal(
         fp_buf,
         out_8,
         c_buf,
-        [int(M), int(has_chi | (has_pond << 1) | (has_sn_can << 2) | (has_tsi << 3) | (has_fice_prog << 4) | (has_tex << 5)), int(has_imp), int(has_lulcc)],
+        [int(M), int(has_chi | (has_pond << 1) | (has_sn_can << 2) | (has_tsi << 3) | (has_fice_prog << 4) | (has_tex << 5) | (has_tgnd << 6)), int(has_imp), int(has_lulcc)],
         pond_buf,
         sn_can_buf,
         tsi_buf,
         fice_prog_buf,
         tex_buf,
+        tgnd_buf,
         threads=M,
     )
     return out_8.view((8,) + shape)
@@ -15334,9 +15370,9 @@ def run_land_carbon_cn_fire_metal(
         ],
         [
             float(_lc.FIRE_MAX_DURATION_MIN),
-            0.0,
-            0.0,
-            0.0,
+            float(_lc.FIRE_ROS_BASE_M_MIN),
+            float(_lc.N_LEACH_RATE_YR),
+            float(_lc.N_DENIT_RATE_YR),
         ],
         threads=M,
     )
@@ -16768,6 +16804,8 @@ def run_surface_ocean_seaice_post_metal(
     return_subl: bool = False,
     snicar_bc_abs: float = 2.0e5,
     snicar_dust_abs: float = 2.0e2,
+    alb_si_cold_v: float | None = None,
+    alb_si_cold_n: float | None = None,
 ) -> tuple[torch.Tensor, ...]:
     orig_shape = t_ocean_ml.shape
     n_tot = int(t_ocean_ml.numel())
@@ -16809,6 +16847,7 @@ def run_surface_ocean_seaice_post_metal(
         [float(alb_sn_v), float(alb_sn_n), 2106.0, float(c_h_ice_ocn)],
         aux_2_buf,
         [float(C.GRAVITY), float(cool_skin_max_k), float(snicar_bc_abs), float(snicar_dust_abs)],
+        [float(alb_si_v if alb_si_cold_v is None else alb_si_cold_v), float(alb_si_n if alb_si_cold_n is None else alb_si_cold_n), 0.0, 0.0],
         threads=n_tot,
     )
     res_9 = tuple(ocn_out[k].view(orig_shape) for k in range(9))

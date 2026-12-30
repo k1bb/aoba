@@ -81,6 +81,7 @@ def recompute_derived_constants() -> None:
     BC_AGE_TAU_S = max(BC_AGE_TAU_DAYS, 0.05) * C.SECONDS_PER_DAY
 BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic fraction [-]
+BC_INP_SCALE: float = 5.0e6        # BC mixed-phase immersion-freezing INP scaling [kg kg^-1]^-1 (Schill et al., 2020, PNAS)
 OC_WET_SCAV: float = 0.29          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # In-plume (convective) scavenging ratios: share of a tracer in the updraft that sits in its condensate, for soluble
@@ -1376,6 +1377,7 @@ def step_natural_aerosols_column(
             pres_3d=pres_3d,
             w_eff=w_eff,
             use_ccn_loft=use_ccn_loft,
+            bc_inp_scale=float(BC_INP_SCALE),
         )
         aero.f_bc_phil = f_phil_out
         aero.dep_bc_kgm2s = dep_bc_out
@@ -1487,7 +1489,7 @@ def step_natural_aerosols_column(
             ccn_3d_eff = torch.clamp(ccn_3d + 6.0e6, min=1.2e7, max=5.0e9)
     aero.ccn_aero_3d_m3 = ccn_3d_eff
     aero.ccn_aero_m3 = ccn_3d_eff[0]
-    aero.inp_bc_3d = torch.clamp(aero.q_bc * 5.0e8, min=0.0, max=2.0)
+    aero.inp_bc_3d = torch.clamp(aero.q_bc * float(BC_INP_SCALE), min=0.0, max=2.0)
 
 
 # ---------------------------------------------------------------------------

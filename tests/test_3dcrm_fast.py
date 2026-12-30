@@ -984,12 +984,19 @@ def test_crm_student_w_qke_nc_ni_fused_parity(
     )
     alpha_n = float(-_math.expm1(-dt / 1800.0))
     keep_n = 1.0 - alpha_n
+    inv_rho = 1.0 / torch.clamp(atmos_rho, min=0.05)
     nc_ref = torch.clamp(
-        torch.maximum(nc_init * keep_n + torch.where(crm_qc > 1.0e-7, (alpha_n * n_act).unsqueeze(-1).unsqueeze(-1), 0.0), crm_qc * (1.0 / 4.2e-12)),
+        torch.maximum(
+            nc_init * keep_n + torch.where(crm_qc > 1.0e-7, (alpha_n * n_act * inv_rho).unsqueeze(-1).unsqueeze(-1), 0.0),
+            crm_qc * (1.0 / 4.712389e-11),
+        ),
         min=0.0, max=1.0e10,
     )
     ni_ref = torch.clamp(
-        torch.maximum(ni_init * keep_n + torch.where(crm_qi > 1.0e-8, (alpha_n * n_inp).unsqueeze(-1).unsqueeze(-1), 0.0), crm_qi * (1.0 / 1.6e-10)),
+        torch.maximum(
+            ni_init * keep_n + torch.where(crm_qi > 1.0e-8, (alpha_n * n_inp * inv_rho).unsqueeze(-1).unsqueeze(-1), 0.0),
+            crm_qi * (1.0 / 2.379249e-9),
+        ),
         min=0.0, max=1.0e9,
     )
 
@@ -1273,17 +1280,24 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
 
     qs_fct = tuple(torch.clamp(torch.randn(nz, n_col, ny, nx) * 2.0e-3 + 1.0e-3, min=0.0) for _ in range(11))
     qs_fct[0][:, :, 0, 0] = 0.0
-    ref_cpu = tuple(fct_advect_3d(q, ro_fct, rn_fct, fx_fct, fy_fct, fz_fct, dx, dy, dz_fct, dt_fct) for q in qs_fct)
+    from aoba.kernels_extra import crm_rk3_tracer_transport_on, set_crm_rk3_tracer_transport
 
-    ro_g = ro_fct.to(dev).contiguous()
-    rn_g = rn_fct.to(dev).contiguous()
-    fx_g = fx_fct.to(dev).contiguous()
-    fy_g = fy_fct.to(dev).contiguous()
-    fz_g = fz_fct.to(dev).contiguous()
-    dz_g = dz_fct.view(nz, 1).to(dev).contiguous()
-    qs_g = tuple(q.to(dev).contiguous() for q in qs_fct)
+    prev_rk3 = crm_rk3_tracer_transport_on()
+    try:
+        set_crm_rk3_tracer_transport(False)
+        ref_cpu = tuple(fct_advect_3d(q, ro_fct, rn_fct, fx_fct, fy_fct, fz_fct, dx, dy, dz_fct, dt_fct) for q in qs_fct)
 
-    unchunked_g = dispatch_crm_fct_multi_metal(qs_g, ro_g, rn_g, fx_g, fy_g, fz_g, dx, dy, dz_fct.to(dev), dt_fct, clone_out=True)
+        ro_g = ro_fct.to(dev).contiguous()
+        rn_g = rn_fct.to(dev).contiguous()
+        fx_g = fx_fct.to(dev).contiguous()
+        fy_g = fy_fct.to(dev).contiguous()
+        fz_g = fz_fct.to(dev).contiguous()
+        dz_g = dz_fct.view(nz, 1).to(dev).contiguous()
+        qs_g = tuple(q.to(dev).contiguous() for q in qs_fct)
+
+        unchunked_g = dispatch_crm_fct_multi_metal(qs_g, ro_g, rn_g, fx_g, fy_g, fz_g, dx, dy, dz_fct.to(dev), dt_fct, clone_out=True)
+    finally:
+        set_crm_rk3_tracer_transport(prev_rk3)
 
     c_star = torch.empty((nz * n_col * stride_c, 4), device=dev, dtype=torch.float32)
     lib.crm_3d_fct_td_prep4(
@@ -3209,7 +3223,7 @@ def test_round6_crm_mynn_col_6arr_parity(device: str, do_sat_adj: bool) -> None:
 @pytest.mark.parametrize("device", _gpu_devices())
 def test_round6_crm_distill_closure_nz_conv_parity(device: str) -> None:
     """Verify `crm_distill_closure_col` with `nz_conv` tropospheric skip matches PyTorch fallback on `nz=64`."""
-    from aoba.crm_self_distill import apply_exact_conservation_closure
+    from aoba.crm_self_distill import _N_PROF_OUT, _N_SCAL_OUT, apply_exact_conservation_closure
 
     dev = torch.device(device)
     torch.manual_seed(7402)
@@ -3231,8 +3245,8 @@ def test_round6_crm_distill_closure_nz_conv_parity(device: str) -> None:
     thm = (t_prof / exner) * (1.0 + 0.608 * qv)
     u_pre = 10.0 * torch.sin(z_c / 20000.0) + 0.5 * torch.randn(nz, ncol)
     v_pre = 5.0 * torch.cos(z_c / 25000.0) + 0.5 * torch.randn(nz, ncol)
-    raw_prof = 0.25 * torch.randn(ncol, 8, nz)
-    raw_scal = 0.3 * torch.randn(ncol, 3)
+    raw_prof = 0.25 * torch.randn(ncol, _N_PROF_OUT, nz)
+    raw_scal = 0.3 * torch.randn(ncol, _N_SCAL_OUT)
     shf = torch.full((ncol,), 40.0)
     evap = torch.full((ncol,), 4.0e-5)
     taux = torch.full((ncol,), -0.05)

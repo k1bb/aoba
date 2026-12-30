@@ -896,11 +896,11 @@ N_{\mathrm{act,fb}} &= 10^6\,\operatorname{clamp}\!\left(N_{\mathrm{CCN,base}}\l
 \end{aligned} \tag{5.9a}
 $$
 
-氷晶核 INP 数濃度 $N_{\mathrm{INP}}(z)$ は、Cooper (1986) 過冷却曲線に DeMott et al. (2010) ダスト強化項および 3 次元黒色炭素 INP 強化項 $f_{\mathrm{BC,INP}} = \operatorname{clamp}(5\times 10^8 q_{\mathrm{BC}}, 0, 2)$ を加えた不均質凍結 $N_{\mathrm{het}}$ に、$238\ \mathrm{K}$ 以下での均質凍結重み $f_{\mathrm{hom}}$ を結合して評価する：
+氷晶核 INP 数濃度 $N_{\mathrm{INP}}(z)$ は、Cooper (1986) 過冷却曲線に DeMott et al. (2010) ダスト強化項および 3 次元黒色炭素 INP 強化項 $f_{\mathrm{BC,INP}} = \operatorname{clamp}(s_{\mathrm{BC,INP}} q_{\mathrm{BC}}, 0, 2)$（`bc_inp_scale`、既定 $s_{\mathrm{BC,INP}} = 5.0\times 10^6$；Schill et al., 2020）を加えた不均質凍結 $N_{\mathrm{het}}$ に、$238\ \mathrm{K}$ 以下での均質凍結重み $f_{\mathrm{hom}}$ を結合して評価する：
 
 $$
 \begin{aligned}
-f_{\mathrm{hom}} &= \operatorname{clamp}\!\left(\frac{238 - T}{6},\ 0,\ 1\right), \qquad f_{\mathrm{BC,INP}} = \operatorname{clamp}\!\big(5\times 10^8\,q_{\mathrm{BC}},\ 0,\ 2\big), \\
+f_{\mathrm{hom}} &= \operatorname{clamp}\!\left(\frac{238 - T}{6},\ 0,\ 1\right), \qquad f_{\mathrm{BC,INP}} = \operatorname{clamp}\!\big(s_{\mathrm{BC,INP}}\,q_{\mathrm{BC}},\ 0,\ 2\big), \\
 N_{\mathrm{het}} &= \operatorname{clamp}\!\left(5.0\,e^{0.304\,\mathrm{clamp}(273.15 - T,\,0,\,40)}\left[1 + 4.0\left(\frac{D_{\mu\mathrm{g}}}{10}\right)^{0.4} + f_{\mathrm{BC,INP}}\right],\ 3\times 10^3,\ 5\times 10^5\right), \\
 N_{\mathrm{INP}} &= (1 - f_{\mathrm{hom}})N_{\mathrm{het}} + 2\times 10^5\,f_{\mathrm{hom}}
 \end{aligned} \tag{5.10}
@@ -936,13 +936,13 @@ $$
 
 ### 5.5 選択肢 3：`microphysics_scheme = "six_class_2m"`（6 種 2 モーメント、`src/aoba/microphysics_6class.py`）
 
-雨 $(q_r, n_r)$・雪 $(q_s, n_s)$・霰 $(q_g, n_g)$ を含む全 6 種 11 変数を独立予報し、融合 GPU カーネル `microphysics_6class_col` 内で全変換過程を厳密有界な指数変換因子 $1 - e^{-k\Delta t} = -\operatorname{expm1}(-k\Delta t)$ で積分する（Morrison et al., 2005; Seifert & Beheng, 2006）。スケール対応型暖雲自動変換速度 $k_{\mathrm{auto}}$ は Boutle et al. (2014) 指数 $1.45$ に加えて Liu–Daum 平均体積半径閾値ゲート $f_{r6}$ および弱上昇流・層積雲ゲート $f_{\mathrm{up,KK}}$ を組み込み、雨滴捕捉強化係数 $E_{\mathrm{accr}}(\Delta x)$ は重複係数 $1.00$ を用いる（融合 GPU カーネル内では $k_{\mathrm{accr}} = (1 + 3.20\,w_{\mathrm{warm,kk}})\,67\,E_{\mathrm{rc}}E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15} q_c^{0.15}$ を評価する）。さらに $T < 273.15\ \mathrm{K}$ での雪・霰ライミング速度 $k_{\mathrm{rime}}$、重ライミングによる雪 $\to$ 霰変換速度 $k_{s\to g}$、および $T < T_{00p} = 268.16\ \mathrm{K}$ での過冷却雨滴凍結速度 $k_{\mathrm{frz}}$ を計算する：
+雨 $(q_r, n_r)$・雪 $(q_s, n_s)$・霰 $(q_g, n_g)$ を含む全 6 種 11 変数を独立予報し、融合 GPU カーネル `microphysics_6class_col` 内で全変換過程を厳密有界な指数変換因子 $1 - e^{-k\Delta t} = -\operatorname{expm1}(-k\Delta t)$ で積分する（Morrison et al., 2005; Seifert & Beheng, 2006）。スケール対応型暖雲自動変換速度 $k_{\mathrm{auto}}$ はスケール指数 $1.27$ に加えて Liu & Daum (2004) 平均体積半径衝突閾値ゲート $f_{r6}$ および Boutle et al. (2014) 弱上昇流分散ゲート $f_{\mathrm{up,KK}}$ を組み込み、雨滴捕捉強化係数 $E_{\mathrm{accr}}(\Delta x)$ は重複係数 $1.00$ を用いる。さらに $T < 273.15\ \mathrm{K}$ での雪・霰ライミング速度 $k_{\mathrm{rime}}$、重ライミングによる雪 $\to$ 霰変換速度 $k_{s\to g}$、および $T < T_{00p} = 268.16\ \mathrm{K}$ での過冷却雨滴凍結速度 $k_{\mathrm{frz}}$ を計算する：
 
 $$
 \begin{aligned}
-C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(900\left(\frac{\max(\Delta x,\,50)}{50}\right)^{1.45},\ 900,\ 1.6\times 10^5\right), \\
-f_{\mathrm{up,KK}} &= \begin{cases} 0.35 + 0.65\,\sigma\!\left(\dfrac{w_{\mathrm{eff}} - 0.35}{0.15}\right), & w_{\mathrm{eff}}\ \text{指定時}, \\ 0.75, & \text{それ以外}, \end{cases} \qquad C_{\mathrm{KK,eff}} = 900 + \big(C_{\mathrm{KK00,6c}}(\Delta x) - 900\big)f_{\mathrm{up,KK}}, \\
-r_v &= 620.35\left(\frac{\rho_d q_c}{N_{c,\mathrm{cm^{-3}}}}\right)^{1/3}\ [\mu\mathrm{m}], \qquad f_{r6} = 0.50 + 0.50\,\sigma(r_v - 5.5), \\
+C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(900\left(\frac{\max(\Delta x,\,50)}{50}\right)^{1.27},\ 900,\ 1.6\times 10^5\right), \\
+f_{\mathrm{up,KK}} &= \begin{cases} 0.08 + 0.92\,\sigma\!\left(\dfrac{w_{\mathrm{eff}} - 0.42}{0.14}\right), & w_{\mathrm{eff}}\ \text{指定時}, \\ 0.60, & \text{それ以外}, \end{cases} \qquad C_{\mathrm{KK,eff}} = 900 + \big(C_{\mathrm{KK00,6c}}(\Delta x) - 900\big)f_{\mathrm{up,KK}}, \\
+r_v &= 620.35\left(\frac{\rho_d q_c}{N_{c,\mathrm{cm^{-3}}}}\right)^{1/3}\ [\mu\mathrm{m}], \qquad r_{6,\mathrm{thr}} = 9.5 - 1.5\,w_{\mathrm{warm,kk}}, \qquad f_{r6} = 0.12 + 0.88\,\sigma\!\left(\frac{r_v - r_{6,\mathrm{thr}}}{1.2}\right), \\
 E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + 1.00\left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 5.5\right), \\
 k_{\mathrm{auto}} &= C_{\mathrm{KK,eff}}\,f_{r6}\,q_c^{1.47}\,N_{c,\mathrm{cm^{-3}}}^{-1.79}, \qquad k_{\mathrm{accr}} = 67\,E_{\mathrm{rc}}\,E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15}\,q_c^{0.15}, \\
 k_{\mathrm{rime}} &= 1.0\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \qquad k_{\mathrm{frz}} = 0.015\,\exp\!\big(0.25(268.16 - T)\big)
@@ -1023,13 +1023,14 @@ n_{c,\mathrm{act}} &= n_c + \operatorname{clamp}\!\left(\frac{q_c - q_c^{\mathrm
 \end{aligned} \tag{5.15a}
 $$
 
-鉛直沈降とフラックス蒸発後の最終飽和調節は $T_{\mathrm{hom}} = 235.15\ \mathrm{K}$ で分岐し、対称三角形型全水量 PDF（半値幅 $\delta_{\mathrm{RH}} = \min(\delta_{\mathrm{RH,base}} + \delta_{\mathrm{RH,sc}}, 0.34)$）の Smith (1990) サブグリッド凝結を用いる。基底半値幅 $\delta_{\mathrm{RH,base}}$ は $\delta_{\mathrm{RH},0}(\Delta x) = 0.105\,\operatorname{clamp}((\Delta x_{\mathrm{CRM}} - 100)/1900, 0, 1)$ に対しエクスナー LCL 因子 $f_{\mathrm{LCL}}$（$f_{\mathrm{LCL},0} = 0$）、圧力ランプ $f_p(p)$（$p \le 550\ \mathrm{hPa}$ で $\delta_{\mathrm{RH}} \equiv 0$ とし上部対流圏巻雲・成層圏に厳格な $\mathrm{RH}_{\mathrm{mix/ice}} \ge 100\%$ 核形成ゲートを課す）、低温因子 $f_{\mathrm{cold}}$（$250.15\ \mathrm{K}$）、および局所逆転安定度因子 $f_{\mathrm{inv}}$ を乗じて求める。さらに海洋境界層（$\Pi_0 - \Pi \in [0.0035\Pi_0, 0.070\Pi_0]$, $T_{li} > 248.15\ \mathrm{K}$）では Wood & Bretherton (2006) の推定逆転層強度 $\mathrm{EIS}$ と上方逆転から下方伝播する非局所蓋逆転強度 $\delta_{\mathrm{RH,sc}}$ を加算して亜熱帯層積雲の部分凝結を再現する：
+鉛直沈降とフラックス蒸発後の最終飽和調節は $T_{\mathrm{hom}} = 235.15\ \mathrm{K}$ で分岐し、対称三角形型全水量 PDF（半値幅 $\delta_{\mathrm{RH}} = \min(\delta_{\mathrm{RH,base}} + \delta_{\mathrm{RH,sc}}, 0.34)$）の Smith (1990) サブグリッド凝結を用いる。基底半値幅 $\delta_{\mathrm{RH,base}}$ は $\delta_{\mathrm{RH},0}(\Delta x) = \delta_{\mathrm{RH,b}}\,\operatorname{clamp}((\Delta x_{\mathrm{CRM}} - 100)/1900, 0, 1)$（`mp6_subgrid_drh_base`、既定 $\delta_{\mathrm{RH,b}} = 0.065$）に対しエクスナー LCL 因子 $f_{\mathrm{LCL}}$（$f_{\mathrm{LCL},0} = 0$）、圧力ランプ $f_p(p)$（$p \le 550\ \mathrm{hPa}$ で $\delta_{\mathrm{RH}} \equiv 0$ とし上部対流圏巻雲・成層圏に厳格な $\mathrm{RH}_{\mathrm{mix/ice}} \ge 100\%$ 核形成ゲートを課す）、低温因子 $f_{\mathrm{cold}}$（$250.15\ \mathrm{K}$）、および局所逆転安定度因子 $f_{\mathrm{inv}}$ を乗じて求める。さらに海洋境界層（$\Pi_0 - \Pi \in [0.0035\Pi_0, 0.070\Pi_0]$, $T_{li} > 248.15\ \mathrm{K}$）では Wood & Bretherton (2006) の推定逆転層強度 $\mathrm{EIS}$ から算出する Kawai, Koshiro & Webb (2017, Eq. 3) の推定雲頂エントレインメント指標 $\mathrm{ECTEI}$ と上方逆転から下方伝播する非局所蓋逆転強度 $\delta_{\mathrm{RH,sc}}$ を用いて亜熱帯層積雲の部分凝結および温暖化時の低雲フィードバックを評価する：
 
 $$
 \begin{aligned}
 \delta_{\mathrm{RH,base}} &= \min\!\left(0.20,\ \delta_{\mathrm{RH},0}(\Delta x)\,f_{\mathrm{LCL}}\,\operatorname{clamp}\!\left(\frac{p - 55000}{25000},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{300 - \theta_{li}}{12},\ 0.04,\ 1\right)\operatorname{clamp}\!\left(\frac{T_{li} - 250.15}{20},\ 0.30,\ 1\right)f_{\mathrm{inv}}\right), \\
-\mathrm{EIS} &= (\theta_{li,700} - \theta_{li,0}) - \Gamma_{m,850}\max(z_{700} - z_{\mathrm{LCL}},\ 0), \qquad S_{\mathrm{sc},k} = \max_{j \ge k}\!\big(w_{z,\mathrm{sc},j}\,S_j\,e^{-(z_j - z_k)/450\ \mathrm{m}}\big), \\
-w_{\mathrm{sc}} &= f_{\mathrm{ocn}}\,f_{\mathrm{scale}}\,(0.12 + 0.88\,w_{\mathrm{dry}})\operatorname{clamp}\!\left(\frac{\mathrm{EIS} - 3.1}{3.8},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{T_{li,0} - 267.15}{3.5},\ 0,\ 1\right)w_{\mathrm{coupled}}, \\
+\mathrm{EIS} &= (\theta_{li,700} - \theta_{li,0}) - \Gamma_{m,850}\max(z_{700} - z_{\mathrm{LCL}},\ 0), \qquad \mathrm{ECTEI} = \mathrm{EIS} - 0.23\,\frac{L_{v0}}{c_{pd}}\max(q_{n,0} - q_{n,700},\ 0), \\
+S_{\mathrm{sc},k} &= \max_{j \ge k}\!\big(w_{z,\mathrm{sc},j}\,S_j\,e^{-(z_j - z_k)/450\ \mathrm{m}}\big), \\
+w_{\mathrm{sc}} &= f_{\mathrm{ocn}}\,f_{\mathrm{scale}}\,(0.12 + 0.88\,w_{\mathrm{dry}})\operatorname{clamp}\!\left(\frac{\mathrm{ECTEI} + 0.3}{3.8},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{T_{li,0} - 267.15}{3.5},\ 0,\ 1\right)w_{\mathrm{coupled}}, \\
 \delta_{\mathrm{RH,sc},k} &= w_{z,\mathrm{sc},k}\,\operatorname{clamp}\!\left(\frac{T_{li,k} - 248.15}{12.0},\ 0,\ 1\right)w_{\mathrm{sc}}\,\min\!\big(68.0\max(S_{\mathrm{sc},k} - 0.0018,\ 0),\ 0.30\big), \\
 \delta_{\mathrm{RH}} &= \min(\delta_{\mathrm{RH,base}} + \delta_{\mathrm{RH,sc}},\ 0.34), \qquad d_s = \delta_{\mathrm{RH}}\,q_{\mathrm{sat}}(T, p), \qquad u = \frac{q_n - q_{\mathrm{sat}}(T, p)}{d_s}, \\
 q_{\mathrm{cond}} &= \begin{cases}
@@ -1041,7 +1042,7 @@ q_n - q_{\mathrm{sat}}, & u \ge 1
 \end{aligned} \tag{5.15b}
 $$
 
-ここで $f_{\mathrm{LCL}} = \operatorname{clamp}((\Pi_0 - \Pi - 0.0025\Pi_0)/(0.0055\Pi_0), 0, 1)$、$f_{\mathrm{inv}} = 1 + 10\operatorname{clamp}(\partial_z\theta_{li}^+ - 0.015, 0, 0.030)$、$w_{\mathrm{dry}} = \operatorname{clamp}((0.58 - \mathrm{RH}_{\mathrm{MFT}})/0.24, 0, 1)$（$\Pi/\Pi_0 \in [0.815, 0.905]$）、$w_{\mathrm{coupled}} = \operatorname{clamp}((0.025 - \partial_z\theta_{li,01})/0.015, 0, 1)$、$f_{\mathrm{scale}} = \operatorname{clamp}(\delta_{\mathrm{RH},0}/0.105, 0, 1.5)$ であり、減衰ニュートン反復によって $T_{li}$ と $\theta_{li}$ を厳密保存する。OSSP 生徒閉鎖（`src/aoba/crm_self_distill.py`, 第 8.7 節）では、無パラメータの Clausius–Clapeyron 飽和調節と、厳密な対称非負 PDF 実行可能区間 $[q_{\mathrm{eq}}, q_{\mathrm{cap}}]$ 上の凸包 3 次サブグリッド凝結補間（式 8.14b）を用い、CRM 上端リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）で厳密な剛体蓋恒等写像を課す。
+ここで $f_{\mathrm{LCL}} = \operatorname{clamp}((\Pi_0 - \Pi - 0.0025\Pi_0)/(0.0055\Pi_0), 0, 1)$、$f_{\mathrm{inv}} = 1 + 10\operatorname{clamp}(\partial_z\theta_{li}^+ - 0.015, 0, 0.030)$、$w_{\mathrm{dry}} = \operatorname{clamp}((0.58 - \mathrm{RH}_{\mathrm{MFT}})/0.24, 0, 1)$（$\Pi/\Pi_0 \in [0.815, 0.905]$）、$w_{\mathrm{coupled}} = \operatorname{clamp}((0.025 - \partial_z\theta_{li,01})/0.015, 0, 1)$、$f_{\mathrm{scale}} = \operatorname{clamp}((\Delta x_{\mathrm{CRM}} - 100)/900, 0, 1)$ であり、減衰ニュートン反復によって $T_{li}$ と $\theta_{li}$ を厳密保存する。OSSP 生徒閉鎖（`src/aoba/crm_self_distill.py`, 第 8.7 節）では、無パラメータの Clausius–Clapeyron 飽和調節と、厳密な対称非負 PDF 実行可能区間 $[q_{\mathrm{eq}}, q_{\mathrm{cap}}]$ 上の凸包 3 次サブグリッド凝結補間（式 8.14b）を用い、CRM 上端リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）で厳密な剛体蓋恒等写像を課す。
 
 ### 5.6 選択制 CRM 非誘導帯電落雷・$\mathrm{LNO}_x$ および超高層発光現象 (`lightning_scheme`)
 
@@ -1814,7 +1815,7 @@ $$
 \end{aligned} \tag{7.33}
 $$
 
-積雪アルベドは Yang et al. (1997) および MATSIRO6 の無次元雪齢 $A_g$（時定数 $\tau_{\mathrm{age}} = 10^6\ \mathrm{s}$, $T_{\mathrm{sn}} = \min(T_{\mathrm{skin}}, T_f)$, 氷床 $r_{\mathrm{dirt}} = 0.01$・陸地 $0.30$, 林床通過降雪 $P_{\mathrm{snow,thru}}$ でリフレッシュ）により新雪（VIS $0.90$, NIR $0.72$）から古雪（VIS $0.74$, NIR $0.48$）へ太陽天頂角補正（直達 $\mu = \mu_0$, 散乱 $\mu = \cos 50^\circ$）付きで遷移し、裸氷床融解帯（$S_n \le 0.01\ \mathrm{kg\ m^{-2}}$）は裸氷アルベド（VIS $0.55$, NIR $0.35$）、樹冠積雪被覆（上限 $W_{\mathrm{sn,cap}} = 4.0\,L_{\mathrm{exp}}$）は積雪アルベドへ連続混成する：
+積雪アルベドは Yang et al. (1997) および MATSIRO6 の無次元雪齢 $A_g$（時定数 $\tau_{\mathrm{age}} = 10^6\ \mathrm{s}$, $T_{\mathrm{sn}} = \min(T_{\mathrm{skin}}, T_f)$, SNICAR が不純物を陽に扱う氷床上は $r_{\mathrm{dirt}} = 0$・陸地 $0.30$, 林床通過降雪 $P_{\mathrm{snow,thru}}$ でリフレッシュ）により清浄新雪（VIS $0.95$, NIR $0.73$；Flanner et al., 2007）から古雪（VIS $0.74$, NIR $0.48$）へ太陽天頂角補正（直達 $\mu = \mu_0$, 散乱 $\mu = \cos 50^\circ$）付きで遷移し、裸氷床（$S_n \le 0.01\ \mathrm{kg\ m^{-2}}$）は地温重み $w_{\mathrm{abl}} = \operatorname{clamp}((T_{s,0} - (T_f - 3))/3, 0, 1)$ に応じて低温乾燥フィルン（VIS $0.85$, NIR $0.60$；Cuffey & Paterson, 2010）から融解帯裸氷（VIS $0.55$, NIR $0.35$）へ遷移、樹冠積雪被覆（上限 $W_{\mathrm{sn,cap}} = 4.0\,L_{\mathrm{exp}}$）は積雪アルベドへ連続混成する：
 
 $$
 \begin{aligned}
@@ -2114,7 +2115,9 @@ $$
 $$
 \begin{aligned}
 \mathrm{DI}^{n+1} &= \mathbb{I}_{f_{\mathrm{snow}} \le 0.20}\,\operatorname{clamp}\!\left(\mathrm{DI}^n e^{-P_{\mathrm{step}}/1.5} + \mathbb{I}_{P_{\mathrm{day}} \le 3.0}\max(T_C, 0)\operatorname{clamp}\!\left(\frac{D}{160}, 0, 35\right)\frac{\Delta t}{86400},\ 0,\ 5000\right), \\
-r_{M,1\mathrm{h}} &= \operatorname{clamp}\!\big(1 - \mathrm{FDI}(1 - 0.30 s_0),\ 0.04,\ 1\big), \qquad r_{M,100\mathrm{h}} = \operatorname{clamp}\!\big(1 - 0.72\,\mathrm{FDI}(1 - 0.55 s_0),\ 0.08,\ 1\big), \\
+s_{\mathrm{sub}} &= 0.40\,s_1 + 0.35\,s_2 + 0.25\,s_3, \qquad f_{\mathrm{can,hum}} = \operatorname{clamp}(f_{\mathrm{evg}}, 0, 1)\tanh(0.15\,h_c), \\
+s_{\mathrm{eff,1h}} &= \operatorname{clamp}(0.30\,s_0 + 0.55\,s_{\mathrm{sub}}\,f_{\mathrm{can,hum}},\ 0,\ 0.95), \qquad s_{\mathrm{eff,100h}} = \operatorname{clamp}(0.55\,s_0 + 0.40\,s_{\mathrm{sub}}\,f_{\mathrm{can,hum}},\ 0,\ 0.95), \\
+r_{M,1\mathrm{h}} &= \operatorname{clamp}\!\big(1 - \mathrm{FDI}(1 - s_{\mathrm{eff,1h}}),\ 0.04,\ 1\big), \qquad r_{M,100\mathrm{h}} = \operatorname{clamp}\!\big(1 - 0.72\,\mathrm{FDI}(1 - s_{\mathrm{eff,100h}}),\ 0.08,\ 1\big), \\
 \eta_M(r_M) &= \operatorname{clamp}\!\big(1 - 2.59 r_M + 5.11 r_M^2 - 3.52 r_M^3,\ 0,\ 1\big), \qquad u_{\mathrm{fwd}} = u_{10}\big[1 - 0.45\tanh(h_c / 8)\big], \\
 L_B &= 1 + 8.729\big(1 - e^{-0.03 u_{\mathrm{fwd}}}\big)^{2.155}, \qquad t_{\mathrm{fire}} = \frac{720}{1 + 240\,e^{-11.06\,\mathrm{FDI}}}\ [\mathrm{min}], \\
 f_{ck} &= \operatorname{clamp}\!\left(\frac{\mathrm{SH} - 0.35 h_c}{\max(0.65 h_c, 0.5)},\ 0,\ 1\right), \qquad p_{\mathrm{crown}} = 0.85 f_{ck}^3, \qquad p_{\mathrm{camb}} = \operatorname{clamp}\!\left(\frac{(1.5 + 0.002 I_B)/(2.9 d_{\mathrm{bark}}^2) - 0.22}{1.78},\ 0,\ 1\right), \\
@@ -2976,14 +2979,16 @@ $$
 
 ### 9.2 海面アルベド・クールスキン・混合層熱収支・Bitz–Lipscomb リード付き熱力学海氷 (`src/aoba/surface.py`)
 
-全海洋格子では開水面と海氷域が混在する複合海面を介して大気と熱・水蒸気・運動量・放射を交換する。開水面の直達日射アルベド $\alpha_{\mathrm{dir}}(\mu_0)$ は低太陽高度で急増し（Briegleb et al., 1986, Eq. 11；散乱アルベド $0.06$）、海氷アルベドは海氷被覆率 $f_i$・氷上積雪被覆率 $f_{\mathrm{sn,ice}}$・融解池割合 $f_{\mathrm{pond}}$・湿雪アルベド低下・SNICAR 不純物（黒色炭素 BC・鉱物ダスト）黒化によって決まる。5 カテゴリ ITD の予報海氷面積 `f_ice_prog` が有効かつ $m_{\mathrm{ice}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$ のときは $f_i$ にITD総面積 $\sum_n a_n$ を用い、それ以外では線形質量限界則 $f_{i,\mathrm{lin}} = \operatorname{clamp}(m_{\mathrm{ice}}/460, 0, 1)$（$M_{\mathrm{crit}} = 460\ \mathrm{kg\ m^{-2}} \approx 0.50\ \mathrm{m}$）を使用する。裸氷アルベド（可視 $\alpha_{\mathrm{si,V}} = 0.68$、近赤外 $\alpha_{\mathrm{si,N}} = 0.33$）は放射上限 $f_{p,\mathrm{rad}} = \operatorname{clamp}(f_{\mathrm{pond}}, 0, 0.12)$ の融解池（可視 $0.27$、近赤外 $0.08$）と混成され（予報値 $f_{\mathrm{pond}}$ はリード排水上限 $f_{\mathrm{pond,cap}}(f_i) = 0.26\big[0.15 + 0.85\operatorname{clamp}((f_i - 0.35)/0.50, 0, 1)\big]$、排水時定数 $271.65\ \mathrm{K}$ 以下で $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$・高温時 $6\ \mathrm{d}$ で時間発展；Perovich et al., 2002）、さらに湿雪重み $w_{\mathrm{wet}} = \operatorname{clamp}((T_i - 271.65)/1.5, 0, 1)$ および SNICAR 不純物黒化率 $d_{\mathrm{imp}}$ が適用される：
+全海洋格子では開水面と海氷域が混在する複合海面を介して大気と熱・水蒸気・運動量・放射を交換する。開水面の直達日射アルベド $\alpha_{\mathrm{dir}}(\mu_0)$ は低太陽高度で急増し（Briegleb et al., 1986, Eq. 11；散乱アルベド $0.06$）、海氷アルベドは海氷被覆率 $f_i$・氷上積雪被覆率 $f_{\mathrm{sn,ice}}$・融解池割合 $f_{\mathrm{pond}}$・湿雪アルベド低下・SNICAR 不純物（黒色炭素 BC・鉱物ダスト）黒化によって決まる。5 カテゴリ ITD の予報海氷面積 `f_ice_prog` が有効かつ $m_{\mathrm{ice}} > 10^{-6}\ \mathrm{kg\ m^{-2}}$ のときは $f_i$ にITD総面積 $\sum_n a_n$ を用い、それ以外では線形質量限界則 $f_{i,\mathrm{lin}} = \operatorname{clamp}(m_{\mathrm{ice}}/460, 0, 1)$（$M_{\mathrm{crit}} = 460\ \mathrm{kg\ m^{-2}} \approx 0.50\ \mathrm{m}$）を使用する。裸氷アルベドは氷表面温度重み $w_{\mathrm{melt,si}} = \operatorname{clamp}((T_i - (T_0 - 2.0))/2.0, 0, 1)$ により低温凍結裸海氷（可視 $\alpha_{\mathrm{si,cold,V}} = 0.86$、近赤外 $\alpha_{\mathrm{si,cold,N}} = 0.60$；Ebert & Curry, 1993）と融解期裸海氷（可視 $\alpha_{\mathrm{si,V}} = 0.78$、近赤外 $\alpha_{\mathrm{si,N}} = 0.43$；Perovich et al., 2002）の間を遷移し、融解池（可視 $0.27$、近赤外 $0.08$）の有効面積率は凍結蓋形成を表す $f_{p,\mathrm{eff}} = w_{\mathrm{melt,si}}\operatorname{clamp}(f_{\mathrm{pond}}, 0, 0.12)$ とする（予報値 $f_{\mathrm{pond}}$ はリード排水上限 $f_{\mathrm{pond,cap}}(f_i) = 0.12\big[0.15 + 0.85\operatorname{clamp}((f_i - 0.35)/0.50, 0, 1)\big]$、排水時定数 $271.65\ \mathrm{K}$ 以下で $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$・高温時 $6\ \mathrm{d}$ で時間発展）。さらに湿雪重み $w_{\mathrm{wet}} = \operatorname{clamp}((T_i - 271.65)/1.5, 0, 1)$ および SNICAR 不純物黒化率 $d_{\mathrm{imp}}$ が適用される：
 
 $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
-f_i &= \begin{cases} \operatorname{clamp}(f_{\mathrm{ice,prog}},\ 0,\ 1), & \text{ITD 有効かつ } m_{\mathrm{ice}} > 10^{-6}\ \mathrm{kg\ m^{-2}} \\ \operatorname{clamp}(m_{\mathrm{ice}}/460,\ 0,\ 1), & \text{それ以外} \end{cases}, \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
+f_i &= \begin{cases} \operatorname{clamp}(f_{\mathrm{ice,prog}},\ 0,\ 1), & \text{ITD 有効かつ } m_{\mathrm{ice}} > 10^{-6}\ \mathrm{kg\ m^{-2}} \\ \operatorname{clamp}(m_{\mathrm{ice}}/760,\ 0,\ 1), & \text{それ以外} \end{cases}, \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
 \tau_{\mathrm{imp}} &= k_{\mathrm{BC}}\,m_{\mathrm{BC}} + k_{\mathrm{dust}}\,m_{\mathrm{dust}}, \qquad d_{\mathrm{imp}} = 0.45\,\frac{\tau_{\mathrm{imp}}}{1 + \tau_{\mathrm{imp}}}, \qquad \alpha_{\mathrm{sn,V}} = \alpha_{\mathrm{sn,V0}} - 0.12\,w_{\mathrm{wet}}, \qquad \alpha_{\mathrm{sn,N}} = \alpha_{\mathrm{sn,N0}} - 0.15\,w_{\mathrm{wet}}, \\
-\alpha_{\mathrm{ice,V}} &= \Big[(1 - f_{\mathrm{sn,ice}})\big((1 - f_{p,\mathrm{rad}})\alpha_{\mathrm{si,V}} + 0.27\,f_{p,\mathrm{rad}}\big) + f_{\mathrm{sn,ice}}\alpha_{\mathrm{sn,V}}\Big](1 - d_{\mathrm{imp}}), \\
+w_{\mathrm{melt,si}} &= \operatorname{clamp}\!\left(\frac{T_i - (T_0 - 2.0)}{2.0},\ 0,\ 1\right), \qquad f_{p,\mathrm{eff}} = w_{\mathrm{melt,si}}\operatorname{clamp}(f_{\mathrm{pond}},\ 0,\ 0.12), \\
+\alpha_{\mathrm{si},b,\mathrm{eff}} &= \alpha_{\mathrm{si,cold},b} + w_{\mathrm{melt,si}}(\alpha_{\mathrm{si},b} - \alpha_{\mathrm{si,cold},b}) \quad (b\in\{\mathrm{V},\mathrm{N}\}), \\
+\alpha_{\mathrm{ice,V}} &= \Big[(1 - f_{\mathrm{sn,ice}})\big((1 - f_{p,\mathrm{eff}})\alpha_{\mathrm{si,V,eff}} + 0.27\,f_{p,\mathrm{eff}}\big) + f_{\mathrm{sn,ice}}\alpha_{\mathrm{sn,V}}\Big](1 - d_{\mathrm{imp}}), \\
 f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ f_{\mathrm{pond,cap}}(f_i)\right), \qquad T_{f,\mathrm{ocn}}(S) = \operatorname{clamp}\!\big(T_0 - 0.054\,S,\ 268.0,\ T_0\big)
 \end{aligned} \tag{9.1}
 $$
@@ -3832,7 +3837,7 @@ $$
 $$
 \begin{aligned}
 S_{\max} &= \left[\sum_m S_{m,c}^{-2}\left(f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{m,c}^2}{\eta_m + 3\zeta}\right)^{3/4}\right)\right]^{-1/2}, \\
-N_{\mathrm{CCN,raw}} &= \sum_m \frac{1}{2} N_m \operatorname{erfc}\!\left(\frac{\ln(S_{m,c}/S_{\max})}{\sqrt{2}\cdot \frac{3}{2}\ln\sigma_{g,m}}\right), \qquad f_{\mathrm{BC,INP}} = \operatorname{clamp}(5\times 10^8\,q_{\mathrm{BC}},\ 0,\ 2)
+N_{\mathrm{CCN,raw}} &= \sum_m \frac{1}{2} N_m \operatorname{erfc}\!\left(\frac{\ln(S_{m,c}/S_{\max})}{\sqrt{2}\cdot \frac{3}{2}\ln\sigma_{g,m}}\right), \qquad f_{\mathrm{BC,INP}} = \operatorname{clamp}(s_{\mathrm{BC,INP}}\,q_{\mathrm{BC}},\ 0,\ 2)
 \end{aligned} \tag{10.4e}
 $$
 

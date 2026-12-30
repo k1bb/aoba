@@ -107,7 +107,7 @@ PHI_N_EMA_DAYS: float = 15.0       # Smoothing timescale for N sufficiency facto
 FIRE_DI_MAX: float = 5000.0        # Nesterov dryness index saturation cap [K^2]
 FIRE_DI_K: float = 3.0e-4          # Fire danger index FDI = 1 - exp(-k * DI) [K^-2]
 FIRE_FUEL_MIN_KGC: float = 0.12    # Minimum litter fuel load required to sustain fire [kg C m^-2]
-FIRE_IGNIT_EFF: float = 0.24       # Effective natural dry-fuel ignition efficiency per total CG flash (Pfeiffer et al., 2013; Thonicke et al., 2010) [-]
+FIRE_IGNIT_EFF: float = 0.14       # Effective natural dry-fuel ignition efficiency per total CG flash (Pfeiffer et al., 2013; Thonicke et al., 2010) [-]
 FIRE_CG_EMA_DAYS: float = 2.0      # Multi-day smoldering holdover / dry-lightning ignition EMA timescale [days]
 FIRE_MAX_DURATION_MIN: float = 241.0  # Max unsuppressed SPITFIRE fire duration [min] (Thonicke et al., 2010, Eq. 14)
 FIRE_BG_CG_FLASH_M2S: float = 1.5e-14  # Fallback global mean CG flash density when lightning module disabled [fl m^-2 s^-1]
@@ -2380,9 +2380,14 @@ def step_land_carbon_and_fire(
     fuel_surf = c_fuel_1h + 0.65 * c_fuel_100h
     f_fuel = torch.clamp((fuel_surf - FIRE_FUEL_MIN_KGC) / 0.38, 0.0, 1.0)
 
-    # Differential Rothermel (1972) fuel moisture damping (1h fine/grass dries faster than 100h woody litter)
-    r_m_1h = torch.clamp(1.0 - fdi * (1.0 - 0.30 * sat_frac[0]), 0.04, 1.0)
-    r_m_100h = torch.clamp(1.0 - 0.72 * fdi * (1.0 - 0.55 * sat_frac[0]), 0.08, 1.0)
+    # Differential Rothermel (1972) fuel moisture damping with root-zone & evergreen sub-canopy retention (Cochrane, 2003)
+    sat_sub = 0.40 * sat_frac[1] + 0.35 * sat_frac[2] + 0.25 * sat_frac[3]
+    fevg_pos = torch.clamp(f_evg, 0.0, 1.0) if f_evg is not None else torch.full_like(fdi, 0.5)
+    f_can_hum = fevg_pos * torch.tanh(0.15 * hc_pos)
+    sat_eff_1h = torch.clamp(0.30 * sat_frac[0] + 0.55 * sat_sub * f_can_hum, 0.0, 0.95)
+    sat_eff_100h = torch.clamp(0.55 * sat_frac[0] + 0.40 * sat_sub * f_can_hum, 0.0, 0.95)
+    r_m_1h = torch.clamp(1.0 - fdi * (1.0 - sat_eff_1h), 0.04, 1.0)
+    r_m_100h = torch.clamp(1.0 - 0.72 * fdi * (1.0 - sat_eff_100h), 0.08, 1.0)
     r_moist = w_1h * r_m_1h + (1.0 - w_1h) * r_m_100h
     eta_m = torch.clamp(1.0 - 2.59 * r_moist + 5.11 * (r_moist ** 2) - 3.52 * (r_moist ** 3), 0.0, 1.0)
     eta_m_100h = torch.clamp(1.0 - 2.59 * r_m_100h + 5.11 * (r_m_100h ** 2) - 3.52 * (r_m_100h ** 3), 0.0, 1.0)
