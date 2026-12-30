@@ -590,6 +590,67 @@ class _SubcloudEvapScanFn(torch.autograd.Function):
         )
 
 
+def _solve_ice_sedimentation_blelloch(
+    dm: torch.Tensor,
+    qi_pre_sed: torch.Tensor,
+    qc_pre_sed: torch.Tensor,
+    qv_pre_evap: torch.Tensor,
+    t_base: torch.Tensor,
+    f_cld_pre: torch.Tensor,
+    w_wb: torch.Tensor,
+    c_sed_i: torch.Tensor,
+    *,
+    l_v0: float,
+    l_f0: float,
+    cp_d: float,
+    t_freeze: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Exact O(log Nz) Blelloch affine prefix scan for implicit top-down ice sedimentation."""
+    nz_c = int(dm.shape[0])
+    m_i_local = dm * qi_pre_sed
+    if nz_c <= 1:
+        zeros_k = torch.zeros_like(m_i_local)
+        m_sed_i = zeros_k
+        m_i_stay = m_i_local
+    else:
+        a_raw = c_sed_i / (1.0 + c_sed_i)
+        a_s = torch.cat([torch.zeros_like(a_raw[:1]), a_raw[1:]], dim=0)
+        b_s = a_s * m_i_local
+        d = 1
+        while d < nz_c:
+            b_head = b_s[:-d] + a_s[:-d] * b_s[d:]
+            a_head = a_s[:-d] * a_s[d:]
+            b_s = torch.cat([b_head, b_s[-d:]], dim=0)
+            a_s = torch.cat([a_head, a_s[-d:]], dim=0)
+            d <<= 1
+        m_sed_i = b_s
+        f_sed_i_down = torch.cat([m_sed_i[1:], torch.zeros_like(m_sed_i[:1])], dim=0)
+        m_i_avail = m_i_local + f_sed_i_down
+        m_i_stay = torch.cat([m_i_avail[:1], m_i_avail[1:] / (1.0 + c_sed_i[1:])], dim=0)
+
+    m_i_gain = torch.clamp(m_i_stay - m_i_local, min=0.0)
+    w_sub_i = (1.0 - f_cld_pre.detach()) * w_wb
+    dm_sub_i = torch.where(
+        (m_i_gain > 1.0e-12) & (w_sub_i > 1.0e-12),
+        (m_i_gain * w_sub_i) / torch.clamp(m_i_gain + w_sub_i, min=1.0e-12),
+        torch.zeros_like(m_i_gain),
+    )
+    m_i_after_sub = torch.clamp(m_i_stay - dm_sub_i, min=0.0)
+    inv_cp_dm_s = 1.0 / (cp_d * dm)
+    t_after_sub = t_base - ((l_v0 + l_f0) * dm_sub_i) * inv_cp_dm_s
+    if l_f0 > 1.0e-6:
+        m_melt_i_cap = (cp_d * dm / l_f0) * torch.clamp(t_after_sub - t_freeze, min=0.0)
+        dm_melt_i = torch.minimum(m_i_after_sub, m_melt_i_cap)
+    else:
+        dm_melt_i = torch.zeros_like(m_i_after_sub)
+    qi_new = torch.clamp(m_i_after_sub - dm_melt_i, min=0.0) / dm
+    qc_new = qc_pre_sed + dm_melt_i / dm
+    qv_after_sed = qv_pre_evap + dm_sub_i / dm
+    t_base_sed = t_after_sub - (l_f0 * dm_melt_i) * inv_cp_dm_s
+    w_wb_rem = torch.clamp(w_wb - dm_sub_i, min=0.0)
+    return qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i
+
+
 def apply_exact_conservation_closure(
     raw_prof: torch.Tensor,      # [N, 10, nz]
     raw_scal: torch.Tensor,      # [N, 3]
@@ -934,51 +995,10 @@ def apply_exact_conservation_closure(
     # wet-bulb sublimation and Stefan melting, closing water, enthalpy, and isotope mass identically.
     w_wb = dm * (torch.clamp(qs_eq - qv_pre_evap, min=0.0) / gamma_eq)
     c_sed_i = F.softplus(rp[8])
-    f_sed_i_down = torch.zeros_like(q_tot[0])
-    qi_fin_l: list[torch.Tensor] = []
-    qc_fin_l: list[torch.Tensor] = []
-    qv_sed_l: list[torch.Tensor] = []
-    t_sed_l: list[torch.Tensor] = []
-    w_wb_rem_l: list[torch.Tensor] = []
-    m_sed_i_l: list[torch.Tensor] = []
-    for k_s in range(nz_c - 1, -1, -1):
-        m_i_local = dm[k_s] * qi_pre_sed[k_s]
-        m_i_avail = m_i_local + f_sed_i_down
-        if k_s > 0:
-            m_i_stay = m_i_avail / (1.0 + c_sed_i[k_s])
-            f_sed_i_out = m_i_avail - m_i_stay
-        else:
-            m_i_stay = m_i_avail
-            f_sed_i_out = torch.zeros_like(m_i_avail)
-        f_sed_i_down = f_sed_i_out
-        m_i_gain = torch.clamp(m_i_stay - m_i_local, min=0.0)
-        w_sub_i = (1.0 - f_cld_pre[k_s].detach()) * w_wb[k_s]
-        dm_sub_i = torch.where(
-            (m_i_gain > 1.0e-12) & (w_sub_i > 1.0e-12),
-            (m_i_gain * w_sub_i) / torch.clamp(m_i_gain + w_sub_i, min=1.0e-12),
-            torch.zeros_like(m_i_gain),
-        )
-        m_i_after_sub = torch.clamp(m_i_stay - dm_sub_i, min=0.0)
-        inv_cp_dm_s = 1.0 / (C.CP_D * dm[k_s])
-        t_after_sub = t_base[k_s] - ((C.L_V0 + C.L_F0) * dm_sub_i) * inv_cp_dm_s
-        if float(C.L_F0) > 1.0e-6:
-            m_melt_i_cap = (C.CP_D * dm[k_s] / C.L_F0) * torch.clamp(t_after_sub - C.T_FREEZE, min=0.0)
-            dm_melt_i = torch.minimum(m_i_after_sub, m_melt_i_cap)
-        else:
-            dm_melt_i = torch.zeros_like(m_i_after_sub)
-        qi_fin_l.append(torch.clamp(m_i_after_sub - dm_melt_i, min=0.0) / dm[k_s])
-        qc_fin_l.append(qc_pre_sed[k_s] + dm_melt_i / dm[k_s])
-        qv_sed_l.append(qv_pre_evap[k_s] + dm_sub_i / dm[k_s])
-        t_sed_l.append(t_after_sub - (C.L_F0 * dm_melt_i) * inv_cp_dm_s)
-        w_wb_rem_l.append(torch.clamp(w_wb[k_s] - dm_sub_i, min=0.0))
-        m_sed_i_l.append(f_sed_i_out)
-
-    qi_new = torch.stack(qi_fin_l[::-1], dim=0)
-    qc_new = torch.stack(qc_fin_l[::-1], dim=0)
-    qv_after_sed = torch.stack(qv_sed_l[::-1], dim=0)
-    t_base_sed = torch.stack(t_sed_l[::-1], dim=0)
-    w_wb_rem = torch.stack(w_wb_rem_l[::-1], dim=0)
-    m_sed_i = torch.stack(m_sed_i_l[::-1], dim=0)
+    qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i = _solve_ice_sedimentation_blelloch(
+        dm, qi_pre_sed, qc_pre_sed, qv_pre_evap, t_base, f_cld_pre, w_wb, c_sed_i,
+        l_v0=float(C.L_V0), l_f0=float(C.L_F0), cp_d=float(C.CP_D), t_freeze=float(C.T_FREEZE),
+    )
 
     q_cld_fin = qc_new + qi_new
     f_cap_soft_fin = torch.clamp(q_cld_fin / 3.0e-6, min=0.0, max=1.0)

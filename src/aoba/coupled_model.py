@@ -8040,7 +8040,8 @@ def step_aoba_model(
     else:
         n_hdyn = n_hdyn_min
     def _fct_floor(dt_s: float, u_r: float) -> int:
-        return max(1, int(math.ceil(1.882 * abs(float(dt_s)) * float(u_r) / max(float(dc_min), 1.0))))
+        # 1.386 = 1.20 * (2 / sqrt(3)): exact regular-hexagon uniform-flow outflow factor x 1.20 margin
+        return max(1, int(math.ceil(1.386 * abs(float(dt_s)) * float(u_r) / max(float(dc_min), 1.0))))
 
     _u_ref_full = 120.0 if float(cfg.z_top) >= 68000.0 else 85.0
     _u_ref_trop = 65.0

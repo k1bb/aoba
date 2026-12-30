@@ -3296,6 +3296,94 @@ def test_pack_teacher_targets_density_consistent_water() -> None:
     assert torch.allclose(tgt_p[:, 0, :].T, thm, atol=1.0e-6)
 
 
+def test_blelloch_ice_sedimentation_scan_fwd_and_bwd_parity() -> None:
+    """Blelloch O(log Nz) ice-sedimentation scan matches sequential recurrence in fwd & bwd (<1e-5)."""
+    import math
+    from aoba import constants as C
+    from aoba.crm_self_distill import _solve_ice_sedimentation_blelloch
+
+    torch.manual_seed(42)
+    nz_c, batch = 44, 16
+    dm = torch.rand((nz_c, batch), dtype=torch.float64) * 500.0 + 50.0
+    qi = (torch.rand((nz_c, batch), dtype=torch.float64) * 2.0e-4).requires_grad_(True)
+    qc = (torch.rand((nz_c, batch), dtype=torch.float64) * 1.0e-4).requires_grad_(True)
+    qv = (torch.rand((nz_c, batch), dtype=torch.float64) * 5.0e-3).requires_grad_(True)
+    t_base = (torch.linspace(295.0, 210.0, nz_c, dtype=torch.float64).unsqueeze(1).expand(nz_c, batch)
+              + torch.randn((nz_c, batch), dtype=torch.float64) * 3.0).requires_grad_(True)
+    f_cld = torch.rand((nz_c, batch), dtype=torch.float64)
+    w_wb = torch.rand((nz_c, batch), dtype=torch.float64) * 2.0e-2
+    # Span c_sed_i across 1e-4 to 100.0 (extreme stiff settling)
+    c_sed = torch.exp(torch.linspace(math.log(1.0e-4), math.log(100.0), nz_c, dtype=torch.float64)).unsqueeze(1).expand(nz_c, batch).clone().requires_grad_(True)
+
+    # Sequential reference recurrence
+    def _ref_seq(dm_, qi_, qc_, qv_, tb_, fc_, wb_, cs_):
+        f_dn = torch.zeros_like(qi_[0])
+        qi_l, qc_l, qv_l, tb_l, wb_l, ms_l = [], [], [], [], [], []
+        for k_s in range(nz_c - 1, -1, -1):
+            m_loc = dm_[k_s] * qi_[k_s]
+            m_av = m_loc + f_dn
+            if k_s > 0:
+                m_st = m_av / (1.0 + cs_[k_s])
+                f_out = m_av - m_st
+            else:
+                m_st = m_av
+                f_out = torch.zeros_like(m_av)
+            f_dn = f_out
+            m_gain = torch.clamp(m_st - m_loc, min=0.0)
+            w_sub = (1.0 - fc_[k_s].detach()) * wb_[k_s]
+            dm_sub = torch.where(
+                (m_gain > 1.0e-12) & (w_sub > 1.0e-12),
+                (m_gain * w_sub) / torch.clamp(m_gain + w_sub, min=1.0e-12),
+                torch.zeros_like(m_gain),
+            )
+            m_af = torch.clamp(m_st - dm_sub, min=0.0)
+            inv = 1.0 / (float(C.CP_D) * dm_[k_s])
+            t_af = tb_[k_s] - ((float(C.L_V0) + float(C.L_F0)) * dm_sub) * inv
+            m_cap = (float(C.CP_D) * dm_[k_s] / float(C.L_F0)) * torch.clamp(t_af - float(C.T_FREEZE), min=0.0)
+            dm_m = torch.minimum(m_af, m_cap)
+            qi_l.append(torch.clamp(m_af - dm_m, min=0.0) / dm_[k_s])
+            qc_l.append(qc_[k_s] + dm_m / dm_[k_s])
+            qv_l.append(qv_[k_s] + dm_sub / dm_[k_s])
+            tb_l.append(t_af - (float(C.L_F0) * dm_m) * inv)
+            wb_l.append(torch.clamp(wb_[k_s] - dm_sub, min=0.0))
+            ms_l.append(f_out)
+        return (
+            torch.stack(qi_l[::-1], dim=0),
+            torch.stack(qc_l[::-1], dim=0),
+            torch.stack(qv_l[::-1], dim=0),
+            torch.stack(tb_l[::-1], dim=0),
+            torch.stack(wb_l[::-1], dim=0),
+            torch.stack(ms_l[::-1], dim=0),
+        )
+
+    out_ref = _ref_seq(dm, qi, qc, qv, t_base, f_cld, w_wb, c_sed)
+    qi2, qc2, qv2, tb2, cs2 = [x.detach().clone().requires_grad_(True) for x in (qi, qc, qv, t_base, c_sed)]
+    out_bl = _solve_ice_sedimentation_blelloch(
+        dm, qi2, qc2, qv2, tb2, f_cld, w_wb, cs2,
+        l_v0=float(C.L_V0), l_f0=float(C.L_F0), cp_d=float(C.CP_D), t_freeze=float(C.T_FREEZE),
+    )
+
+    for a, b in zip(out_ref, out_bl):
+        assert torch.allclose(a, b, rtol=1.0e-5, atol=1.0e-10), f"fwd diff={float((a - b).abs().max()):.3e}"
+
+    weights = [torch.randn_like(x) for x in out_ref]
+    loss_ref = sum((o * w).sum() for o, w in zip(out_ref, weights))
+    loss_bl = sum((o * w).sum() for o, w in zip(out_bl, weights))
+    loss_ref.backward()
+    loss_bl.backward()
+
+    for g_ref, g_bl, nm in (
+        (qi.grad, qi2.grad, "qi"),
+        (qc.grad, qc2.grad, "qc"),
+        (qv.grad, qv2.grad, "qv"),
+        (t_base.grad, tb2.grad, "t_base"),
+        (c_sed.grad, cs2.grad, "c_sed"),
+    ):
+        assert torch.allclose(g_ref, g_bl, rtol=1.0e-5, atol=1.0e-9), (
+            f"bwd diff {nm}={float((g_ref - g_bl).abs().max()):.3e}"
+        )
+
+
 if __name__ == "__main__":
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

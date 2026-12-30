@@ -775,20 +775,24 @@ def _compute_fct_horiz_nsub_from_u(
             cache_dict[cache_key] = (hit[0], hit[1], int(hit[2]) - 1, int(hit[3]))
             return int(hit[3])
     eoc = mesh.edges_on_cell
-    ow_abs = getattr(mesh, "_fct_abs_outflow_w", None)
-    if ow_abs is None or ow_abs.device != u_edge.device or ow_abs.dtype != u_edge.dtype:
-        act_eoc = (mesh.edge_sign_on_cell != 0.0).to(device=u_edge.device, dtype=u_edge.dtype)
-        ow_abs = (
-            (mesh.dv_edge[eoc].to(device=u_edge.device, dtype=u_edge.dtype) * act_eoc)
+    ow_signed = getattr(mesh, "_fct_signed_outflow_w", None)
+    if ow_signed is None or ow_signed.device != u_edge.device or ow_signed.dtype != u_edge.dtype:
+        ow_signed = (
+            (
+                mesh.dv_edge[eoc].to(device=u_edge.device, dtype=u_edge.dtype)
+                * mesh.edge_sign_on_cell.to(device=u_edge.device, dtype=u_edge.dtype)
+            )
             / torch.clamp(mesh.area_cell.to(device=u_edge.device, dtype=u_edge.dtype).unsqueeze(-1), min=1.0)
         ).contiguous()
-        setattr(mesh, "_fct_abs_outflow_w", ow_abs)
-    # 0.5 factor accounts for ~half of Voronoi cell edges carrying outflow simultaneously
-    cfl_est = float((0.5 * dt_abs * (torch.abs(u_edge)[:, eoc] * ow_abs.unsqueeze(0)).sum(dim=-1)).max().item())
-    if not math.isfinite(cfl_est):
+        setattr(mesh, "_fct_signed_outflow_w", ow_signed)
+    # Exact signed positive outflow Courant number (Zalesak FCT positivity limit <= 1.0)
+    cfl_out = float(
+        (dt_abs * torch.clamp(u_edge[:, eoc] * ow_signed.unsqueeze(0), min=0.0).sum(dim=-1)).max().item()
+    )
+    if not math.isfinite(cfl_out):
         n_sub_ret = max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
     else:
-        n_sub_ret = max(1, int(math.ceil((1.20 * cfl_est) / 0.85)))
+        n_sub_ret = max(1, int(math.ceil((1.08 * cfl_out) / 0.90)))
     if cache_dict is not None:
         cache_dict[cache_key] = (round(dt_abs, 3), nz_u, max(int(cadence) - 1, 0), n_sub_ret)
     return n_sub_ret
