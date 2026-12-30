@@ -15407,6 +15407,7 @@ def run_scvt_storm_smag_metal(
     cs_th: float | None = None,
     in_place_qtw: bool = False,
     in_place_u: bool = False,
+    scalars_only: bool = False,
 ) -> (
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
     | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]
@@ -15417,29 +15418,35 @@ def run_scvt_storm_smag_metal(
     ne = mc["n_edges"]
     dev = rho_d.device
 
-    ws_key = ("smag_flx", nz, ne)
-    flx = mc.get(ws_key)
-    if flx is None or flx[0].device != dev:
-        flx = (
-            torch.empty((nz, ne), device=dev, dtype=torch.float32),
-            torch.empty((nz, ne), device=dev, dtype=torch.float32),
-            torch.empty((max(nz - 1, 1), ne), device=dev, dtype=torch.float32),
-        )
-        mc[ws_key] = flx
-    flx_qn, flx_th, flx_w = flx
     dc_e = mc.get("dc_edge")
     if dc_e is None or dc_e.device != dev:
         dc_e = mesh.dc_edge.contiguous()
         mc["dc_edge"] = dc_e
 
-    u_io = u_edge.contiguous() if (in_place_u and u_edge.is_contiguous()) else u_edge.contiguous().clone()
-    qn_io = q_n.contiguous() if (in_place_qtw and q_n.is_contiguous()) else q_n.contiguous().clone()
-    th_io = theta_m.contiguous() if (in_place_qtw and theta_m.is_contiguous()) else theta_m.contiguous().clone()
-    w_io = w.contiguous() if (in_place_qtw and w.is_contiguous()) else w.contiguous().clone()
+    has_ex = extra_scalars is not None and len(extra_scalars) > 0
+    do_scalars_only = bool(scalars_only and has_ex)
     r_c = rho_d.contiguous()
     dz_cc = dz_c.contiguous()
+    u_io = u_edge.contiguous() if (do_scalars_only or (in_place_u and u_edge.is_contiguous())) else u_edge.contiguous().clone()
 
-    has_ex = extra_scalars is not None and len(extra_scalars) > 0
+    if not do_scalars_only:
+        ws_key = ("smag_flx", nz, ne)
+        flx = mc.get(ws_key)
+        if flx is None or flx[0].device != dev:
+            flx = (
+                torch.empty((nz, ne), device=dev, dtype=torch.float32),
+                torch.empty((nz, ne), device=dev, dtype=torch.float32),
+                torch.empty((max(nz - 1, 1), ne), device=dev, dtype=torch.float32),
+            )
+            mc[ws_key] = flx
+        flx_qn, flx_th, flx_w = flx
+        qn_io = q_n.contiguous() if (in_place_qtw and q_n.is_contiguous()) else q_n.contiguous().clone()
+        th_io = theta_m.contiguous() if (in_place_qtw and theta_m.is_contiguous()) else theta_m.contiguous().clone()
+        w_io = w.contiguous() if (in_place_qtw and w.is_contiguous()) else w.contiguous().clone()
+    else:
+        flx_qn = flx_th = flx_w = None
+        qn_io, th_io, w_io = q_n, theta_m, w
+
     if has_ex:
         assert extra_scalars is not None
         q_ex_a = torch.stack([t.contiguous() for t in extra_scalars], dim=0)
@@ -15457,20 +15464,22 @@ def run_scvt_storm_smag_metal(
         0.0,
     ]
     n_sub_i = max(int(n_sub), 1)
-    for _ in range(n_sub_i):
-        div_c = run_scvt_div_metal(lib, mesh, u_io)
-        lib.scvt_storm_smag_edge(
-            mc["c0"], mc["c1"], dc_e, mc["inv_dc"],
-            div_c, r_c, dz_cc, qn_io, th_io, w_io,
-            u_io, flx_qn, flx_th, flx_w,
-            u_dim, f_p, f_p2, threads=nz * ne,
-        )
-        lib.scvt_storm_smag_cell(
-            mc["eoc"], mc["div_w"], r_c, dz_cc,
-            flx_qn, flx_th, flx_w,
-            qn_io, th_io, w_io,
-            u_dim, threads=nc,
-        )
+    div_c = run_scvt_div_metal(lib, mesh, u_io) if do_scalars_only else None
+    for sub_i in range(n_sub_i):
+        if not do_scalars_only:
+            div_c = run_scvt_div_metal(lib, mesh, u_io)
+            lib.scvt_storm_smag_edge(
+                mc["c0"], mc["c1"], dc_e, mc["inv_dc"],
+                div_c, r_c, dz_cc, qn_io, th_io, w_io,
+                u_io, flx_qn, flx_th, flx_w,
+                u_dim, f_p, f_p2, threads=nz * ne,
+            )
+            lib.scvt_storm_smag_cell(
+                mc["eoc"], mc["div_w"], r_c, dz_cc,
+                flx_qn, flx_th, flx_w,
+                qn_io, th_io, w_io,
+                u_dim, threads=nc,
+            )
         if has_ex:
             lib.scvt_storm_smag_ex_cell(
                 mc["eoc"], mc["div_w"], mc["c0"], mc["c1"], dc_e, mc["inv_dc"],

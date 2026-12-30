@@ -170,6 +170,7 @@ from aoba.kernels_ac_grid import (
     run_scvt_agrid_biharm_metal,
     run_scvt_agrid_fast_acoustic_metal,
     run_scvt_en_to_xyz_cell_metal,
+    run_scvt_caas_ratio_limit_metal,
     run_scvt_monotone_hyper6_q_metal,
     run_scvt_project_xyz_metal,
     run_scvt_project_xyz_pair_metal,
@@ -4785,6 +4786,7 @@ def dispatch_scvt_storm_smag_metal(
     cs_th: float | None = None,
     in_place_qtw: bool = False,
     in_place_u: bool = False,
+    scalars_only: bool = False,
 ) -> (
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
     | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]
@@ -4794,7 +4796,7 @@ def dispatch_scvt_storm_smag_metal(
     return run_scvt_storm_smag_metal(
         lib, mesh, rho_d, dz_c, q_n, theta_m, u_edge, w, dt, cs_scalar, cs_div, k_cap,
         n_sub=n_sub, extra_scalars=extra_scalars, cs_qn=cs_qn, cs_th=cs_th,
-        in_place_qtw=in_place_qtw, in_place_u=in_place_u,
+        in_place_qtw=in_place_qtw, in_place_u=in_place_u, scalars_only=scalars_only,
     )
 
 
@@ -5449,6 +5451,22 @@ def dispatch_scvt_agrid_biharm_metal(
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u, c6_u=c6_u)
+
+
+def dispatch_scvt_caas_ratio_limit_metal(
+    q_iso: torch.Tensor,
+    q_ref: torch.Tensor,
+    q_iso_prev: torch.Tensor,
+    q_ref_prev: torch.Tensor,
+    mass: torch.Tensor,
+    nbr_cells: torch.Tensor,
+    r_fill: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(q_iso.device)
+    assert lib is not None
+    return run_scvt_caas_ratio_limit_metal(
+        lib, q_iso, q_ref, q_iso_prev, q_ref_prev, mass, nbr_cells, r_fill=r_fill,
+    )
 
 
 def dispatch_scvt_monotone_hyper6_q_metal(

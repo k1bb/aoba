@@ -294,6 +294,48 @@ def test_ratio_limiter_is_bounded_and_conserves_every_column() -> None:
     assert ((out * mass).sum(1) + left - (raw * mass).sum(1)).abs().max() < 1.0e-15
 
 
+@pytest.mark.parametrize("dev", ["mps", "cuda"])
+def test_caas_ratio_limit_gpu_parity(dev: str) -> None:
+    """Verify fused GPU `scvt_caas_ratio_limit` matches CPU reference for both `r_fill=None` and `r_fill!=None`."""
+    from aoba.scvt_dynamics import limit_tracer_ratio_caas
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    if dev == "mps" and not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+        pytest.skip("needs MPS")
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    mesh_cpu = build_scvt_mesh(2, device="cpu", use_earth2014=False).to("cpu", dtype=torch.float32)
+    mesh_gpu = mesh_cpu.to(dev, dtype=torch.float32)
+    nc = int(mesh_cpu.area_cell.shape[0])
+    g = torch.Generator().manual_seed(7)
+    u = lambda *s: torch.rand(*s, generator=g, dtype=torch.float32)  # noqa: E731
+    ref_prev = 10.0 ** (-2.0 - 3.0 * u(NZ, nc))
+    r_prev = 0.95 + 0.05 * u(2, NZ, nc)
+    ref = ref_prev * (0.85 + 0.3 * u(NZ, nc))
+    mass = 100.0 + 700.0 * u(NZ, nc)
+    noise = torch.where(ref < 5.0e-4, 0.3 * (u(2, NZ, nc) - 0.5), torch.zeros(2, NZ, nc))
+    raw = (r_prev + noise) * ref
+    q_ip = r_prev * ref_prev
+
+    out_c = limit_tracer_ratio_caas(mesh_cpu, raw, ref, q_ip, ref_prev, mass)
+    out_g = limit_tracer_ratio_caas(mesh_gpu, raw.to(dev), ref.to(dev), q_ip.to(dev), ref_prev.to(dev), mass.to(dev)).cpu()
+    torch.testing.assert_close(out_g, out_c, atol=1.0e-5, rtol=1.0e-4)
+    col_raw, col_g = (raw * mass).double().sum(1), (out_g * mass).double().sum(1)
+    assert float(((col_g - col_raw) / col_raw).abs().max()) < 1.0e-5
+
+    fill = torch.full((2, NZ, nc), 0.975, dtype=torch.float32)
+    ref_sp_p = torch.where(u(NZ, nc) < 0.15, 1.0e-6 * u(NZ, nc), torch.zeros(NZ, nc))
+    ref_sp = ref_sp_p + torch.where(u(NZ, nc) < 0.3, 1.0e-8 * u(NZ, nc), torch.zeros(NZ, nc))
+    raw_sp = r_prev * ref_sp * (4.0 * u(2, NZ, nc))
+    q_ip_sp = r_prev * ref_sp_p
+    oc, lc = limit_tracer_ratio_caas(mesh_cpu, raw_sp, ref_sp, q_ip_sp, ref_sp_p, mass, r_fill=fill)
+    og, lg = limit_tracer_ratio_caas(
+        mesh_gpu, raw_sp.to(dev), ref_sp.to(dev), q_ip_sp.to(dev), ref_sp_p.to(dev), mass.to(dev), r_fill=fill.to(dev)
+    )
+    torch.testing.assert_close(og.cpu(), oc, atol=1.0e-5, rtol=1.0e-4)
+    torch.testing.assert_close(lg.cpu(), lc, atol=1.0e-5, rtol=1.0e-4)
+
+
 @pytest.mark.parametrize("dev", ["cpu", "cuda"])
 def test_water_moved_by_the_horizontal_filter_takes_its_isotopes_along(dev: str) -> None:
     """Global isotope mass is conserved, ratios stay within those of the neighbors, and the companion follows `q_n`."""

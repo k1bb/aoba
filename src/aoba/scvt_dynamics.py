@@ -337,6 +337,7 @@ def apply_scvt_storm_smagorinsky(
     cs_qn_override: float | None = None,
     cs_th_override: float | None = None,
     in_place_state: bool = False,
+    scalars_only: bool = False,
 ) -> list[torch.Tensor] | None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
@@ -391,6 +392,7 @@ def apply_scvt_storm_smagorinsky(
     if used_metal:
         u_old = state.u_edge
         need_u_diff = getattr(state, "u_xyz", None) is not None and mode in ("a", "ac")
+        do_sc_only = bool(scalars_only and extra_scalars and n_sub == 1)
         if extra_scalars:
             state.q_n, state.theta_m, u_new, state.w, ex_out = dispatch_scvt_storm_smag_metal(
                 mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
@@ -398,7 +400,10 @@ def apply_scvt_storm_smagorinsky(
                 cs_qn=cs_qn, cs_th=cs_th,
                 in_place_qtw=in_place_state,
                 in_place_u=(in_place_state and not need_u_diff),
+                scalars_only=do_sc_only,
             )
+            if do_sc_only:
+                return ex_out
         else:
             state.q_n, state.theta_m, u_new, state.w = dispatch_scvt_storm_smag_metal(
                 mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
@@ -568,6 +573,7 @@ def mix_scalars_like_qn(
     out = apply_scvt_storm_smagorinsky(
         copy.copy(state), mesh, dt, cs_scalar=cs_eff, extra_scalars=list(scalars),
         sp_div_len_m=sp_div_len_m, sp_qv_len_m=sp_qv_len_m, sp_th_len_m=sp_th_len_m,
+        scalars_only=True,
     )
     assert out is not None
     return out
@@ -605,6 +611,18 @@ def limit_tracer_ratio_caas(
     harmless for water vapor but builds up in a sparse carrier such as precipitation. With `r_fill` the bounds are
     therefore strict, and the mass left over `[S, N_cells]` [kg m^-2] is returned for the caller to place.
     """
+    if _can_use_scvt_metal(q_iso) and 1 <= int(q_iso.shape[1]) <= 64 and q_iso.dtype == torch.float32:
+        from aoba.kernels import dispatch_scvt_caas_ratio_limit_metal
+
+        nbr_i32 = getattr(mesh, "_nbr_cells_self_padded_i32", None)
+        if nbr_i32 is None or nbr_i32.device != q_iso.device:
+            nbr_i32 = _neighbor_cells(mesh).to(dtype=torch.int32).contiguous()
+            setattr(mesh, "_nbr_cells_self_padded_i32", nbr_i32)
+        q_out, left = dispatch_scvt_caas_ratio_limit_metal(
+            q_iso, q_ref, q_iso_prev, q_ref_prev, mass, nbr_i32, r_fill=r_fill,
+        )
+        return (q_out, left) if r_fill is not None else q_out
+
     valid = q_ref_prev > 1.0e-12
     r_prev = q_iso_prev / torch.clamp(q_ref_prev, min=1.0e-12)
     big = 1.0e6

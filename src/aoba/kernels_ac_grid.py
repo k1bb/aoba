@@ -889,6 +889,181 @@ kernel void scvt_ac_pre_rk3_edge_visc(
     flx_th4_out[gid] = f_par.w * m_e * ((lap2_th[i1] - lap2_th[i0]) * idc);
 }
 
+kernel void scvt_caas_ratio_limit(
+    device const float* q_iso      [[buffer(0)]],   // [S, nz, nc]
+    device const float* q_ref      [[buffer(1)]],   // [nz, nc]
+    device const float* q_iso_prev [[buffer(2)]],   // [S, nz, nc]
+    device const float* q_ref_prev [[buffer(3)]],   // [nz, nc]
+    device const float* mass       [[buffer(4)]],   // [nz, nc]
+    device const int* nbr_cells    [[buffer(5)]],   // [nc, 6]
+    device const float* r_fill     [[buffer(6)]],   // [S, nz, nc] (unused when has_r_fill == 0)
+    device float* q_iso_out        [[buffer(7)]],   // [S, nz, nc]
+    device float* leftover         [[buffer(8)]],   // [S, nc]
+    constant ulong4& u_dim         [[buffer(9)]],   // [S, nz, nc, has_r_fill]
+    uint gid                       [[thread_position_in_grid]]
+) {
+    // AOBA Formulation Eq. (8.8); Bradley et al. (2019), SIAM J. Sci. Comput., 41(3), C161-C193.
+    uint n_s = uint(u_dim.x);
+    uint nz = uint(u_dim.y);
+    uint nc = uint(u_dim.z);
+    uint has_r_fill = uint(u_dim.w);
+    if (gid >= n_s * nc || nz == 0u || nz > 64u) return;
+    uint s = gid / nc;
+    uint c = gid - s * nc;
+    uint c6 = c * 6u;
+    uint nb0 = uint(nbr_cells[c6 + 0u]);
+    uint nb1 = uint(nbr_cells[c6 + 1u]);
+    uint nb2 = uint(nbr_cells[c6 + 2u]);
+    uint nb3 = uint(nbr_cells[c6 + 3u]);
+    uint nb4 = uint(nbr_cells[c6 + 4u]);
+    uint nb5 = uint(nbr_cells[c6 + 5u]);
+    uint s_off = s * nz * nc;
+
+    float r_lo_a[64];
+    float r_hi_a[64];
+    for (uint k = 0u; k < nz; ++k) {
+        uint kc = k * nc;
+        float rlo = 1.0e6f;
+        float rhi = -1.0e6f;
+        float qr; uint ir; float rv;
+        ir = kc + c;   qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        ir = kc + nb0; qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        ir = kc + nb1; qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        ir = kc + nb2; qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        ir = kc + nb3; qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        ir = kc + nb4; qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        ir = kc + nb5; qr = q_ref_prev[ir]; if (qr > 1.0e-12f) { rv = q_iso_prev[s_off + ir] / max(qr, 1.0e-12f); rlo = min(rlo, rv); rhi = max(rhi, rv); }
+        r_lo_a[k] = rlo;
+        r_hi_a[k] = rhi;
+    }
+
+    float ex_sum = 0.0f;
+    float ex_comp = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        float lo = r_lo_a[k];
+        float hi = r_hi_a[k];
+        if (k > 0u)       { lo = min(lo, r_lo_a[k - 1u]); hi = max(hi, r_hi_a[k - 1u]); }
+        if (k + 1u < nz)  { lo = min(lo, r_lo_a[k + 1u]); hi = max(hi, r_hi_a[k + 1u]); }
+        uint ir = k * nc + c;
+        uint is = s_off + ir;
+        float mk = mass[ir];
+        float m_ref = q_ref[ir] * mk;
+        float i_raw = q_iso[is] * mk;
+        float imin = i_raw;
+        float imax = i_raw;
+        if (hi >= lo) {
+            imin = lo * m_ref;
+            imax = hi * m_ref;
+        } else if (has_r_fill != 0u) {
+            float rf = r_fill[is] * m_ref;
+            imin = rf;
+            imax = rf;
+        }
+        float iclip = min(max(i_raw, imin), imax);
+        float d_ex = i_raw - iclip;
+        float t_ex = ex_sum + d_ex;
+        ex_comp += (fabs(ex_sum) >= fabs(d_ex)) ? ((ex_sum - t_ex) + d_ex) : ((d_ex - t_ex) + ex_sum);
+        ex_sum = t_ex;
+    }
+    float excess = ex_sum + ex_comp;
+
+    float rm_sum = 0.0f;
+    float rm_comp = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        float lo = r_lo_a[k];
+        float hi = r_hi_a[k];
+        if (k > 0u)       { lo = min(lo, r_lo_a[k - 1u]); hi = max(hi, r_hi_a[k - 1u]); }
+        if (k + 1u < nz)  { lo = min(lo, r_lo_a[k + 1u]); hi = max(hi, r_hi_a[k + 1u]); }
+        uint ir = k * nc + c;
+        uint is = s_off + ir;
+        float mk = mass[ir];
+        float m_ref = q_ref[ir] * mk;
+        float i_raw = q_iso[is] * mk;
+        float imin = i_raw;
+        float imax = i_raw;
+        if (hi >= lo) {
+            imin = lo * m_ref;
+            imax = hi * m_ref;
+        } else if (has_r_fill != 0u) {
+            float rf = r_fill[is] * m_ref;
+            imin = rf;
+            imax = rf;
+        }
+        float iclip = min(max(i_raw, imin), imax);
+        float rm = (excess > 0.0f) ? (imax - iclip) : (iclip - imin);
+        float t_rm = rm_sum + rm;
+        rm_comp += (fabs(rm_sum) >= fabs(rm)) ? ((rm_sum - t_rm) + rm) : ((rm - t_rm) + rm_sum);
+        rm_sum = t_rm;
+    }
+    float room_sum = rm_sum + rm_comp;
+    float sgn = (excess > 0.0f) ? 1.0f : ((excess < 0.0f) ? -1.0f : 0.0f);
+    float frac = min(fabs(excess) / max(room_sum, 1.0e-30f), 1.0f);
+    float moved = sgn * frac * room_sum;
+
+    if (has_r_fill != 0u) {
+        for (uint k = 0u; k < nz; ++k) {
+            float lo = r_lo_a[k];
+            float hi = r_hi_a[k];
+            if (k > 0u)       { lo = min(lo, r_lo_a[k - 1u]); hi = max(hi, r_hi_a[k - 1u]); }
+            if (k + 1u < nz)  { lo = min(lo, r_lo_a[k + 1u]); hi = max(hi, r_hi_a[k + 1u]); }
+            uint ir = k * nc + c;
+            uint is = s_off + ir;
+            float mk = mass[ir];
+            float m_ref = q_ref[ir] * mk;
+            float i_raw = q_iso[is] * mk;
+            float imin = i_raw;
+            float imax = i_raw;
+            if (hi >= lo) {
+                imin = lo * m_ref;
+                imax = hi * m_ref;
+            } else {
+                float rf = r_fill[is] * m_ref;
+                imin = rf;
+                imax = rf;
+            }
+            float iclip = min(max(i_raw, imin), imax);
+            float rm = (excess > 0.0f) ? (imax - iclip) : (iclip - imin);
+            float i_new = iclip + sgn * frac * rm;
+            q_iso_out[is] = max(i_new / max(mk, 1.0e-30f), 0.0f);
+        }
+        leftover[gid] = excess - moved;
+    } else {
+        float in_sum = 0.0f;
+        float in_comp = 0.0f;
+        for (uint k = 0u; k < nz; ++k) {
+            float lo = r_lo_a[k];
+            float hi = r_hi_a[k];
+            if (k > 0u)       { lo = min(lo, r_lo_a[k - 1u]); hi = max(hi, r_hi_a[k - 1u]); }
+            if (k + 1u < nz)  { lo = min(lo, r_lo_a[k + 1u]); hi = max(hi, r_hi_a[k + 1u]); }
+            uint ir = k * nc + c;
+            uint is = s_off + ir;
+            float mk = mass[ir];
+            float m_ref = q_ref[ir] * mk;
+            float i_raw = q_iso[is] * mk;
+            float imin = i_raw;
+            float imax = i_raw;
+            if (hi >= lo) {
+                imin = lo * m_ref;
+                imax = hi * m_ref;
+            }
+            float iclip = min(max(i_raw, imin), imax);
+            float rm = (excess > 0.0f) ? (imax - iclip) : (iclip - imin);
+            float i_new = iclip + sgn * frac * rm;
+            q_iso_out[is] = i_new;
+            float t_in = in_sum + i_new;
+            in_comp += (fabs(in_sum) >= fabs(i_new)) ? ((in_sum - t_in) + i_new) : ((i_new - t_in) + in_sum);
+            in_sum = t_in;
+        }
+        float scale = 1.0f + (excess - moved) / max(in_sum + in_comp, 1.0e-30f);
+        for (uint k = 0u; k < nz; ++k) {
+            uint ir = k * nc + c;
+            uint is = s_off + ir;
+            q_iso_out[is] = max((q_iso_out[is] * scale) / max(mass[ir], 1.0e-30f), 0.0f);
+        }
+        leftover[gid] = 0.0f;
+    }
+}
+
 kernel void scvt_monotone_hyper6_q_edge(
     device const float* q          [[buffer(0)]],   // [nz, nc]
     device const float* l1         [[buffer(1)]],   // [nz, nc]: dx2 * lap2(q)
@@ -2694,6 +2869,37 @@ def run_scvt_monotone_hyper6_q_metal(
         q.copy_(q_out)
         return q
     return q_out
+
+
+def run_scvt_caas_ratio_limit_metal(
+    lib: Any,
+    q_iso: torch.Tensor,
+    q_ref: torch.Tensor,
+    q_iso_prev: torch.Tensor,
+    q_ref_prev: torch.Tensor,
+    mass: torch.Tensor,
+    nbr_cells: torch.Tensor,
+    r_fill: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-launch fused GPU CAAS ratio limiter (`scvt_caas_ratio_limit`, Eq. 8.8)."""
+    n_s, nz, nc = q_iso.shape
+    qi_c = q_iso.contiguous()
+    qr_c = q_ref.contiguous()
+    qip_c = q_iso_prev.contiguous()
+    qrp_c = q_ref_prev.contiguous()
+    m_c = mass.contiguous()
+    nbr_i32 = nbr_cells.to(dtype=torch.int32).contiguous()
+    has_rf = 1 if r_fill is not None else 0
+    rf_c = r_fill.contiguous() if r_fill is not None else qi_c
+    q_out = torch.empty_like(qi_c)
+    leftover = torch.empty((n_s, nc), device=qi_c.device, dtype=qi_c.dtype)
+    t_s, gs = _launch_1d_256(n_s * nc)
+    lib.scvt_caas_ratio_limit(
+        qi_c, qr_c, qip_c, qrp_c, m_c, nbr_i32, rf_c, q_out, leftover,
+        [int(n_s), int(nz), int(nc), int(has_rf)],
+        threads=t_s, group_size=gs,
+    )
+    return q_out, leftover
 
 
 def run_meso_mol_diff_xyz_metal(
