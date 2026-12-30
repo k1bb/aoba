@@ -11762,7 +11762,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float w_1h = c_fuel_1h / max(c_fuel_1h + c_fuel_100h, 1.0e-6f);
     float fuel_surf = c_fuel_1h + 0.65f * c_fuel_100h;
     float f_fuel = clamp((fuel_surf - 0.12f) / 0.38f, 0.0f, 1.0f);
-    float f_can_hum = clamp(fevg_in, 0.0f, 1.0f) * tanh(0.15f * h_canopy);
+    float f_can_hum = clamp(fevg_in, 0.0f, 1.0f) * clamp(1.0f - clamp(fc4_in, 0.0f, 1.0f), 0.0f, 1.0f) * clamp((h_canopy - 9.0f) * (1.0f / 9.0f), 0.0f, 1.0f);
     float sat_eff_1h = clamp(0.30f * sat_0 + 0.55f * sat_sub * f_can_hum, 0.0f, 0.95f);
     float sat_eff_100h = clamp(0.55f * sat_0 + 0.40f * sat_sub * f_can_hum, 0.0f, 0.95f);
     float r_m_1h = clamp(1.0f - fdi * (1.0f - sat_eff_1h), 0.04f, 1.0f);

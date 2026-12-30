@@ -1819,6 +1819,9 @@ kernel void microphysics_6class_col(
     float th700_num_mp = 0.0f, th700_den_mp = 0.0f;
     float q700_num_mp = 0.0f;
     float t700_num_mp = 0.0f, z700_num_mp = 0.0f;
+    float mft_pre_num = 0.0f, mft_pre_den = 0.0f;
+    float th700_pre_num = 0.0f, th700_pre_den = 0.0f;
+    float q700_pre_num = 0.0f, t700_pre_num = 0.0f, z700_pre_num = 0.0f;
     float cap_mp = 0.0f;
     float f_scale_mp = (F_SCALE_MP_IN > 0.0f) ? clamp(F_SCALE_MP_IN, 0.0f, 1.5f) : clamp(SUBGRID_DRH / 0.034f, 0.0f, 1.5f);
 
@@ -1847,6 +1850,26 @@ kernel void microphysics_6class_col(
         float pi_ex = pow(arg, R_OVER_CV);
         float pres = P_REF * arg * pi_ex;
         float temp = pi_ex * (thm / (1.0f + RV_OVER_RD * qv_in));
+
+        if (nz >= 3u && f_scale_mp > 0.0f && pi_ex <= 0.915f * pi_ex0 && pi_ex >= 0.815f * pi_ex0) {
+            float qn_pre_k = qv_in + qc + qi;
+            float t_li_pre_k = temp - (L_V0 * qc + L_S0 * qi) / CP_D;
+            float th_li_pre_k = t_li_pre_k / max(pi_ex, 0.005f);
+            if (pi_ex <= 0.905f * pi_ex0) {
+                float ew_pre_k = 611.2f * exp(clamp(17.67f * (temp - T_FREEZE) / max(temp - 29.65f, 20.0f), -25.0f, 12.0f));
+                float qsl_pre_k = clamp(EPS_W * ew_pre_k / max(pres - ew_pre_k, 0.05f * pres), 1.0e-9f, 0.5f);
+                float rh_pre_k = clamp(qn_pre_k / max(qsl_pre_k, 1.0e-7f), 0.0f, 1.5f);
+                mft_pre_num += mk * rh_pre_k;
+                mft_pre_den += mk;
+            }
+            if (pi_ex >= 0.885f * pi_ex0) {
+                th700_pre_num += mk * th_li_pre_k;
+                q700_pre_num += mk * qn_pre_k;
+                t700_pre_num += mk * t_li_pre_k;
+                z700_pre_num += mk * z_rel_k;
+                th700_pre_den += mk;
+            }
+        }
 
         // 1. Aerosol-aware droplet & ice activation (no double-counting when ARG00 CCN is active)
         float dust_fac = has_dust ? clamp(q_dust_s[idx] * 1.0e7f, 0.0f, 5.0f) : 0.0f;
@@ -1900,11 +1923,37 @@ kernel void microphysics_6class_col(
                 0.70f * w_warm_sfc * clamp((temp - 258.15f) * (1.0f / 15.0f), 0.0f, 1.0f)
             );
             float w_cold_kk = w_cold_sfc * clamp((276.15f - temp) * (1.0f / 6.0f), 0.0f, 1.0f);
-            // Liu & Daum (2004, JAS) droplet-radius collision threshold & Boutle et al. (2014) weak-updraft variance gate
-            float r6_thr = 9.5f - 1.5f * w_warm_kk;
-            float f_r6_gate = 0.12f + 0.88f / (1.0f + exp(clamp((r6_thr - rv_um) * (1.0f / 1.2f), -20.0f, 20.0f)));
-            float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.42f;
-            float f_up_kk = has_weff ? (0.08f + 0.92f / (1.0f + exp(clamp((0.42f - w_val) * (1.0f / 0.14f), -20.0f, 20.0f)))) : 0.60f;
+            // Liu & Daum (2004, JAS) droplet-radius collision threshold & Boutle et al. (2014) weak-updraft gate (overcast Sc PBL only)
+            float w_pbl_k = clamp((pi_ex - 0.920f * pi_ex0) / (0.020f * pi_ex0), 0.0f, 1.0f);
+            float w_sc_pbl = 0.0f;
+            if (nz >= 3u && f_scale_mp > 0.0f && w_pbl_k > 0.0f && is_ocn > 0.0f && th700_pre_den > 1.0e-5f) {
+                float w_dry_pre = (mft_pre_den > 1.0e-5f) ? clamp((0.58f - (mft_pre_num / max(mft_pre_den, 1.0e-6f))) / 0.24f, 0.0f, 1.0f) : 0.0f;
+                float inv_d700_pre = 1.0f / max(th700_pre_den, 1.0e-6f);
+                float lts_pre = (th700_pre_num * inv_d700_pre) - th_li0_mp;
+                float t_700_pre = clamp(t700_pre_num * inv_d700_pre, 180.0f, 320.0f);
+                float z_700_pre = z700_pre_num * inv_d700_pre;
+                float t_0_pre = clamp(th_li0_mp * pi_ex0, 200.0f, 330.0f);
+                float t_850_pre = 0.5f * (t_0_pre + t_700_pre);
+                float p_850_pre = 0.85f * p0_mp;
+                float es_850_pre = 611.2f * exp(clamp(17.67f * (t_850_pre - T_FREEZE) / max(t_850_pre - 29.65f, 20.0f), -25.0f, 12.0f));
+                float qs_850_pre = clamp(EPS_W * es_850_pre / max(p_850_pre - es_850_pre, 100.0f), 1.0e-7f, 0.10f);
+                float gamma_m_850_pre = (9.80665f / CP_D) * (1.0f - (1.0f + (L_V0 * qs_850_pre) / (R_D * t_850_pre)) / (1.0f + (EPS_W * L_V0 * L_V0 * qs_850_pre) / (CP_D * R_D * t_850_pre * t_850_pre)));
+                float z_lcl_pre = 125.0f * clamp((t_0_pre * t_0_pre / 5420.0f) * (-log(rh0_mp)), 0.0f, 4000.0f);
+                float q_700_pre = q700_pre_num * inv_d700_pre;
+                float eis_pre = lts_pre - gamma_m_850_pre * max(z_700_pre - z_lcl_pre, 0.0f);
+                float ectei_pre = eis_pre - 0.23f * (L_V0 / CP_D) * max(qn0_mp - q_700_pre, 0.0f);
+                float w_ectei_pre = clamp((ectei_pre + 2.8f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_pre - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f);
+                float w_sc_pre = is_ocn * f_scale_mp * (0.12f + 0.88f * w_dry_pre) * w_ectei_pre * w_coupled_mp;
+                w_sc_pbl = clamp(w_sc_pre * w_pbl_k, 0.0f, 1.0f);
+            }
+            float r6_thr = (5.5f - 1.2f * w_warm_kk) + 3.5f * w_sc_pbl;
+            float s_r6 = 1.0f + 0.2f * w_sc_pbl;
+            float f_r6_min = 0.50f - 0.38f * w_sc_pbl;
+            float f_r6_gate = f_r6_min + (1.0f - f_r6_min) / (1.0f + exp(clamp((r6_thr - rv_um) / s_r6, -20.0f, 20.0f)));
+            float w0_up = 0.35f + 0.07f * w_sc_pbl;
+            float f_up_min = 0.42f - 0.34f * w_sc_pbl;
+            float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : w0_up;
+            float f_up_kk = has_weff ? (f_up_min + (1.0f - f_up_min) / (1.0f + exp(clamp((w0_up - w_val) / 0.15f, -20.0f, 20.0f)))) : (0.75f - 0.15f * w_sc_pbl);
             float kk_eff = KK00_AUTO_LES + (KK00_AUTO - KK00_AUTO_LES) * f_up_kk;
             // Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
             float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * (4.9906e-4f * pow(nc_cm3 * (1.0f / 70.0f), -1.79f));
@@ -2220,10 +2269,10 @@ kernel void microphysics_6class_col(
                 float z_lcl_mp = 125.0f * clamp((t_0_mp * t_0_mp / 5420.0f) * (-log(rh0_mp)), 0.0f, 4000.0f);
                 float q_700_mp = q700_num_mp * inv_d700;
                 float eis_mp = lts_mp - gamma_m_850_mp * max(z_700_mp - z_lcl_mp, 0.0f);
-                // Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3): ECTEI
+                // Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3 & Fig. 2b): ECTEI
                 float ectei_mp = eis_mp - 0.23f * (L_V0 / CP_D) * max(qn0_mp - q_700_mp, 0.0f);
                 float w_eis_mp = (th700_den_mp > 1.0e-5f)
-                    ? (clamp((ectei_mp + 0.3f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
+                    ? (clamp((ectei_mp + 2.8f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
                     : 0.0f;
                 float w_dry_sc_mp = 0.12f + 0.88f * w_dry_mp;
                 float w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp;

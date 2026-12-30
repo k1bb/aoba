@@ -54,7 +54,7 @@ KK00_6C_SCALE_EXP: float = 1.27
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
 KK00_6C_ACCR_COEF: float = 1.00
 KK00_6C_ACCR_EXP: float = 0.65
-SUBGRID_DRH_6C_BASE: float = 0.065
+SUBGRID_DRH_6C_BASE: float = 0.070
 K_WBF_COEF: float = 2.2e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
 IMM_FREEZE_RATE: float = 8.5e-7
@@ -402,7 +402,7 @@ def step_microphysics_six_class_2m(
     ns_cur = torch.clamp(n_s, min=0.0)
     ng_cur = torch.clamp(n_g, min=0.0)
 
-    # 2. Scale-aware warm-rain KK00 autoconversion & accretion (Liu-Daum droplet radius threshold + weak-updraft stratiform guard)
+    # 2. Scale-aware warm-rain KK00 autoconversion & accretion (Sc-regime-gated Liu-Daum & Boutle weak-updraft)
     nc_cm3 = torch.clamp(nc_cur * rho_d * 1.0e-6, min=10.0, max=800.0)
     rv_um = 620.35 * torch.pow(torch.clamp(rho_d * qc, min=1.0e-12) / nc_cm3, 1.0 / 3.0)
     t0_mp = temp[0:1]
@@ -413,16 +413,78 @@ def step_microphysics_six_class_2m(
         0.70 * w_warm_sfc * torch.clamp((temp - 258.15) / 15.0, min=0.0, max=1.0),
     )
     w_cold_kk = w_cold_sfc * torch.clamp((276.15 - temp) / 6.0, min=0.0, max=1.0)
-    # Liu & Daum (2004, JAS) droplet-radius collision threshold & Boutle et al. (2014) weak-updraft variance gate
-    r6_thr = 9.5 - 1.5 * w_warm_kk
-    f_r6_gate = 0.12 + 0.88 * torch.sigmoid((rv_um - r6_thr) * (1.0 / 1.2))
+    if nz >= 3 and f_scale_mp > 0.0:
+        mk_pre = torch.clamp(rho_d * dz_4d, min=1.0e-4)
+        qn_pre = qv_pos0 + qc + qi
+        t_li_pre = temp - (C.L_V0 * qc + C.L_S0 * qi) / C.CP_D
+        th_li_pre = t_li_pre / torch.clamp(pi_ex, min=0.005)
+        p0_pre = pres[0:1]
+        t0_pre = torch.clamp(th_li0_mp * pi_ex0_init, min=200.0, max=330.0)
+        es0_pre = 611.2 * torch.exp(torch.clamp(17.67 * (temp[0:1] - C.T_FREEZE) / torch.clamp(temp[0:1] - 29.65, min=20.0), -30.0, 15.0))
+        qs0_pre = torch.clamp(C.EPS_WATER * es0_pre / torch.clamp(p0_pre - es0_pre, min=0.05 * p0_pre), min=1.0e-7)
+        rh0_pre = torch.clamp(qn0_mp / qs0_pre, min=0.05, max=1.0)
+        ew_pre = 611.2 * torch.exp(torch.clamp(17.67 * (temp - C.T_FREEZE) / torch.clamp(temp - 29.65, min=20.0), -25.0, 12.0))
+        qsl_pre = torch.clamp(C.EPS_WATER * ew_pre / torch.clamp(pres - ew_pre, min=0.05 * pres), min=1.0e-9, max=0.5)
+        rh_pre = torch.clamp(qn_pre / torch.clamp(qsl_pre, min=1.0e-7), min=0.0, max=1.5)
+        in_mft_pre = (pi_ex <= 0.905 * pi_ex0_init) & (pi_ex >= 0.815 * pi_ex0_init)
+        w_mft_pre = torch.where(in_mft_pre, mk_pre, torch.zeros_like(mk_pre))
+        mft_den_pre = w_mft_pre.sum(dim=0, keepdim=True)
+        mft_num_pre = (w_mft_pre * rh_pre).sum(dim=0, keepdim=True)
+        w_dry_pre = torch.where(
+            mft_den_pre > 1.0e-5,
+            torch.clamp((0.58 - (mft_num_pre / torch.clamp(mft_den_pre, min=1.0e-6))) / 0.24, min=0.0, max=1.0),
+            torch.zeros_like(mft_den_pre),
+        )
+        in_700_pre = (pi_ex <= 0.915 * pi_ex0_init) & (pi_ex >= 0.885 * pi_ex0_init)
+        w_700_pre = torch.where(in_700_pre, mk_pre, torch.zeros_like(mk_pre))
+        th700_den_pre = w_700_pre.sum(dim=0, keepdim=True)
+        inv_d700_pre = 1.0 / torch.clamp(th700_den_pre, min=1.0e-6)
+        lts_pre = (w_700_pre * th_li_pre).sum(dim=0, keepdim=True) * inv_d700_pre - th_li0_mp
+        t_700_pre = torch.clamp((w_700_pre * t_li_pre).sum(dim=0, keepdim=True) * inv_d700_pre, min=180.0, max=320.0)
+        z_rel_pre = torch.cumsum(dz_4d.expand_as(pi_ex), dim=0) - 0.5 * dz_4d.expand_as(pi_ex)
+        z_700_pre = (w_700_pre * z_rel_pre).sum(dim=0, keepdim=True) * inv_d700_pre
+        q_700_pre = (w_700_pre * qn_pre).sum(dim=0, keepdim=True) * inv_d700_pre
+        t_850_pre = 0.5 * (t0_pre + t_700_pre)
+        p_850_pre = 0.85 * p0_pre
+        es_850_pre = 611.2 * torch.exp(torch.clamp(17.67 * (t_850_pre - C.T_FREEZE) / torch.clamp(t_850_pre - 29.65, min=20.0), -25.0, 12.0))
+        qs_850_pre = torch.clamp(C.EPS_WATER * es_850_pre / torch.clamp(p_850_pre - es_850_pre, min=100.0), min=1.0e-7, max=0.10)
+        gamma_m_850_pre = (C.GRAVITY / C.CP_D) * (
+            1.0
+            - (1.0 + (C.L_V0 * qs_850_pre) / (C.R_D * t_850_pre))
+            / (1.0 + (C.EPS_WATER * C.L_V0 * C.L_V0 * qs_850_pre) / (C.CP_D * C.R_D * t_850_pre * t_850_pre))
+        )
+        z_lcl_pre = 125.0 * torch.clamp(
+            (t0_pre * t0_pre / 5420.0) * (-torch.log(rh0_pre)),
+            min=0.0, max=4000.0,
+        )
+        eis_pre = lts_pre - gamma_m_850_pre * torch.clamp(z_700_pre - z_lcl_pre, min=0.0)
+        ectei_pre = eis_pre - 0.23 * (C.L_V0 / C.CP_D) * torch.clamp(qn0_mp - q_700_pre, min=0.0)
+        w_ectei_pre = torch.where(
+            th700_den_pre > 1.0e-5,
+            torch.clamp((ectei_pre + 2.8) / 3.8, min=0.0, max=1.0) * torch.clamp((t0_pre - 267.15) / 3.5, min=0.0, max=1.0),
+            torch.zeros_like(ectei_pre),
+        )
+        dth01_pre = (th_li1_mp - th_li0_mp) / dz01_mp
+        w_coupled_pre = torch.clamp((0.025 - dth01_pre) / 0.015, min=0.0, max=1.0)
+        w_sc_pre = is_ocn * float(f_scale_mp) * (0.12 + 0.88 * w_dry_pre) * w_ectei_pre * w_coupled_pre
+        w_pbl_k = torch.clamp((pi_ex - 0.920 * pi_ex0_init) / (0.020 * pi_ex0_init), min=0.0, max=1.0)
+        w_sc_pbl = torch.clamp(w_sc_pre * w_pbl_k, min=0.0, max=1.0)
+    else:
+        w_sc_pbl = torch.zeros_like(qc)
+    # Liu & Daum (2004, JAS) droplet-radius collision threshold & Boutle et al. (2014) weak-updraft gate (overcast Sc PBL only)
+    r6_thr = (5.5 - 1.2 * w_warm_kk) + 3.5 * w_sc_pbl
+    s_r6 = 1.0 + 0.2 * w_sc_pbl
+    f_r6_min = 0.50 - 0.38 * w_sc_pbl
+    f_r6_gate = f_r6_min + (1.0 - f_r6_min) * torch.sigmoid((rv_um - r6_thr) / s_r6)
+    w0_up = 0.35 + 0.07 * w_sc_pbl
+    f_up_min = 0.42 - 0.34 * w_sc_pbl
     if w_eff is not None:
         w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
         while w_t4.ndim < rho_d.ndim:
             w_t4 = w_t4.unsqueeze(0)
-        f_up_kk = 0.08 + 0.92 * torch.sigmoid((w_t4 - 0.42) * (1.0 / 0.14))
+        f_up_kk = f_up_min + (1.0 - f_up_min) * torch.sigmoid((w_t4 - w0_up) / 0.15)
     else:
-        f_up_kk = 0.60
+        f_up_kk = 0.75 - 0.15 * w_sc_pbl
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
     # Exact Khairoutdinov & Kogan (2000, Eq. 29) CDNC exponent (-1.79; 70^-1.79 = 4.9906e-4)
     k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, -1.79))
@@ -848,11 +910,11 @@ def step_microphysics_six_class_2m(
         q_700_mp = q700_num_s / torch.clamp(th700_den_s, min=1.0e-6)
         lts_s = (th700_num_s / torch.clamp(th700_den_s, min=1.0e-6)) - th_li0_mp
         eis_s = lts_s - gamma_m_850_mp * torch.clamp(z_700_mp - z_lcl_mp, min=0.0)
-        # Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3): ECTEI
+        # Kawai, Koshiro & Webb (2017, J. Climate, 30, 9119-9131, Eq. 3 & Fig. 2b): ECTEI
         ectei_s = eis_s - 0.23 * (C.L_V0 / C.CP_D) * torch.clamp(qn0_mp - q_700_mp, min=0.0)
         w_eis_mp = torch.where(
             th700_den_s > 1.0e-5,
-            torch.clamp((ectei_s + 0.3) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 267.15) / 3.5, min=0.0, max=1.0),
+            torch.clamp((ectei_s + 2.8) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 267.15) / 3.5, min=0.0, max=1.0),
             torch.zeros_like(ectei_s),
         )
         dz01_mp = torch.clamp(0.5 * (dz_4d[1:2] + dz_4d[0:1]), min=20.0)
