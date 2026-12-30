@@ -1602,7 +1602,7 @@ int64_t launch_ocean_wave_swell_loop({_sw_sig}) {{
 """
         )
 
-    if {"scvt_fast_edge", "scvt_fast_edge_k4", "scvt_fast_edge_k8", "scvt_pack_fast_edge_fp16", "scvt_fast_edge_k8_fp16", "scvt_fast_cell_hevi", "scvt_fast_cell_hevi_l2", "scvt_fast_cell_hevi_128", "scvt_fast_cell_hevi_128_l2", "scvt_fast_cell_hevi_tz8", "scvt_fast_cell_hevi_tz12", "scvt_fast_cell_hevi_tz16"} <= spec_names:
+    if {"scvt_fast_edge", "scvt_fast_edge_k4", "scvt_fast_edge_k8", "scvt_pack_fast_edge_fp16", "scvt_pack_fast_edge_fp16_red", "scvt_pack_fast_edge_fp16_pack", "scvt_fast_edge_k8_fp16", "scvt_fast_cell_hevi", "scvt_fast_cell_hevi_l2", "scvt_fast_cell_hevi_128", "scvt_fast_cell_hevi_128_l2", "scvt_fast_cell_hevi_tz8", "scvt_fast_cell_hevi_tz12", "scvt_fast_cell_hevi_tz16"} <= spec_names:
         _scvt_sig = (
             "const torch::Tensor& c0_i32, const torch::Tensor& c1_i32, const torch::Tensor& eoc_i32, "
             "const torch::Tensor& div_w, const torch::Tensor& uz_w, const torch::Tensor& zw_c, "
@@ -1702,9 +1702,18 @@ int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
     }}
     if (use_fp16_fast) {{
         const aoba_k::aoba_ulong4 up_pk{{uedge.x, uedge.y, uedge.z, 0ULL}};
-        aoba_k::scvt_pack_fast_edge_fp16<<<static_cast<unsigned int>(uedge.x), 256u, 0, stream>>>(
-            c0_p, c1_p, ec4_p, cc4_p, tuc_p, pc_p, eh4_p, au0_p, dph_p, esc_p, up_pk
-        );
+        if (edge_sc_buf.numel() >= static_cast<int64_t>(uedge.x * 48ull)) {{
+            aoba_k::scvt_pack_fast_edge_fp16_red<<<static_cast<unsigned int>(uedge.x * 8ull), 256u, 0, stream>>>(
+                c0_p, c1_p, ec4_p, cc4_p, tuc_p, esc_p, up_pk
+            );
+            aoba_k::scvt_pack_fast_edge_fp16_pack<<<static_cast<unsigned int>(uedge.x * 16ull), 256u, 0, stream>>>(
+                c0_p, c1_p, ec4_p, cc4_p, tuc_p, pc_p, eh4_p, au0_p, dph_p, esc_p, up_pk
+            );
+        }} else {{
+            aoba_k::scvt_pack_fast_edge_fp16<<<static_cast<unsigned int>(uedge.x), 256u, 0, stream>>>(
+                c0_p, c1_p, ec4_p, cc4_p, tuc_p, pc_p, eh4_p, au0_p, dph_p, esc_p, up_pk
+            );
+        }}
     }}
     int64_t cur_idx = -1;
     int64_t nxt_idx = 0;

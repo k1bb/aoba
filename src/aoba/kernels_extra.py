@@ -1803,6 +1803,159 @@ kernel void scvt_pack_fast_edge_fp16(
     }
 }
 
+kernel void scvt_pack_fast_edge_fp16_red(
+    device const int* c0_arr      [[buffer(0)]],
+    device const int* c1_arr      [[buffer(1)]],
+    device const float4* edge_c4  [[buffer(2)]],
+    device const float4* cell_c4  [[buffer(3)]],
+    device const float* tend_u_sl [[buffer(4)]],
+    device float* edge_sc_buf     [[buffer(5)]],
+    constant ulong4& u_p          [[buffer(6)]], // [nz, n_cells, n_edges, 0]
+    uint lid   [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p.x);
+    uint n_cells = uint(u_p.y);
+    uint n_edges = uint(u_p.z);
+    uint k = tg_id >> 3u;
+    uint ch = tg_id & 7u;
+    if (k >= nz || lid >= 256u) return;
+
+    uint ebase = k * n_edges;
+    uint cbase = k * n_cells;
+    uint chunk_e = (n_edges + 7u) >> 3u;
+    uint e0 = ch * chunk_e;
+    uint e1 = min(e0 + chunk_e, n_edges);
+
+    float mx_x = 0.0f;
+    float mx_y = 0.0f;
+    float mx_z = 0.0f;
+    float mx_w = 0.0f;
+    float mx_au = 0.0f;
+    for (uint e = e0 + lid; e < e1; e += 256u) {
+        uint egid = ebase + e;
+        float4 ec = edge_c4[egid];
+        float ps0 = cell_c4[cbase + uint(c0_arr[e])].x;
+        float ps1 = cell_c4[cbase + uint(c1_arr[e])].x;
+        float au0 = tend_u_sl[egid] - fma(ec.x, (ps1 - ps0), ec.y * (0.5f * (ps1 + ps0)));
+        mx_x = max(mx_x, isfinite(ec.x) ? min(fabs(ec.x), 1.0e30f) : 0.0f);
+        mx_y = max(mx_y, isfinite(ec.y) ? min(fabs(ec.y), 1.0e30f) : 0.0f);
+        mx_z = max(mx_z, isfinite(ec.z) ? min(fabs(ec.z), 1.0e30f) : 0.0f);
+        mx_w = max(mx_w, isfinite(ec.w) ? min(fabs(ec.w), 1.0e30f) : 0.0f);
+        mx_au = max(mx_au, isfinite(au0) ? min(fabs(au0), 1.0e30f) : 0.0f);
+    }
+
+    threadgroup float sm_mx[1280];
+    sm_mx[lid] = mx_x;
+    sm_mx[256u + lid] = mx_y;
+    sm_mx[512u + lid] = mx_z;
+    sm_mx[768u + lid] = mx_w;
+    sm_mx[1024u + lid] = mx_au;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            sm_mx[lid] = max(sm_mx[lid], sm_mx[lid + s]);
+            sm_mx[256u + lid] = max(sm_mx[256u + lid], sm_mx[256u + lid + s]);
+            sm_mx[512u + lid] = max(sm_mx[512u + lid], sm_mx[512u + lid + s]);
+            sm_mx[768u + lid] = max(sm_mx[768u + lid], sm_mx[768u + lid + s]);
+            sm_mx[1024u + lid] = max(sm_mx[1024u + lid], sm_mx[1024u + lid + s]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) {
+        uint poff = nz * 8u + (k * 8u + ch) * 5u;
+        edge_sc_buf[poff + 0u] = sm_mx[0];
+        edge_sc_buf[poff + 1u] = sm_mx[256];
+        edge_sc_buf[poff + 2u] = sm_mx[512];
+        edge_sc_buf[poff + 3u] = sm_mx[768];
+        edge_sc_buf[poff + 4u] = sm_mx[1024];
+    }
+}
+
+kernel void scvt_pack_fast_edge_fp16_pack(
+    device const int* c0_arr      [[buffer(0)]],
+    device const int* c1_arr      [[buffer(1)]],
+    device const float4* edge_c4  [[buffer(2)]],
+    device const float4* cell_c4  [[buffer(3)]],
+    device const float* tend_u_sl [[buffer(4)]],
+    device const float* p_init    [[buffer(5)]],
+    device float* edge_h4_buf     [[buffer(6)]],
+    device float* au0_h_buf       [[buffer(7)]],
+    device float* dp_h_buf        [[buffer(8)]],
+    device float* edge_sc_buf     [[buffer(9)]],
+    constant ulong4& u_p          [[buffer(10)]], // [nz, n_cells, n_edges, 0]
+    uint lid   [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p.x);
+    uint n_cells = uint(u_p.y);
+    uint n_edges = uint(u_p.z);
+    uint k = tg_id >> 4u;
+    uint ch = tg_id & 15u;
+    if (k >= nz || lid >= 256u) return;
+
+    float mx_x = 0.0f;
+    float mx_y = 0.0f;
+    float mx_z = 0.0f;
+    float mx_w = 0.0f;
+    float mx_au = 0.0f;
+    uint pbase = nz * 8u + k * 40u;
+    for (uint p = 0u; p < 8u; ++p) {
+        uint poff = pbase + p * 5u;
+        mx_x = max(mx_x, edge_sc_buf[poff + 0u]);
+        mx_y = max(mx_y, edge_sc_buf[poff + 1u]);
+        mx_z = max(mx_z, edge_sc_buf[poff + 2u]);
+        mx_w = max(mx_w, edge_sc_buf[poff + 3u]);
+        mx_au = max(mx_au, edge_sc_buf[poff + 4u]);
+    }
+
+    uint cbase = k * n_cells;
+    float sc_x = max(mx_x * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_y = max(mx_y * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_z = max(mx_z * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_w = max(mx_w * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_au = max(mx_au * (1.0f / 16384.0f), 1.0e-12f);
+    float dp_sc = max(cell_c4[cbase].x * 1.0e-3f, 1.0e-5f);
+    if (ch == 0u && lid == 0u) {
+        uint sc_off = k * 8u;
+        edge_sc_buf[sc_off + 0u] = sc_x;
+        edge_sc_buf[sc_off + 1u] = sc_y;
+        edge_sc_buf[sc_off + 2u] = sc_z;
+        edge_sc_buf[sc_off + 3u] = sc_w;
+        edge_sc_buf[sc_off + 4u] = sc_au;
+        edge_sc_buf[sc_off + 5u] = dp_sc;
+    }
+
+    float inv_x = 1.0f / sc_x;
+    float inv_y = 1.0f / sc_y;
+    float inv_z = 1.0f / sc_z;
+    float inv_w = 1.0f / sc_w;
+    float inv_au = 1.0f / sc_au;
+    float inv_dp = 1.0f / dp_sc;
+
+    uint ebase = k * n_edges;
+    uint chunk_e = (n_edges + 15u) >> 4u;
+    uint e0 = ch * chunk_e;
+    uint e1 = min(e0 + chunk_e, n_edges);
+    for (uint e = e0 + lid; e < e1; e += 256u) {
+        uint egid = ebase + e;
+        float4 ec = edge_c4[egid];
+        float ps0 = cell_c4[cbase + uint(c0_arr[e])].x;
+        float ps1 = cell_c4[cbase + uint(c1_arr[e])].x;
+        float au0 = tend_u_sl[egid] - fma(ec.x, (ps1 - ps0), ec.y * (0.5f * (ps1 + ps0)));
+        ((device uint2*)edge_h4_buf)[egid] = pack_h4(ec.x * inv_x, ec.y * inv_y, ec.z * inv_z, ec.w * inv_w);
+        ((device half*)au0_h_buf)[egid] = f2h(au0 * inv_au);
+    }
+
+    uint chunk_c = (n_cells + 15u) >> 4u;
+    uint c0_i = ch * chunk_c;
+    uint c1_i = min(c0_i + chunk_c, n_cells);
+    for (uint c = c0_i + lid; c < c1_i; c += 256u) {
+        uint cidx = cbase + c;
+        ((device half*)dp_h_buf)[cidx] = f2h((p_init[cidx] - cell_c4[cidx].x) * inv_dp);
+    }
+}
+
 kernel void scvt_fast_edge_k8_fp16(
     device const int* c0_arr      [[buffer(0)]],
     device const int* c1_arr      [[buffer(1)]],
@@ -14904,15 +15057,15 @@ def run_scvt_fast_acoustic_metal(
             "edge_h4_buf": torch.empty((nz, n_edges, 2), device=dev, dtype=torch.float32),
             "au0_h_buf": torch.empty(((nz * n_edges + 1) // 2,), device=dev, dtype=torch.float32),
             "dp_h_buf": torch.empty(((nz * n_cells + 1) // 2,), device=dev, dtype=torch.float32),
-            "edge_sc_buf": torch.empty((nz, 8), device=dev, dtype=torch.float32),
+            "edge_sc_buf": torch.empty((nz * 48,), device=dev, dtype=torch.float32),
         }
         if should_pin_gpu_workspace(dev, nz * n_cells):
             _cache_put(_SCVT_WS_CACHE, key, ws)
-    if "edge_h4_buf" not in ws:
+    if "edge_h4_buf" not in ws or ws["edge_sc_buf"].numel() < nz * 48:
         ws["edge_h4_buf"] = torch.empty((nz, n_edges, 2), device=dev, dtype=torch.float32)
         ws["au0_h_buf"] = torch.empty(((nz * n_edges + 1) // 2,), device=dev, dtype=torch.float32)
         ws["dp_h_buf"] = torch.empty(((nz * n_cells + 1) // 2,), device=dev, dtype=torch.float32)
-        ws["edge_sc_buf"] = torch.empty((nz, 8), device=dev, dtype=torch.float32)
+        ws["edge_sc_buf"] = torch.empty((nz * 48,), device=dev, dtype=torch.float32)
 
     if accum_fluxes:
         ws["uh_acc"].zero_()
@@ -15062,12 +15215,25 @@ def run_scvt_fast_acoustic_metal(
     edge_sc_buf = ws["edge_sc_buf"]
 
     if use_fp16_eff:
-        lib.scvt_pack_fast_edge_fp16(
-            c0_i32, c1_i32, edge_c4, cell_c4, tu_c, p_cell,
-            edge_h4_buf, au0_h_buf, dp_h_buf, edge_sc_buf,
-            [nz, n_cells, n_edges, 0],
-            threads=(nz * 256,), group_size=(256,),
-        )
+        if edge_sc_buf.numel() >= nz * 48 and hasattr(lib, "scvt_pack_fast_edge_fp16_red") and hasattr(lib, "scvt_pack_fast_edge_fp16_pack"):
+            lib.scvt_pack_fast_edge_fp16_red(
+                c0_i32, c1_i32, edge_c4, cell_c4, tu_c, edge_sc_buf,
+                [nz, n_cells, n_edges, 0],
+                threads=(nz * 8 * 256,), group_size=(256,),
+            )
+            lib.scvt_pack_fast_edge_fp16_pack(
+                c0_i32, c1_i32, edge_c4, cell_c4, tu_c, p_cell,
+                edge_h4_buf, au0_h_buf, dp_h_buf, edge_sc_buf,
+                [nz, n_cells, n_edges, 0],
+                threads=(nz * 16 * 256,), group_size=(256,),
+            )
+        else:
+            lib.scvt_pack_fast_edge_fp16(
+                c0_i32, c1_i32, edge_c4, cell_c4, tu_c, p_cell,
+                edge_h4_buf, au0_h_buf, dp_h_buf, edge_sc_buf,
+                [nz, n_cells, n_edges, 0],
+                threads=(nz * 256,), group_size=(256,),
+            )
 
     for ac_i in range(n_ac):
         mc_s, Tc, uc, wc, uzc = cur
