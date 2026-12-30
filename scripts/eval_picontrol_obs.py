@@ -213,6 +213,170 @@ def load_cmip6_veg(obs_dir: str) -> tuple[np.ndarray, np.ndarray, dict[str, np.n
     return lat, lon, out
 
 
+def _build_regridder(
+    lat_deg: np.ndarray,
+    lon_deg: np.ndarray,
+    valid_mask: np.ndarray | None = None,
+):
+    if valid_mask is not None:
+        src_lat = lat_deg[valid_mask]
+        src_lon = lon_deg[valid_mask]
+    else:
+        src_lat, src_lon = lat_deg, lon_deg
+    tree = cKDTree(_latlon_to_xyz(src_lat, src_lon))
+    idx_cache: dict[tuple[tuple[int, ...], tuple[int, ...], bytes, bytes], tuple[np.ndarray, tuple[int, int]]] = {}
+
+    def _apply(data: np.ndarray, tgt_lat: np.ndarray, tgt_lon: np.ndarray) -> np.ndarray:
+        key = (tgt_lat.shape, tgt_lon.shape, tgt_lat.tobytes(), tgt_lon.tobytes())
+        if key not in idx_cache:
+            lon2d, lat2d = np.meshgrid(np.mod(tgt_lon, 360.0), tgt_lat)
+            _, idx = tree.query(_latlon_to_xyz(lat2d.ravel(), lon2d.ravel()), k=1)
+            idx_cache[key] = (idx, lat2d.shape)
+        idx, out_shape = idx_cache[key]
+        src_val = data[..., valid_mask] if valid_mask is not None else data
+        return src_val[..., idx].reshape(data.shape[:-1] + out_shape)
+
+    return _apply
+
+
+def _load_obs_bundle(
+    obs_dir: str,
+    obs_cache: str | None = None,
+    obs_from_npz: str | None = None,
+) -> dict:
+    """Load static observational climatologies, optionally from a fast NPZ cache."""
+    if obs_from_npz:
+        d = dict(np.load(obs_from_npz, allow_pickle=False))
+        return {
+            "lat_ersst": d["lat_ersst"],
+            "lon_ersst": d["lon_ersst"],
+            "sst_obs_ann": d["sst_obs_ann"],
+            "lat_gpcp": d["lat_gpcp"],
+            "lon_gpcp": d["lon_gpcp"],
+            "pr_obs_ann": d["pr_obs_ann"],
+            "pr_obs": None,
+            "lat_cer": d["lat_cer"],
+            "lon_cer": d["lon_cer"],
+            "asr_obs_ann": d["asr_obs_ann"],
+            "olr_obs_ann": d["olr_obs_ann"],
+            "clt_obs_ann": d["clt_obs_ann"],
+            "cer_obs": None,
+            "nh_ice_obs": d["nh_ice_obs"],
+            "sh_ice_obs": d["sh_ice_obs"],
+            "lat_flx": d["lat_flx"] if "lat_flx" in d else None,
+            "lon_flx": d["lon_flx"] if "lon_flx" in d else None,
+            "gpp_obs_ann": d["gpp_obs_ann"] if "gpp_obs_ann" in d else None,
+            "gpp_obs": None,
+            "lat_cm": d["lat_cm"] if "lat_cm" in d else None,
+            "lon_cm": d["lon_cm"] if "lon_cm" in d else None,
+            "cm_d": {
+                k_dst: d[k_src]
+                for k_dst, k_src in [("tas_ann_mean", "tas_obs_cmip"), ("lai_ann_mean", "lai_obs_cmip")]
+                if k_src in d
+            },
+        }
+
+    cache_path = obs_cache or os.path.join(obs_dir, "obs_clim_cache.npz")
+    if cache_path and os.path.exists(cache_path):
+        d = dict(np.load(cache_path, allow_pickle=False))
+        cm_d = {}
+        for k in [
+            "lai_ann_mean", "lai_jja_mean", "lai_djf_mean", "gpp_ann_mean",
+            "tas_ann_mean", "tas_jja_mean", "tas_djf_mean",
+        ]:
+            ck = f"cm_{k}"
+            if ck in d:
+                cm_d[k] = d[ck]
+        return {
+            "lat_ersst": d["lat_ersst"],
+            "lon_ersst": d["lon_ersst"],
+            "sst_obs_ann": np.nanmean(d["sst_obs"], axis=0) if "sst_obs" in d else d["sst_obs_ann"],
+            "lat_gpcp": d["lat_gpcp"],
+            "lon_gpcp": d["lon_gpcp"],
+            "pr_obs": d["pr_obs"],
+            "pr_obs_ann": np.nanmean(d["pr_obs"], axis=0),
+            "lat_cer": d["lat_cer"],
+            "lon_cer": d["lon_cer"],
+            "cer_obs": {"asr": d["cer_asr"], "olr": d["cer_olr"], "clt": d["cer_clt"]},
+            "asr_obs_ann": np.nanmean(d["cer_asr"], axis=0),
+            "olr_obs_ann": np.nanmean(d["cer_olr"], axis=0),
+            "clt_obs_ann": np.nanmean(d["cer_clt"], axis=0),
+            "nh_ice_obs": d["nh_ice_obs"],
+            "sh_ice_obs": d["sh_ice_obs"],
+            "lat_flx": d["lat_flx"] if "lat_flx" in d else None,
+            "lon_flx": d["lon_flx"] if "lon_flx" in d else None,
+            "gpp_obs": d["gpp_obs"] if "gpp_obs" in d else None,
+            "gpp_obs_ann": np.nanmean(d["gpp_obs"], axis=0) if "gpp_obs" in d else None,
+            "lat_cm": d["lat_cm"] if "lat_cm" in d else None,
+            "lon_cm": d["lon_cm"] if "lon_cm" in d else None,
+            "cm_d": cm_d,
+        }
+
+    lat_ersst, lon_ersst, sst_obs = load_ersst_pi(obs_dir)
+    lat_gpcp, lon_gpcp, pr_obs = load_gpcp(obs_dir)
+    lat_cer, lon_cer, cer_obs = load_ceres(obs_dir)
+    _lat_ice, _lon_ice, _ice_obs, nh_ice_obs, sh_ice_obs = load_hadisst_ice_pi(obs_dir)
+    flux_res = load_fluxcom_gpp(obs_dir)
+    cmip_res = load_cmip6_veg(obs_dir)
+
+    if cache_path:
+        try:
+            cache_dict = {
+                "lat_ersst": lat_ersst,
+                "lon_ersst": lon_ersst,
+                "sst_obs": sst_obs.astype(np.float32),
+                "lat_gpcp": lat_gpcp,
+                "lon_gpcp": lon_gpcp,
+                "pr_obs": pr_obs.astype(np.float32),
+                "lat_cer": lat_cer,
+                "lon_cer": lon_cer,
+                "cer_asr": cer_obs["asr"].astype(np.float32),
+                "cer_olr": cer_obs["olr"].astype(np.float32),
+                "cer_clt": cer_obs["clt"].astype(np.float32),
+                "nh_ice_obs": nh_ice_obs,
+                "sh_ice_obs": sh_ice_obs,
+            }
+            if flux_res is not None:
+                cache_dict["lat_flx"] = flux_res[0]
+                cache_dict["lon_flx"] = flux_res[1]
+                cache_dict["gpp_obs"] = flux_res[2].astype(np.float32)
+            if cmip_res is not None:
+                cache_dict["lat_cm"] = cmip_res[0]
+                cache_dict["lon_cm"] = cmip_res[1]
+                for k, v in cmip_res[2].items():
+                    cache_dict[f"cm_{k}"] = v.astype(np.float32)
+            Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(cache_path, **cache_dict)
+            print(f"[Saved obs cache -> {cache_path}]")
+        except OSError as exc:
+            print(f"[warn] could not write obs cache {cache_path}: {exc}")
+
+    return {
+        "lat_ersst": lat_ersst,
+        "lon_ersst": lon_ersst,
+        "sst_obs_ann": np.nanmean(sst_obs, axis=0),
+        "lat_gpcp": lat_gpcp,
+        "lon_gpcp": lon_gpcp,
+        "pr_obs": pr_obs,
+        "pr_obs_ann": np.nanmean(pr_obs, axis=0),
+        "lat_cer": lat_cer,
+        "lon_cer": lon_cer,
+        "cer_obs": cer_obs,
+        "asr_obs_ann": np.nanmean(cer_obs["asr"], axis=0),
+        "olr_obs_ann": np.nanmean(cer_obs["olr"], axis=0),
+        "clt_obs_ann": np.nanmean(cer_obs["clt"], axis=0),
+        "nh_ice_obs": nh_ice_obs,
+        "sh_ice_obs": sh_ice_obs,
+        "lat_flx": flux_res[0] if flux_res is not None else None,
+        "lon_flx": flux_res[1] if flux_res is not None else None,
+        "gpp_obs": flux_res[2] if flux_res is not None else None,
+        "gpp_obs_ann": np.nanmean(flux_res[2], axis=0) if flux_res is not None else None,
+        "lat_cm": cmip_res[0] if cmip_res is not None else None,
+        "lon_cm": cmip_res[1] if cmip_res is not None else None,
+        "cm_d": cmip_res[2] if cmip_res is not None else {},
+    }
+
+
 def evaluate_run(
     run_dir: str,
     year: int,
@@ -220,6 +384,8 @@ def evaluate_run(
     out_png: str | None = None,
     out_npz: str | None = None,
     label: str = "AOBA",
+    obs_cache: str | None = None,
+    obs_from_npz: str | None = None,
 ) -> None:
     mpath = os.path.join(run_dir, f"year_{year:04d}", "monthly.zarr")
     g = zarr.open_group(mpath, mode="r")
@@ -236,9 +402,9 @@ def evaluate_run(
         zo = np.array([1.0], dtype=np.float64)
     area_o = np.full(len(lat_o), 4.0 * np.pi * R * R / len(lat_o))
 
-    # Deduplicate resumed monthly records (>12 entries) and align calendar months (July = index 6)
-    T_atm_raw = np.asarray(g["temp"][:])
-    n_mon = int(T_atm_raw.shape[0])
+    # Read only surface level temp[:, 0, :] to avoid loading all 64 vertical levels
+    t_sfc_raw = np.asarray(g["temp"][:, 0, :])
+    n_mon = int(t_sfc_raw.shape[0])
     if n_mon > 12:
         if "time" in g:
             t_arr = np.round(np.asarray(g["time"][:], dtype=np.float64), 1)
@@ -250,8 +416,7 @@ def evaluate_run(
             keep_idx = np.arange(n_mon - 12, n_mon, dtype=np.int64)
     else:
         keep_idx = np.arange(n_mon, dtype=np.int64)
-    T_atm = T_atm_raw[keep_idx]
-    t_sfc = T_atm[:, 0, :]
+    t_sfc = t_sfc_raw[keep_idx]
     use_time_order = False
     if "time" in g and len(keep_idx) == 12:
         t_keep = np.asarray(g["time"][:], dtype=np.float64)[keep_idx]
@@ -264,8 +429,8 @@ def evaluate_run(
         nh_mid = (lat_a >= 30) & (lat_a <= 60)
         peak_idx = int(np.argmax(np.nanmean(t_sfc[:, nh_mid], axis=1)))
         shift = (6 - peak_idx) % 12
-        cal_idx = keep_idx[np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)]
-        cal_local = np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)
+        cal_local = np.argsort((np.arange(t_sfc.shape[0]) + shift) % 12)
+        cal_idx = keep_idx[cal_local]
 
     if has_ogcm:
         T3_o = np.asarray(g["ocn_temp"][:])[cal_idx]
@@ -318,7 +483,7 @@ def evaluate_run(
     taux_m = np.asarray(g["tau_x_sfc"][:])[cal_idx] if "tau_x_sfc" in g else np.full_like(asr_m, np.nan)
 
     # Vegetation, lightning & carbon/aerosol arrays (Jan..Dec aligned)
-    tas_m = (T_atm[cal_local, 0, :] - 273.15)
+    tas_m = t_sfc[cal_local] - 273.15
     lai_m = np.asarray(g["lai"][:])[cal_idx] if "lai" in g else None
     gpp_m = np.asarray(g["gpp"][:])[cal_idx] * 1.03775 if "gpp" in g else None  # umol m-2 s-1 -> gC m-2 d-1
     npp_m = np.asarray(g["npp_land"][:])[cal_idx] * 86400.0 * 1000.0 if "npp_land" in g else None
@@ -333,92 +498,98 @@ def evaluate_run(
     fl_m = fl_raw_m * 3.1536e13 if fl_raw_m is not None else None  # flashes m-2 s-1 -> km-2 yr-1
     land_a = (np.nanmax(lai_m, axis=0) > 1e-4) if lai_m is not None else np.zeros(len(lat_a), dtype=bool)
 
-    # Load observations
-    lat_ersst, lon_ersst, sst_obs = load_ersst_pi(obs_dir)
-    lat_gpcp, lon_gpcp, pr_obs = load_gpcp(obs_dir)
-    lat_cer, lon_cer, cer_obs = load_ceres(obs_dir)
-    lat_ice, lon_ice, ice_obs, nh_ice_obs, sh_ice_obs = load_hadisst_ice_pi(obs_dir)
-    flux_res = load_fluxcom_gpp(obs_dir)
-    cmip_res = load_cmip6_veg(obs_dir)
+    # Load observations (with optional NPZ cache or reuse from an existing 16-panel NPZ)
+    obs = _load_obs_bundle(obs_dir, obs_cache=obs_cache, obs_from_npz=obs_from_npz)
+    lat_ersst, lon_ersst, sst_obs_ann = obs["lat_ersst"], obs["lon_ersst"], obs["sst_obs_ann"]
+    lat_gpcp, lon_gpcp, pr_obs, pr_obs_ann = obs["lat_gpcp"], obs["lon_gpcp"], obs["pr_obs"], obs["pr_obs_ann"]
+    lat_cer, lon_cer, cer_obs = obs["lat_cer"], obs["lon_cer"], obs["cer_obs"]
+    asr_obs_ann, olr_obs_ann, clt_obs_ann = obs["asr_obs_ann"], obs["olr_obs_ann"], obs["clt_obs_ann"]
+    nh_ice_obs, sh_ice_obs = obs["nh_ice_obs"], obs["sh_ice_obs"]
+    lat_flx, lon_flx, gpp_obs, gpp_obs_ann = obs["lat_flx"], obs["lon_flx"], obs["gpp_obs"], obs["gpp_obs_ann"]
+    lat_cm, lon_cm, cm_d = obs["lat_cm"], obs["lon_cm"], obs["cm_d"]
+
+    # Build one cached cKDTree per source grid
+    regrid_a = _build_regridder(lat_a, lon_a)
+    regrid_o = _build_regridder(lat_o, lon_o, valid_mask=wet_o)
 
     # Regrid model annual & seasonal means to obs grids
-    sst_mod_ann = _regrid_to_regular(lat_o, lon_o, np.nanmean(sst_m, axis=0), lat_ersst, lon_ersst, valid_mask=wet_o)
-    sst_obs_ann = np.nanmean(sst_obs, axis=0)
+    sst_mod_ann = regrid_o(np.nanmean(sst_m, axis=0), lat_ersst, lon_ersst)
     sst_mod_ann = np.where(np.isfinite(sst_obs_ann), sst_mod_ann, np.nan)
 
-    pr_mod_ann = _regrid_to_regular(lat_a, lon_a, np.nanmean(pr_m, axis=0), lat_gpcp, lon_gpcp)
-    pr_obs_ann = np.nanmean(pr_obs, axis=0)
-    pr_mod_jja = _regrid_to_regular(lat_a, lon_a, np.nanmean(pr_m[5:8], axis=0), lat_gpcp, lon_gpcp)
-    pr_obs_jja = np.nanmean(pr_obs[5:8], axis=0)
-    pr_mod_djf = _regrid_to_regular(lat_a, lon_a, np.nanmean(pr_m[[11, 0, 1]], axis=0), lat_gpcp, lon_gpcp)
-    pr_obs_djf = np.nanmean(pr_obs[[11, 0, 1]], axis=0)
+    pr_mod_ann = regrid_a(np.nanmean(pr_m, axis=0), lat_gpcp, lon_gpcp)
+    pr_mod_jja = regrid_a(np.nanmean(pr_m[5:8], axis=0), lat_gpcp, lon_gpcp) if pr_obs is not None else None
+    pr_mod_djf = regrid_a(np.nanmean(pr_m[[11, 0, 1]], axis=0), lat_gpcp, lon_gpcp) if pr_obs is not None else None
 
-    asr_mod_ann = _regrid_to_regular(lat_a, lon_a, np.nanmean(asr_m, axis=0), lat_cer, lon_cer)
-    olr_mod_ann = _regrid_to_regular(lat_a, lon_a, np.nanmean(olr_m, axis=0), lat_cer, lon_cer)
-    clt_mod_ann = _regrid_to_regular(lat_a, lon_a, np.nanmean(clt_m, axis=0), lat_cer, lon_cer)
+    asr_mod_ann = regrid_a(np.nanmean(asr_m, axis=0), lat_cer, lon_cer)
+    olr_mod_ann = regrid_a(np.nanmean(olr_m, axis=0), lat_cer, lon_cer)
+    clt_mod_ann = regrid_a(np.nanmean(clt_m, axis=0), lat_cer, lon_cer)
 
     la_i, aa_i = (lat_a, area_a) if sic_m.shape[-1] == len(lat_a) else (lat_o, area_o)
     nh_ice_mod = (np.nan_to_num(sic_m[:, la_i > 0]) * aa_i[la_i > 0]).sum(axis=1) / 1e12
     sh_ice_mod = (np.nan_to_num(sic_m[:, la_i < 0]) * aa_i[la_i < 0]).sum(axis=1) / 1e12
 
     print(f"================ {label} (Year {year:04d}) vs OBS ================")
-    for name, mod2d, obs2d, la_g, unit in [
+    stat_rows = [
         ("SST_ann (ERSST 1854-1900)", sst_mod_ann, sst_obs_ann, lat_ersst, "C"),
         ("Precip_ann (GPCP)",         pr_mod_ann,  pr_obs_ann,  lat_gpcp,  "mm/d"),
-        ("Precip_JJA (GPCP)",         pr_mod_jja,  pr_obs_jja,  lat_gpcp,  "mm/d"),
-        ("Precip_DJF (GPCP)",         pr_mod_djf,  pr_obs_djf,  lat_gpcp,  "mm/d"),
-        ("ASR_ann (CERES)",           asr_mod_ann, np.nanmean(cer_obs["asr"], axis=0), lat_cer, "W/m2"),
-        ("OLR_ann (CERES)",           olr_mod_ann, np.nanmean(cer_obs["olr"], axis=0), lat_cer, "W/m2"),
-        ("CLT_ann (CERES)",           clt_mod_ann, np.nanmean(cer_obs["clt"], axis=0), lat_cer, "%"),
-    ]:
+    ]
+    if pr_obs is not None and pr_mod_jja is not None and pr_mod_djf is not None:
+        stat_rows.extend([
+            ("Precip_JJA (GPCP)", pr_mod_jja, np.nanmean(pr_obs[5:8], axis=0), lat_gpcp, "mm/d"),
+            ("Precip_DJF (GPCP)", pr_mod_djf, np.nanmean(pr_obs[[11, 0, 1]], axis=0), lat_gpcp, "mm/d"),
+        ])
+    stat_rows.extend([
+        ("ASR_ann (CERES)", asr_mod_ann, asr_obs_ann, lat_cer, "W/m2"),
+        ("OLR_ann (CERES)", olr_mod_ann, olr_obs_ann, lat_cer, "W/m2"),
+        ("CLT_ann (CERES)", clt_mod_ann, clt_obs_ann, lat_cer, "%"),
+    ])
+    for name, mod2d, obs2d, la_g, unit in stat_rows:
         mm, om, bias, rmse = _area_weighted_stats(mod2d, obs2d, la_g)
         print(f"  {name:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} {unit}")
 
     # Vegetation obs benchmarks (FLUXCOM-X GPP & CMIP6 LAI)
-    gpp_mod_ann = gpp_obs_ann = lat_flx = lon_flx = None
-    if flux_res is not None and gpp_m is not None:
-        lat_flx, lon_flx, gpp_obs = flux_res
-        gpp_obs_ann = np.nanmean(gpp_obs, axis=0)
-        gpp_obs_jja = np.nanmean(gpp_obs[5:8], axis=0)
-        gpp_obs_djf = np.nanmean(gpp_obs[[11, 0, 1]], axis=0)
-        gpp_mod_ann = _regrid_to_regular(lat_a, lon_a, np.nanmean(gpp_m, axis=0), lat_flx, lon_flx)
-        gpp_mod_jja = _regrid_to_regular(lat_a, lon_a, np.nanmean(gpp_m[5:8], axis=0), lat_flx, lon_flx)
-        gpp_mod_djf = _regrid_to_regular(lat_a, lon_a, np.nanmean(gpp_m[[11, 0, 1]], axis=0), lat_flx, lon_flx)
-        gpp_mod_ann = np.where(np.isfinite(gpp_obs_ann), gpp_mod_ann, np.nan)
-        for name, m2, o2 in [
-            ("GPP_ann (FLUXCOM-X)", gpp_mod_ann, gpp_obs_ann),
-            ("GPP_JJA (FLUXCOM-X)", np.where(np.isfinite(gpp_obs_jja), gpp_mod_jja, np.nan), gpp_obs_jja),
-            ("GPP_DJF (FLUXCOM-X)", np.where(np.isfinite(gpp_obs_djf), gpp_mod_djf, np.nan), gpp_obs_djf),
-        ]:
+    gpp_mod_ann = None
+    if gpp_obs_ann is not None and lat_flx is not None and lon_flx is not None and gpp_m is not None:
+        gpp_mod_ann = np.where(np.isfinite(gpp_obs_ann), regrid_a(np.nanmean(gpp_m, axis=0), lat_flx, lon_flx), np.nan)
+        gpp_rows = [("GPP_ann (FLUXCOM-X)", gpp_mod_ann, gpp_obs_ann)]
+        if gpp_obs is not None:
+            gpp_obs_jja = np.nanmean(gpp_obs[5:8], axis=0)
+            gpp_obs_djf = np.nanmean(gpp_obs[[11, 0, 1]], axis=0)
+            gpp_mod_jja = regrid_a(np.nanmean(gpp_m[5:8], axis=0), lat_flx, lon_flx)
+            gpp_mod_djf = regrid_a(np.nanmean(gpp_m[[11, 0, 1]], axis=0), lat_flx, lon_flx)
+            gpp_rows.extend([
+                ("GPP_JJA (FLUXCOM-X)", np.where(np.isfinite(gpp_obs_jja), gpp_mod_jja, np.nan), gpp_obs_jja),
+                ("GPP_DJF (FLUXCOM-X)", np.where(np.isfinite(gpp_obs_djf), gpp_mod_djf, np.nan), gpp_obs_djf),
+            ])
+        for name, m2, o2 in gpp_rows:
             mm, om, bias, rmse = _area_weighted_stats(m2, o2, lat_flx)
             print(f"  {name:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} gC/m2/d")
         gpp_pgc = float((np.nanmean(gpp_m, axis=0) * area_a).sum() * 365.2425 / 1e15)
         print(f"  {'Global Land GPP':28s}: MOD={gpp_pgc:7.1f} PgC/yr (obs ~120-145)")
 
-    lai_mod_cmip = lai_obs_cmip = tas_mod_cmip = tas_obs_cmip = lat_cm = lon_cm = None
-    if cmip_res is not None:
-        lat_cm, lon_cm, cm_d = cmip_res
+    lai_mod_cmip = lai_obs_cmip = tas_mod_cmip = tas_obs_cmip = None
+    if lat_cm is not None and lon_cm is not None and cm_d:
         if "tas_ann_mean" in cm_d:
             tas_obs_cmip = cm_d["tas_ann_mean"]
-            tas_mod_cmip = _regrid_to_regular(lat_a, lon_a, np.nanmean(tas_m, axis=0), lat_cm, lon_cm)
+            tas_mod_cmip = regrid_a(np.nanmean(tas_m, axis=0), lat_cm, lon_cm)
             tas_mod_cmip = np.where(np.isfinite(tas_obs_cmip), tas_mod_cmip, np.nan)
             mm, om, bias, rmse = _area_weighted_stats(tas_mod_cmip, tas_obs_cmip, lat_cm)
             print(f"  {'tas_ann (CMIP6 piControl)':28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} C")
         for sname, sk, midx in [("tas_JJA (CMIP6)", "tas_jja_mean", [5, 6, 7]), ("tas_DJF (CMIP6)", "tas_djf_mean", [11, 0, 1])]:
             if sk in cm_d:
-                m2 = _regrid_to_regular(lat_a, lon_a, np.nanmean(tas_m[midx], axis=0), lat_cm, lon_cm)
+                m2 = regrid_a(np.nanmean(tas_m[midx], axis=0), lat_cm, lon_cm)
                 mm, om, bias, rmse = _area_weighted_stats(np.where(np.isfinite(cm_d[sk]), m2, np.nan), cm_d[sk], lat_cm)
                 print(f"  {sname:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} C")
         if lai_m is not None and "lai_ann_mean" in cm_d:
             lai_obs_cmip = cm_d["lai_ann_mean"]
-            lai_mod_cmip = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_cm, lon_cm)
+            lai_mod_cmip = regrid_a(np.nanmean(lai_m, axis=0), lat_cm, lon_cm)
             lai_mod_cmip = np.where(np.isfinite(lai_obs_cmip), lai_mod_cmip, np.nan)
             mm, om, bias, rmse = _area_weighted_stats(lai_mod_cmip, lai_obs_cmip, lat_cm)
             print(f"  {'LAI_ann (CMIP6 piControl)':28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} m2/m2")
         if lai_m is not None:
             for sname, sk, midx in [("LAI_JJA (CMIP6)", "lai_jja_mean", [5, 6, 7]), ("LAI_DJF (CMIP6)", "lai_djf_mean", [11, 0, 1])]:
                 if sk in cm_d:
-                    m2 = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m[midx], axis=0), lat_cm, lon_cm)
+                    m2 = regrid_a(np.nanmean(lai_m[midx], axis=0), lat_cm, lon_cm)
                     mm, om, bias, rmse = _area_weighted_stats(np.where(np.isfinite(cm_d[sk]), m2, np.nan), cm_d[sk], lat_cm)
                     print(f"  {sname:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} m2/m2")
 
@@ -488,7 +659,7 @@ def evaluate_run(
         p_prof = np.nanmean(p3[:, :, ep_a], axis=(0, 2)) / 100.0
         k250 = int(np.argmin(np.abs(p_prof - 250.0)))
         print(f"  Walker u250 (p={p_prof[k250]:.0f} hPa)   : EP={np.nanmean(u3[:, k250, ep_a]):+.2f} m/s (obs >0), WP={np.nanmean(u3[:, k250, wp_a]):+.2f} m/s")
-    so_asr_obs = float(np.nanmean(cer_obs["asr"][:, (lat_cer >= -70) & (lat_cer <= -50), :]))
+    so_asr_obs = float(np.nanmean(asr_obs_ann[(lat_cer >= -70) & (lat_cer <= -50), :]))
     print(f"  SO (50-70S) ASR             : MOD={np.nanmean(asr_m[:, so_a]):6.2f}  OBS={so_asr_obs:6.2f} W/m2 | AntShelf HBL_JAS={np.nanmean(hbl_m[6:9, so_o]):5.1f} m | HBL_DJF={np.nanmean(hbl_m[[11,0,1]][:, so_o]):5.1f} m")
 
     # Regional Vegetation summary (including JJA/DJF seasonality, GPP, CUE, Dust) & Carbon Pools
@@ -573,20 +744,19 @@ def evaluate_run(
             except Exception as exc:
                 print(f"  [warn] failed to parse distill_shadow.csv: {exc}")
 
-    land_gpcp = _regrid_to_regular(lat_a, lon_a, land_a.astype(float), lat_gpcp, lon_gpcp) > 0.5
-    hcan_reg = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(hcan_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if hcan_m is not None else np.full_like(pr_obs_ann, np.nan)
-    fevg_reg = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(fevg_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if fevg_m is not None else np.full_like(pr_obs_ann, np.nan)
-    fc4_reg = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(fc4_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if fc4_m is not None else np.full_like(pr_obs_ann, np.nan)
-    lai_reg_gpcp = np.where(land_gpcp, _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if lai_m is not None else np.full_like(pr_obs_ann, np.nan)
-    flash_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fl_m, axis=0), lat_gpcp, lon_gpcp) if fl_m is not None else np.full_like(pr_obs_ann, np.nan)
-    clt_obs_ann = np.nanmean(cer_obs["clt"], axis=0)
+    land_gpcp = regrid_a(land_a.astype(float), lat_gpcp, lon_gpcp) > 0.5
+    hcan_reg = np.where(land_gpcp, regrid_a(np.nanmean(hcan_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if hcan_m is not None else np.full_like(pr_obs_ann, np.nan)
+    fevg_reg = np.where(land_gpcp, regrid_a(np.nanmean(fevg_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if fevg_m is not None else np.full_like(pr_obs_ann, np.nan)
+    fc4_reg = np.where(land_gpcp, regrid_a(np.nanmean(fc4_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if fc4_m is not None else np.full_like(pr_obs_ann, np.nan)
+    lai_reg_gpcp = np.where(land_gpcp, regrid_a(np.nanmean(lai_m, axis=0), lat_gpcp, lon_gpcp), np.nan) if lai_m is not None else np.full_like(pr_obs_ann, np.nan)
+    flash_reg = regrid_a(np.nanmean(fl_m, axis=0), lat_gpcp, lon_gpcp) if fl_m is not None else np.full_like(pr_obs_ann, np.nan)
     bundle = dict(
         label=label, year=year,
         lon_ersst=lon_ersst, lat_ersst=lat_ersst, sst_mod_ann=sst_mod_ann, sst_obs_ann=sst_obs_ann,
         lon_gpcp=lon_gpcp, lat_gpcp=lat_gpcp, pr_mod_ann=pr_mod_ann, pr_obs_ann=pr_obs_ann,
         lon_cer=lon_cer, lat_cer=lat_cer,
-        asr_mod_ann=asr_mod_ann, asr_obs_ann=np.nanmean(cer_obs["asr"], axis=0),
-        olr_mod_ann=olr_mod_ann, olr_obs_ann=np.nanmean(cer_obs["olr"], axis=0),
+        asr_mod_ann=asr_mod_ann, asr_obs_ann=asr_obs_ann,
+        olr_mod_ann=olr_mod_ann, olr_obs_ann=olr_obs_ann,
         clt_mod_ann=clt_mod_ann, clt_obs_ann=clt_obs_ann,
         nh_ice_mod=nh_ice_mod, nh_ice_obs=nh_ice_obs, sh_ice_mod=sh_ice_mod, sh_ice_obs=sh_ice_obs,
         lon_cm=lon_cm if lon_cm is not None else lon_gpcp,
@@ -752,13 +922,24 @@ def main() -> None:
     ap.add_argument("--out-png", default=None)
     ap.add_argument("--out-npz", default=None)
     ap.add_argument("--plot-npz", default=None)
+    ap.add_argument("--obs-cache", default=None, help="Path to cached static obs climatology NPZ (defaults to <obs_dir>/obs_clim_cache.npz)")
+    ap.add_argument("--obs-from-npz", default=None, help="Reuse annual obs grids from an existing 16-panel NPZ (skips raw NetCDF4/gz reads)")
     ap.add_argument("--label", default="AOBA")
     args = ap.parse_args()
     if args.plot_npz:
         data = dict(np.load(args.plot_npz, allow_pickle=False))
         plot_bundle(data, args.out_png)
     else:
-        evaluate_run(args.run_dir, args.year, args.obs_dir, args.out_png, args.out_npz, args.label)
+        evaluate_run(
+            args.run_dir,
+            args.year,
+            args.obs_dir,
+            args.out_png,
+            args.out_npz,
+            args.label,
+            obs_cache=args.obs_cache,
+            obs_from_npz=args.obs_from_npz,
+        )
 
 
 if __name__ == "__main__":
