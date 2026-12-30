@@ -1246,7 +1246,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "tau_soil_base_yr": {"ja": "基準温度 25 °C・地表面付近での土壌有機炭素分解時定数 τ_soil [yr]（35.0 年）。", "en": "Baseline surface soil organic carbon turnover timescale τ_soil [yr] (35.0) at 25 °C."},
     "soil_q10": {"ja": "土壌微生物従属栄養呼吸 R_h の温度感度係数 Q₁₀ [-]（2.0）。高いほど温暖化で土壌炭素放出が増加。", "en": "Temperature sensitivity factor Q₁₀ [-] (2.0) for soil heterotrophic respiration R_h."},
     "soil_frozen_suppress": {"ja": "完全凍結永久凍土層における有機物分解抑制倍率 [-]（0.05）。高緯度凍土炭素蓄積を制御。", "en": "Decomposition rate multiplier [-] (0.05) in fully frozen permafrost soil layers."},
-    "fire_ignit_eff": {"ja": "SPITFIRE 対地落雷 (CG) あたりの乾燥燃料自然着火効率 [-]（0.17）。", "en": "Natural dry-fuel ignition efficiency [-] (0.17) per cloud-to-ground lightning flash in SPITFIRE."},
+    "fire_ignit_eff": {"ja": "SPITFIRE 対地落雷 (CG) あたりの乾燥燃料自然着火効率 [-]（0.23）。", "en": "Natural dry-fuel ignition efficiency [-] (0.23) per cloud-to-ground lightning flash in SPITFIRE."},
     "fire_max_rate_yr": {"ja": "1セル・パッチあたりの年間最大許容燃焼率上限 [yr⁻¹]（0.45）。", "en": "Maximum allowed annual fractional burned-area cap [yr⁻¹] (0.45) per tile."},
 
     # =========================================================================
@@ -1387,7 +1387,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "lgt_dq_max_c": {"ja": "霰–氷晶/雪の反発衝突 1 回あたりの最大分離電荷量 δq_max [C]（1.0×10⁻¹³ = 100 fC; Takahashi, 1978; Mansell et al., 2005）。", "en": "Peak charge separated per rebounding graupel–ice/snow collision [C] (1.0e-13 = 100 fC; Takahashi, 1978; Mansell et al., 2005)."},
     "lgt_rebound_frac": {"ja": "霰–氷晶/雪衝突における非付着反発確率 [-]（0.90）。", "en": "Non-sticking rebound fraction for graupel–ice/snow collisions [-] (0.90)."},
     "lgt_tau_ion_s": {"ja": "晴天大気イオン導電緩和時定数 τ_ion [s]（600; Chiu, 1978）。", "en": "Fair-weather atmospheric ionic conductivity relaxation timescale [s] (600; Chiu, 1978)."},
-    "lgt_z_cg_max_m": {"ja": "対地雷 (CG) 接続を判定する下部絶縁破壊コアの最大高度 AGL [m]（8300）。", "en": "Maximum AGL altitude of the lower breakdown core to connect to ground (CG) [m] (8300)."},
+    "lgt_z_cg_max_m": {"ja": "対地雷 (CG) 接続を判定する下部絶縁破壊コアの最大高度 AGL [m]（8550）。", "en": "Maximum AGL altitude of the lower breakdown core to connect to ground (CG) [m] (8550)."},
     "lgt_q_break_c_m3": {"ja": "1 放電サイクルあたりの準定常空間電荷包絡尺度 Q_break [C m⁻³]（3.0×10⁻⁹; Stolzenburg et al., 1998）。超過分は飽和切捨てせず複数回放電サイクル数 M_cyc へ連続変換する。", "en": "Quasi-steady bulk space-charge storage scale per discharge cycle [C m^-3] (3.0e-9; Stolzenburg et al., 1998); excess charging converts continuously into multi-flash cycle count M_cyc rather than clamping."},
     "lgt_q_safety_clamp": {"ja": "体積電荷密度の数値オーバーフロー保護上限 [C m⁻³]（1.0×10⁻³、通常稼働時ヒット率 0%）。", "en": "Last-resort numerical overflow safety bound on volumetric charge density [C m^-3] (1.0e-3; ~0% hit rate in operation)."},
     "lgt_rar_half": {"ja": "Saunders & Peck (1998) 着氷速度 RAR 半飽和尺度 [g m⁻² s⁻¹]（1.6）。", "en": "Saunders & Peck (1998) rime accretion rate (LWC × v_tg) half-saturation scale [g m⁻² s⁻¹] (1.6)."},
