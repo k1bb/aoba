@@ -168,9 +168,13 @@ def test_ocean_bgc_burial_no_zero_times_nan_poison() -> None:
 
 
 def test_crm_distill_stride_cap_and_closure_version_non_downgrade() -> None:
-    """Verify stride=10242 caps to 2560 at glevel=6 and old closure_version=24 never downgrades."""
-    cfg = AOBAConfig(glevel=6, enable_superparam=True, enable_crm_self_distill=True, crm_distill_stride=10242)
-    assert resolve_effective_crm_distill_stride(cfg, 40962) == 2560
+    """Verify stride caps at >=4 teacher slots at glevel=6 and old closure_version=24 never downgrades."""
+    cfg = AOBAConfig(glevel=6, enable_superparam=True, enable_crm_self_distill=True, crm_distill_stride=20000)
+    assert resolve_effective_crm_distill_stride(cfg, 40962) == 10241
+    cfg.crm_distill_stride = 10241
+    assert resolve_effective_crm_distill_stride(cfg, 40962) == 10241
+    cfg.crm_distill_stride = 5121
+    assert resolve_effective_crm_distill_stride(cfg, 40962) == 5121
     cfg.crm_distill_stride = 1280
     assert resolve_effective_crm_distill_stride(cfg, 40962) == 1280
 

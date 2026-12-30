@@ -2499,7 +2499,7 @@ def _select_hybrid_teacher_indices(
         return idx_t[~torch.isin(idx_t, pin_ids)]
 
     n_free = max(n_teach - n_pin, 0)
-    n_ood = max(1, n_free // 6) if (not in_warmup and n_free >= 12) else 0
+    n_ood = max(1, n_free // 6) if (not in_warmup and n_free >= 4) else 0
     if n_free == 0 and pin_ids is not None:
         base_sel = pin_ids
     elif in_warmup:
@@ -2616,7 +2616,7 @@ def select_teacher_indices(
         n_t_sel = int(res[0].numel())
         n_pin_eff = min(int(pin_t.numel()), n_t_sel) if pin_t is not None else 0
         n_free_eff = max(n_t_sel - n_pin_eff, 0)
-        n_ood_sel = max(1, n_free_eff // 6) if (not in_warmup and n_free_eff >= 12) else 0
+        n_ood_sel = max(1, n_free_eff // 6) if (not in_warmup and n_free_eff >= 4) else 0
         state.last_n_base = max(n_t_sel - n_ood_sel, 1)  # type: ignore[attr-defined]
     state._sel_cache = (bucket, res)  # type: ignore[attr-defined]
     return res

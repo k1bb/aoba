@@ -14344,6 +14344,35 @@ def run_crm_fct_multi_metal(
                     int(gs_c), int(gs_r), int(gs_l),
                 )
                 return outs
+            if rk3 and "d0" not in ws_q:
+                ws_q["d0"], ws_q["d1"] = torch.empty_like(ws_q["q_td"]), torch.empty_like(ws_q["q_td"])
+            fct_sm_rk3_fn = (
+                getattr(lib, "crm_3d_fct_11_sm_rk3", None)
+                if (dev.type == "cuda" and rk3 and nz <= 64 and os.environ.get("AOBA_DISABLE_FCT_SM_RK3") != "1")
+                else None
+            )
+            if fct_sm_rk3_fn is not None:
+                from aoba.autotune import launch_1d_tuned
+
+                t_p, gs_p = launch_1d_tuned(m_sub, "crm_3d_fct_td_prep4", 256, dev)
+                _, gs_r = launch_1d_tuned(nz * m_sub, "crm_3d_fct_quad_bounds_ratios", 256, dev)
+                _, gs_l = launch_1d_tuned(nz * m_sub, "crm_3d_fct_quad_limit_apply", 256, dev)
+                _, gs_rk = launch_1d_tuned(b_ws * nz * m_sub, "crm_3d_fct_rk3_delta", 256, dev)
+                in_11 = qs_c + (qs_c[0],) * (11 - n_tr)
+                out_11 = outs + (outs[0],) * (11 - n_tr)
+                fct_sm_rk3_fn(
+                    *in_11,
+                    ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, ws_q["c_star"],
+                    ws_q["ax"], ws_q["ay"], ws_q["az"], ws_q["q_td"], ws_q["r_pm"],
+                    ws_q["d0"], ws_q["d1"],
+                    *out_11,
+                    [n_col, dz_cols, int(nz), int(stride_c)],
+                    [int(n_tr), int(ny), int(nx), 0],
+                    [float(dt), float(dx), float(dy), 1.0],
+                    int(t_p[0] if isinstance(t_p, (tuple, list)) else t_p), int(gs_p),
+                    int(gs_r), int(gs_l), int(gs_rk),
+                )
+                return outs
             if nz <= 64:
                 lib.crm_3d_fct_td_prep4(
                     rn_c, fz_c, dz_2d, ws_q["c_star"],
@@ -14357,8 +14386,6 @@ def run_crm_fct_multi_metal(
                     threads=m_sub,
                 )
             f_p_sm = [float(dt), float(dx), float(dy), 1.0 if rk3 else 0.0]
-            if rk3 and "d0" not in ws_q:
-                ws_q["d0"], ws_q["d1"] = torch.empty_like(ws_q["q_td"]), torch.empty_like(ws_q["q_td"])
             for s in range(0, n_tr, 4):
                 b_c = min(4, n_tr - s)
                 q_in_4 = tuple(qs_c[s + j] if j < b_c else qs_c[s] for j in range(4))

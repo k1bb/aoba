@@ -2542,6 +2542,137 @@ void launch_crm_3d_fct_11_sm({_fct_sm_sig}) {{
 """
         )
 
+    if {"crm_3d_fct_td_prep4", "crm_3d_fct_quad_flux_td_tz8", "crm_3d_fct_rk3_delta", "crm_3d_fct_rk3_flux_add", "crm_3d_fct_quad_bounds_ratios", "crm_3d_fct_quad_limit_apply"} <= spec_names:
+        _fct_sm_rk3_sig = (
+            "const torch::Tensor& q0_i, const torch::Tensor& q1_i, const torch::Tensor& q2_i, const torch::Tensor& q3_i, "
+            "const torch::Tensor& q4_i, const torch::Tensor& q5_i, const torch::Tensor& q6_i, const torch::Tensor& q7_i, "
+            "const torch::Tensor& q8_i, const torch::Tensor& q9_i, const torch::Tensor& q10_i, "
+            "const torch::Tensor& rho_old, const torch::Tensor& rho_new, const torch::Tensor& fx, const torch::Tensor& fy, "
+            "const torch::Tensor& fz, const torch::Tensor& dz_c, const torch::Tensor& c_star, "
+            "const torch::Tensor& ax, const torch::Tensor& ay, const torch::Tensor& az, const torch::Tensor& q_td, const torch::Tensor& r_pm, "
+            "const torch::Tensor& d0, const torch::Tensor& d1, "
+            "const torch::Tensor& q0_o, const torch::Tensor& q1_o, const torch::Tensor& q2_o, const torch::Tensor& q3_o, "
+            "const torch::Tensor& q4_o, const torch::Tensor& q5_o, const torch::Tensor& q6_o, const torch::Tensor& q7_o, "
+            "const torch::Tensor& q8_o, const torch::Tensor& q9_o, const torch::Tensor& q10_o, "
+            "const std::array<int64_t, 4>& u_prep, const std::array<int64_t, 4>& u_meta, const std::array<double, 4>& f_p, "
+            "int64_t t_p, int64_t gs_p, int64_t gs_r, int64_t gs_l, int64_t gs_rk3"
+        )
+        cpp_decls.append(f"void launch_crm_3d_fct_11_sm_rk3({_fct_sm_rk3_sig});\n")
+        pybind_defs.append('    m.def("crm_3d_fct_11_sm_rk3", &launch_crm_3d_fct_11_sm_rk3);\n')
+        cuda_launchers.append(
+            f"""
+void launch_crm_3d_fct_11_sm_rk3({_fct_sm_rk3_sig}) {{
+    for (const auto* tp : {{
+        &q0_i, &q1_i, &q2_i, &q3_i, &q4_i, &q5_i, &q6_i, &q7_i, &q8_i, &q9_i, &q10_i,
+        &rho_old, &rho_new, &fx, &fy, &fz, &dz_c, &c_star,
+        &ax, &ay, &az, &q_td, &d0, &d1,
+        &q0_o, &q1_o, &q2_o, &q3_o, &q4_o, &q5_o, &q6_o, &q7_o, &q8_o, &q9_o, &q10_o
+    }}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "crm_3d_fct_11_sm_rk3: float32 tensor invalid");
+    }}
+    TORCH_CHECK(r_pm.is_cuda() && r_pm.is_contiguous() && r_pm.element_size() == 4, "crm_3d_fct_11_sm_rk3: r_pm 32-bit tensor invalid");
+    const c10::cuda::CUDAGuard device_guard(rho_new.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+
+    const float* qi_arr[11] = {{
+        q0_i.data_ptr<float>(), q1_i.data_ptr<float>(), q2_i.data_ptr<float>(), q3_i.data_ptr<float>(),
+        q4_i.data_ptr<float>(), q5_i.data_ptr<float>(), q6_i.data_ptr<float>(), q7_i.data_ptr<float>(),
+        q8_i.data_ptr<float>(), q9_i.data_ptr<float>(), q10_i.data_ptr<float>()
+    }};
+    float* qo_arr[11] = {{
+        q0_o.data_ptr<float>(), q1_o.data_ptr<float>(), q2_o.data_ptr<float>(), q3_o.data_ptr<float>(),
+        q4_o.data_ptr<float>(), q5_o.data_ptr<float>(), q6_o.data_ptr<float>(), q7_o.data_ptr<float>(),
+        q8_o.data_ptr<float>(), q9_o.data_ptr<float>(), q10_o.data_ptr<float>()
+    }};
+
+    const float* ro_p = rho_old.data_ptr<float>();
+    const float* rn_p = rho_new.data_ptr<float>();
+    const float* fx_p = fx.data_ptr<float>();
+    const float* fy_p = fy.data_ptr<float>();
+    const float* fz_p = fz.data_ptr<float>();
+    const float* dz_p = dz_c.data_ptr<float>();
+    float* cs_p = c_star.data_ptr<float>();
+    float* ax_p = ax.data_ptr<float>();
+    float* ay_p = ay.data_ptr<float>();
+    float* az_p = az.data_ptr<float>();
+    float* qtd_p = q_td.data_ptr<float>();
+    float* d0_p = d0.data_ptr<float>();
+    float* d1_p = d1.data_ptr<float>();
+    aoba_k::uint* rpm_p = reinterpret_cast<aoba_k::uint*>(r_pm.data_ptr());
+
+    const int64_t n_col = u_prep[0];
+    const int64_t dz_cols = u_prep[1];
+    const int64_t nz = u_prep[2];
+    const int64_t stride_c = u_prep[3];
+    const int64_t n_tr = u_meta[0];
+    const int64_t ny = u_meta[1];
+    const int64_t nx = u_meta[2];
+    if (n_tr <= 0) return;
+
+    const float dt_f = static_cast<float>(f_p[0]);
+    const float dx_f = static_cast<float>(f_p[1]);
+    const float dy_f = static_cast<float>(f_p[2]);
+    const aoba_k::aoba_ulong4 uprep4{{static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(nz), static_cast<unsigned long long>(stride_c)}};
+    const float4 fp4 = make_float4(dt_f, dx_f, dy_f, 1.0f);
+    const unsigned int blk_p = static_cast<unsigned int>((gs_p > 0) ? gs_p : 256);
+    const unsigned int grd_p = static_cast<unsigned int>((t_p + blk_p - 1) / blk_p);
+    if (t_p > 0) {{
+        aoba_k::crm_3d_fct_td_prep4<<<grd_p, blk_p, 0, stream>>>(rn_p, fz_p, dz_p, reinterpret_cast<float4*>(cs_p), uprep4, fp4);
+    }}
+
+    const int64_t M = n_col * stride_c;
+    const int64_t vol_pts = nz * M;
+    const unsigned int blk_r = static_cast<unsigned int>((gs_r > 0) ? gs_r : 256);
+    const unsigned int blk_l = static_cast<unsigned int>((gs_l > 0) ? gs_l : 256);
+    const unsigned int blk_k = static_cast<unsigned int>((gs_rk3 > 0) ? gs_rk3 : 256);
+    const unsigned int grd_r = static_cast<unsigned int>((vol_pts + blk_r - 1) / blk_r);
+    const unsigned int grd_l = static_cast<unsigned int>((vol_pts + blk_l - 1) / blk_l);
+    const aoba_k::aoba_ulong4 u1{{static_cast<unsigned long long>(nx), static_cast<unsigned long long>(dz_cols), 0ULL, 0ULL}};
+    const aoba_k::aoba_ulong4 u1_d0{{static_cast<unsigned long long>(nx), static_cast<unsigned long long>(dz_cols), 0ULL, 0ULL}};
+    const aoba_k::aoba_ulong4 u1_d1{{static_cast<unsigned long long>(nx), static_cast<unsigned long long>(dz_cols), 1ULL, 0ULL}};
+    const aoba_k::aoba_ulong4 u1_fa{{static_cast<unsigned long long>(nx), 0ULL, 0ULL, 0ULL}};
+    const float4 fp_s0 = make_float4(static_cast<float>((1.0 / 3.0) * f_p[0]), dx_f, dy_f, static_cast<float>(1.0 / 3.0));
+    const float4 fp_s1 = make_float4(static_cast<float>(0.5 * f_p[0]), dx_f, dy_f, 0.5f);
+
+    for (int64_t s = 0; s < n_tr; s += 4) {{
+        const int64_t b_c = std::min<int64_t>(4, n_tr - s);
+        const float* qi0 = qi_arr[s];
+        const float* qi1 = (b_c > 1) ? qi_arr[s + 1] : qi0;
+        const float* qi2 = (b_c > 2) ? qi_arr[s + 2] : qi0;
+        const float* qi3 = (b_c > 3) ? qi_arr[s + 3] : qi0;
+        float* qo0 = qo_arr[s];
+        float* qo1 = (b_c > 1) ? qo_arr[s + 1] : qo0;
+        float* qo2 = (b_c > 2) ? qo_arr[s + 2] : qo0;
+        float* qo3 = (b_c > 3) ? qo_arr[s + 3] : qo0;
+
+        const aoba_k::aoba_ulong4 u0{{static_cast<unsigned long long>(b_c), static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(ny)}};
+        const unsigned int grd_tz8 = static_cast<unsigned int>((b_c * M + 31) / 32);
+        const unsigned int grd_k = static_cast<unsigned int>((b_c * vol_pts + blk_k - 1) / blk_k);
+        aoba_k::crm_3d_fct_quad_flux_td_tz8<<<grd_tz8, 256u, 0, stream>>>(
+            qi0, qi1, qi2, qi3, ro_p, rn_p, fx_p, fy_p, fz_p, dz_p, reinterpret_cast<const float4*>(cs_p),
+            ax_p, ay_p, az_p, qtd_p, u0, u1, fp4
+        );
+        aoba_k::crm_3d_fct_rk3_delta<<<grd_k, blk_k, 0, stream>>>(
+            qi0, qi1, qi2, qi3, d0_p, ro_p, rn_p, fx_p, fy_p, fz_p, dz_p, d0_p, u0, u1_d0, fp_s0
+        );
+        aoba_k::crm_3d_fct_rk3_delta<<<grd_k, blk_k, 0, stream>>>(
+            qi0, qi1, qi2, qi3, d0_p, ro_p, rn_p, fx_p, fy_p, fz_p, dz_p, d1_p, u0, u1_d1, fp_s1
+        );
+        aoba_k::crm_3d_fct_rk3_flux_add<<<grd_k, blk_k, 0, stream>>>(
+            d1_p, fx_p, fy_p, fz_p, ax_p, ay_p, az_p, u0, u1_fa
+        );
+        aoba_k::crm_3d_fct_quad_bounds_ratios<<<grd_r, blk_r, 0, stream>>>(
+            qi0, qi1, qi2, qi3, qtd_p, rn_p, ax_p, ay_p, az_p, dz_p, rpm_p, u0, u1, fp4
+        );
+        aoba_k::crm_3d_fct_quad_limit_apply<<<grd_l, blk_l, 0, stream>>>(
+            qtd_p, rn_p, ax_p, ay_p, az_p, rpm_p, dz_p, qo0, qo1, qo2, qo3, u0, u1, fp4
+        );
+    }}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}}
+"""
+        )
+
     cpp_src = (
         "".join(cpp_decls)
         + "\nPYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {\n"
@@ -2662,6 +2793,7 @@ class _CUDALibProxy:
             "scvt_fast_acoustic_loop",
             "crm_rk3_hevi_sm_loop",
             "crm_3d_fct_11_sm",
+            "crm_3d_fct_11_sm_rk3",
         ):
             if hasattr(ext_module, helper_name):
                 setattr(self, helper_name, getattr(ext_module, helper_name))

@@ -644,7 +644,7 @@ def resolve_effective_crm_distill_stride(cfg: AOBAConfig, nc: int) -> int:
         if st == 64 and int(nc) >= 10242 and ny_f > 1 and nx_f > 1 and (ny_f * nx_f) >= 256:
             return max(128, (64 * int(ny_f) * int(nx_f)) // 32)
         if int(nc) >= 64:
-            st = min(st, max(1, int(nc) // 16))
+            st = min(st, max(1, (int(nc) + 3) // 4))
     return st
 
 
@@ -4013,6 +4013,7 @@ def step_aoba_model(
     t_pool_idx: torch.Tensor | None = None
     s_pool_idx: torch.Tensor | None = None
     n_pool_act = 0
+    _pool_synced_this_step = True
     _rad_str_top = max(int(cfg.rad_stride), 1)
     _need_rad_top = (not model.rad_cache) or ("q_rad_sub" not in model.rad_cache) or ((model.step_count % _rad_str_top) == 0)
     _async_tea_str = max(int(getattr(cfg, "async_teacher_stride", 1)), 1)
@@ -4021,9 +4022,10 @@ def step_aoba_model(
     _in_wup_top = (model.crm_distill is None) or (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)
     _will_launch_tea = _in_wup_top or ((model.step_count % _async_tea_str) == 0)
     _pend_top = model.rad_cache.get("_pending_async_teacher")
-    if (not _want_split_async) or _need_rad_top or _will_launch_tea or compute_diagnostics or (not has_pool):
+    if (not _want_split_async) or _need_rad_top or _in_wup_top or compute_diagnostics or (not has_pool):
         harvest_pending_async_teacher(model)
         _pend_top = None
+    _sync_pool_now = None
     if has_pool:
         assert pool is not None
         get_obj_cuda_graph_uid(pool.crm)
@@ -4047,11 +4049,9 @@ def step_aoba_model(
                 nx=nx_t,
                 k_top_crm=model.rad_cache.get("_k_top_crm_sp"),
             )
-        _cached_cohort = getattr(pool, "_last_cohort", None)
-        if (_pend_top is not None or (not _will_launch_tea)) and _cached_cohort is not None:
-            t_pool_idx, s_pool_idx, n_pool_act = _cached_cohort
-            pool._rotated_last_sync = False  # type: ignore[attr-defined]
-        else:
+
+        def _sync_pool_now_impl() -> tuple[torch.Tensor, torch.Tensor, int]:
+            assert pool is not None and model.crm_distill is not None
             _kl_ood = model.rad_cache.get("_k_top_crm_sp")
             _kl_s = int(_kl_ood) if (_kl_ood is not None and 0 < int(_kl_ood) < nz) else nz
             _cwp_ood = (
@@ -4063,18 +4063,29 @@ def step_aoba_model(
                 model.crm_distill, allow_sparse_warmup=True, state_ood_score=_cwp_ood
             )
             assert pool_sel is not None
-            t_raw_pool, s_pool_idx = pool_sel
+            t_raw_pool, s_sel = pool_sel
             prev_qrad_4d = (
                 model.rad_cache["q_rad_sub"].reshape(nz, nc, ny_t, nx_t)
                 if ("q_rad_sub" in model.rad_cache and model.rad_cache["q_rad_sub"].shape[-1] == m_sub)
                 else None
             )
-            t_pool_idx, n_pool_act = sync_sparse_crm_pool(
+            t_sel, n_act = sync_sparse_crm_pool(
                 pool, t_raw_pool, crm, atmos.rho_d, mesh.f_cell,
                 tile_q_rad_4d=prev_qrad_4d, step_seed=model.step_count,
                 n_base=getattr(model.crm_distill, "last_n_base", None),
             )
-            pool._last_cohort = (t_pool_idx, s_pool_idx, n_pool_act)  # type: ignore[attr-defined]
+            pool._last_cohort = (t_sel, s_sel, n_act)  # type: ignore[attr-defined]
+            return t_sel, s_sel, n_act
+
+        _sync_pool_now = _sync_pool_now_impl
+        _cached_cohort = getattr(pool, "_last_cohort", None)
+        if (_pend_top is not None or (not _will_launch_tea)) and _cached_cohort is not None:
+            t_pool_idx, s_pool_idx, n_pool_act = _cached_cohort
+            pool._rotated_last_sync = False  # type: ignore[attr-defined]
+            _pool_synced_this_step = not (_pend_top is not None and _will_launch_tea)
+        else:
+            t_pool_idx, s_pool_idx, n_pool_act = _sync_pool_now()
+            _pool_synced_this_step = True
 
     # 1. Orbital solar geometry & zero-sync GPU local solar noon detection
     yr_sec_trop = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
@@ -9344,6 +9355,11 @@ def step_aoba_model(
                 _w_mean_cache = None
                 _qke_col_cache = None
 
+            if has_pool and (not _pool_synced_this_step) and (not _can_super_ossp_t) and _sync_pool_now is not None:
+                harvest_pending_async_teacher(model)
+                t_pool_idx, s_pool_idx, n_pool_act = _sync_pool_now()
+                _pool_synced_this_step = True
+
             if _can_super_ossp_t:
                 t_idx, s_idx = t_pool_idx, s_pool_idx
                 distill_sel = (t_idx, s_idx)
@@ -9380,6 +9396,12 @@ def step_aoba_model(
                 m_org_sd = torch.clamp(_conv_mem_in[:, 1] / 2.5, min=0.0, max=1.0)
                 kh_mynn_sd: torch.Tensor | None = None
                 _use_split_async = bool(_want_split_async and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device))
+                if (not _use_split_async) and has_pool and (not _pool_synced_this_step) and _sync_pool_now is not None:
+                    harvest_pending_async_teacher(model)
+                    t_pool_idx, s_pool_idx, n_pool_act = _sync_pool_now()
+                    t_idx, s_idx = t_pool_idx, s_pool_idx
+                    distill_sel = (t_idx, s_idx)
+                    _pool_synced_this_step = True
                 if _use_split_async:
                     _in_qn_4 = _qn_mean_cache.unsqueeze(0) if (_has_stu_2d_cache and _qn_mean_cache is not None) else crm.q_n
                     _in_w_4 = _w_mean_cache.unsqueeze(0) if (_has_stu_2d_cache and _w_mean_cache is not None) else crm.w
@@ -9501,6 +9523,11 @@ def step_aoba_model(
 
                     if _will_launch_tea:
                         harvest_pending_async_teacher(model)
+                        if has_pool and (not _pool_synced_this_step) and _sync_pool_now is not None:
+                            t_pool_idx, s_pool_idx, n_pool_act = _sync_pool_now()
+                            t_idx, s_idx = t_pool_idx, s_pool_idx
+                            distill_sel = (t_idx, s_idx)
+                            _pool_synced_this_step = True
 
                         def _super_ossp_async_teacher_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                             (
