@@ -792,7 +792,7 @@ def _compute_fct_horiz_nsub_from_u(
     if not math.isfinite(cfl_out):
         n_sub_ret = max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
     else:
-        n_sub_ret = max(1, int(math.ceil((1.08 * cfl_out) / 0.90)))
+        n_sub_ret = max(1, int(math.ceil((1.15 * cfl_out) / 0.85)))
     if cache_dict is not None:
         cache_dict[cache_key] = (round(dt_abs, 3), nz_u, max(int(cadence) - 1, 0), n_sub_ret)
     return n_sub_ret
