@@ -4018,7 +4018,7 @@ def step_aoba_model(
     _need_rad_top = (not model.rad_cache) or ("q_rad_sub" not in model.rad_cache) or ((model.step_count % _rad_str_top) == 0)
     _async_tea_str = max(int(getattr(cfg, "async_teacher_stride", 1)), 1)
     _enable_async_tea = bool(getattr(cfg, "enable_async_teacher_crm", True))
-    _want_split_async = bool(_enable_async_tea or (_async_tea_str > 1))
+    _want_split_async = bool(_enable_async_tea or (_async_tea_str > 1) or (has_pool and can_use_cuda_graph(atmos.rho_d.device)))
     _in_wup_top = (model.crm_distill is None) or (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)
     _will_launch_tea = _in_wup_top or ((model.step_count % _async_tea_str) == 0)
     _pend_top = model.rad_cache.get("_pending_async_teacher")
@@ -9915,13 +9915,27 @@ def step_aoba_model(
                                 )
                                 _ev_done_tea.record(_tea_stream)
                         else:
-                            _tea_out = _super_ossp_async_teacher_body(_async_tea_in)
+                            if can_use_cuda_graph(_dev_tea) and not is_in_cuda_graph_capture_or_prep(_dev_tea):
+                                _tea_out = run_cuda_graph_cached(
+                                    _async_tea_key, _async_tea_in, _super_ossp_async_teacher_body,
+                                    warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True,
+                                    pool_tag=f"ossp_async_teacher_{_m_cg_uid}",
+                                )
+                            else:
+                                _tea_out = _super_ossp_async_teacher_body(_async_tea_in)
                             if _do_lt_async:
+                                _lt_tea_view_s = copy.copy(pool.crm)
+                                (
+                                    _lt_tea_view_s.rho_d, _lt_tea_view_s.u, _lt_tea_view_s.v, _lt_tea_view_s.w, _lt_tea_view_s.theta_m,
+                                    _lt_tea_view_s.q_n, _lt_tea_view_s.q_p, _lt_tea_view_s.q_v, _lt_tea_view_s.q_c, _lt_tea_view_s.q_i, _lt_tea_view_s.qke,
+                                ) = _tea_out[31:42]
+                                for _ok_lt, _ov_lt in zip(_opt_crm_keys, _tea_out[42 : 42 + len(_opt_crm_keys)]):
+                                    setattr(_lt_tea_view_s, _ok_lt, _ov_lt)
                                 _lt_pre_res = run_ossp_teacher_3d_lightning_only(
                                     lightning_scheme=_lscheme_async,
                                     explicit_state=model.explicit_lightning,
-                                    teacher_crm=pool.crm,
-                                    t_idx=t_idx,
+                                    teacher_crm=_lt_tea_view_s,
+                                    t_idx=_async_tea_in[36],
                                     z_c_host=atmos.z_c,
                                     dz_c_host=atmos.dz_c,
                                     area_cell=mesh.area_cell,
