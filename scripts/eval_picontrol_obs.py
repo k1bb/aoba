@@ -28,6 +28,15 @@ import numpy as np
 from scipy.spatial import cKDTree
 import zarr
 
+if os.environ.get("BLOSC_NTHREADS") == "1":
+    try:
+        from numcodecs import blosc as _blosc
+
+        _blosc.use_threads = False
+        zarr.config.set({"threading.max_workers": 1, "async.concurrency": 1})
+    except Exception:
+        pass
+
 
 def _to_deg(lat: np.ndarray, lon: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     if np.nanmax(np.abs(lat)) < 4.0:
@@ -432,12 +441,40 @@ def evaluate_run(
         cal_local = np.argsort((np.arange(t_sfc.shape[0]) + shift) % 12)
         cal_idx = keep_idx[cal_local]
 
+    wp_t_by_k: dict[int, float] | None = None
+    wp_z_targets = [1, 50, 100, 150, 200, 300]
+    wp_k_targets: list[int] = []
     if has_ogcm:
-        sst_m = np.asarray(g["ocn_temp"][:, 0, :])[cal_idx]
-        if np.nanmean(sst_m) > 150.0:
-            sst_m = sst_m - 273.15
         hbl_m = np.asarray(g["ocn_h_bl"][:])[cal_idx]
-        wet_o = np.isfinite(sst_m[0]) & (np.nanmax(hbl_m, axis=0) > 0.1)
+        hbl_max = np.nanmax(hbl_m, axis=0)
+        wp_geo = (lat_o >= -5) & (lat_o <= 5) & (lon_o >= 120) & (lon_o <= 165) & (hbl_max > 0.1)
+        if len(zo) > 1:
+            wp_k_targets = [int(np.argmin(np.abs(zo - z_t))) for z_t in wp_z_targets]
+            k_uniq = sorted(set(wp_k_targets))
+            wp_acc = {k_i: [] for k_i in k_uniq}
+        else:
+            k_uniq = []
+            wp_acc = {}
+        sst_list = []
+        ocn_temp_arr = g["ocn_temp"]
+        for m_idx in cal_idx:
+            slab = np.asarray(ocn_temp_arr[int(m_idx), :, :])
+            sst_list.append(slab[0].copy())
+            if k_uniq:
+                wp_m = wp_geo & np.isfinite(slab[0])
+                for k_i in k_uniq:
+                    wp_acc[k_i].append(float(np.nanmean(slab[k_i, wp_m])))
+            del slab
+        sst_m = np.stack(sst_list, axis=0)
+        is_kelvin = float(np.nanmean(sst_m)) > 150.0
+        if is_kelvin:
+            sst_m = sst_m - 273.15
+        wet_o = np.isfinite(sst_m[0]) & (hbl_max > 0.1)
+        if k_uniq:
+            wp_t_by_k = {
+                k_i: (float(np.nanmean(vals)) - (273.15 if is_kelvin else 0.0))
+                for k_i, vals in wp_acc.items()
+            }
     else:
         if "t_ocean_ml" in g:
             sst_m = np.asarray(g["t_ocean_ml"][:])[cal_idx]
@@ -639,19 +676,9 @@ def evaluate_run(
         print(f"  {rname:28s}: MOD={mv:6.2f} C  OBS={ov:6.2f} C  bias={mv-ov:+6.2f} C")
 
     wp_o = wet_o & (lat_o >= -5) & (lat_o <= 5) & (lon_o >= 120) & (lon_o <= 165)
-    if has_ogcm and len(zo) > 1:
-        wp_idx = np.flatnonzero(wp_o)
-        z_targets = [1, 50, 100, 150, 200, 300]
-        k_targets = [int(np.argmin(np.abs(zo - z_t))) for z_t in z_targets]
-        t_by_k: dict[int, float] = {}
-        for k_i in sorted(set(k_targets)):
-            tk = np.asarray(g["ocn_temp"][:, k_i, :])[cal_idx][:, wp_idx]
-            val = float(np.nanmean(tk))
-            if val > 150.0:
-                val -= 273.15
-            t_by_k[k_i] = val
-        prof_str = " ".join(f"{z_t}m={t_by_k[k_i]:.2f}C" for z_t, k_i in zip(z_targets, k_targets))
-        print(f"  WarmPool T(z)               : {prof_str}  (dT 1-200m={t_by_k[k_targets[0]]-t_by_k[k_targets[4]]:+.2f} C)")
+    if wp_t_by_k is not None and wp_k_targets:
+        prof_str = " ".join(f"{z_t}m={wp_t_by_k[k_i]:.2f}C" for z_t, k_i in zip(wp_z_targets, wp_k_targets))
+        print(f"  WarmPool T(z)               : {prof_str}  (dT 1-200m={wp_t_by_k[wp_k_targets[0]]-wp_t_by_k[wp_k_targets[4]]:+.2f} C)")
     else:
         print(f"  WarmPool SST (prescribed)   : {np.nanmean(sst_m[:, wp_o]):.2f} C (no 3D OGCM)")
 
