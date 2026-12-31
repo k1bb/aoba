@@ -321,11 +321,12 @@ class AOBAConfig:
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
     crm_distill_stride: int = 3414           # Teacher column stride (N_pool=12 at glevel=6; auto-scaled across glevels)
     crm_distill_warmup_steps: int = 24       # Initial 100%-CRM warmup steps before activating student inference
-    crm_distill_dwell_steps: int = 15        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
+    crm_distill_dwell_steps: int = 30        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_async_teacher_crm: bool = True    # Overlap OSSP 3D Teacher CRM execution on a dedicated CUDA stream with host integration
     async_teacher_stride: int = 3            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1; default 3 for ~20 SYPD)
+    async_teacher_coldstart_updates: int = 1200  # Hold teacher stride=1 while grad_updates < threshold (0 disables gating)
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
     dust_emis_factor: float = 4.5e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
@@ -646,6 +647,18 @@ def resolve_effective_crm_distill_stride(cfg: AOBAConfig, nc: int) -> int:
         if int(nc) >= 64:
             st = min(st, max(1, (int(nc) + 3) // 4))
     return st
+
+
+def _resolve_effective_async_teacher_stride(cfg: AOBAConfig, crm_distill: Any) -> int:
+    """Return 1 during warmup/cold-start adaptation, else configured async_teacher_stride."""
+    if crm_distill is None:
+        return 1
+    if int(crm_distill.steps_seen) < int(crm_distill.warmup_steps):
+        return 1
+    cold_thr = max(int(getattr(cfg, "async_teacher_coldstart_updates", 0)), 0)
+    if cold_thr > 0 and int(crm_distill.grad_updates) < cold_thr:
+        return 1
+    return max(int(getattr(cfg, "async_teacher_stride", 1)), 1)
 
 
 def _student_rad_subcol_chunk(dev: torch.device) -> int:
@@ -3790,7 +3803,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 _m_loc = _mc[1]
             _sh_loc = _m_loc
 
-    _tea_str_h = max(int(getattr(model.cfg, "async_teacher_stride", 1)), 1)
+    _tea_str_h = _resolve_effective_async_teacher_stride(model.cfg, model.crm_distill)
     _tea_launch_idx = step_count_launch // _tea_str_h
     _sh_div_h = 2 if _tea_str_h >= 3 else max(4 // _tea_str_h, 1)
     _strat_t_full = _get_pool_strat_mask(pool, model.crm_distill, n_pool_act, t_idx.device)
@@ -4021,9 +4034,10 @@ def step_aoba_model(
     _pool_synced_this_step = True
     _rad_str_top = max(int(cfg.rad_stride), 1)
     _need_rad_top = (not model.rad_cache) or ("q_rad_sub" not in model.rad_cache) or ((model.step_count % _rad_str_top) == 0)
-    _async_tea_str = max(int(getattr(cfg, "async_teacher_stride", 1)), 1)
+    _async_tea_str_cfg = max(int(getattr(cfg, "async_teacher_stride", 1)), 1)
+    _async_tea_str = _resolve_effective_async_teacher_stride(cfg, model.crm_distill)
     _enable_async_tea = bool(getattr(cfg, "enable_async_teacher_crm", True))
-    _want_split_async = bool(_enable_async_tea or (_async_tea_str > 1) or (has_pool and can_use_cuda_graph(atmos.rho_d.device)))
+    _want_split_async = bool(_enable_async_tea or (_async_tea_str_cfg > 1) or (has_pool and can_use_cuda_graph(atmos.rho_d.device)))
     _in_wup_top = (model.crm_distill is None) or (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)
     _will_launch_tea = _in_wup_top or ((model.step_count % _async_tea_str) == 0)
     _pend_top = model.rad_cache.get("_pending_async_teacher")

@@ -3575,7 +3575,37 @@ def test_cohort_id_stride_mismatch_self_heals_crm_and_rad() -> None:
     assert int(rad_st.cohort_id.unique().numel()) == new_stride
 
 
+def test_async_teacher_coldstart_stride_gating() -> None:
+    """Verify cold-start gating holds shadow teacher stride=1 until grad_updates reaches threshold."""
+    from types import SimpleNamespace
+    from aoba.coupled_model import AOBAConfig, _resolve_effective_async_teacher_stride
+
+    cfg = AOBAConfig(async_teacher_stride=3, async_teacher_coldstart_updates=1200)
+    assert _resolve_effective_async_teacher_stride(cfg, None) == 1
+    assert _resolve_effective_async_teacher_stride(
+        cfg, SimpleNamespace(steps_seen=10, warmup_steps=24, grad_updates=5000)
+    ) == 1
+    assert _resolve_effective_async_teacher_stride(
+        cfg, SimpleNamespace(steps_seen=24, warmup_steps=24, grad_updates=0)
+    ) == 1
+    assert _resolve_effective_async_teacher_stride(
+        cfg, SimpleNamespace(steps_seen=100, warmup_steps=24, grad_updates=1199)
+    ) == 1
+    assert _resolve_effective_async_teacher_stride(
+        cfg, SimpleNamespace(steps_seen=100, warmup_steps=24, grad_updates=1200)
+    ) == 3
+
+    cfg_off = AOBAConfig(async_teacher_stride=3, async_teacher_coldstart_updates=0)
+    assert _resolve_effective_async_teacher_stride(
+        cfg_off, SimpleNamespace(steps_seen=24, warmup_steps=24, grad_updates=0)
+    ) == 3
+    assert _resolve_effective_async_teacher_stride(
+        cfg_off, SimpleNamespace(steps_seen=23, warmup_steps=24, grad_updates=0)
+    ) == 1
+
+
 if __name__ == "__main__":
+    test_async_teacher_coldstart_stride_gating()
     test_cohort_id_stride_mismatch_self_heals_crm_and_rad()
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()

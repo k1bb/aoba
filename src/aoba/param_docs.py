@@ -295,8 +295,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Initial warmup steps [-] for OSSP to populate the GPU replay buffer from the genuine CRM and pre-train the surrogate before activating full surrogate inference (default 24).",
     },
     "crm_distill_dwell_steps": {
-        "ja": "OSSP 教師ローテーション班の連続滞在ステップ数 [-]（既定 15）。48 以上（例：60〜240）にすると教師の 50% を全球層化永続アンカー列として固定し、RCE_large の対流自己組織化を長期連続発展させながら学習できる。",
-        "en": "Continuous teacher dwell steps [-] per rotating OSSP cohort (default 15). Values >= 48 (e.g., 60-240) activate a 50% globally stratified persistent anchor cohort so RCEMIP-class convective self-aggregation matures uninterrupted.",
+        "ja": "OSSP 教師ローテーション班の連続滞在ステップ数 [-]（既定 30）。48 以上（例：60〜240）にすると教師の 50% を全球層化永続アンカー列として固定し、RCE_large の対流自己組織化を長期連続発展させながら学習できる。",
+        "en": "Continuous teacher dwell steps [-] per rotating OSSP cohort (default 30). Values >= 48 (e.g., 60-240) activate a 50% globally stratified persistent anchor cohort so RCEMIP-class convective self-aggregation matures uninterrupted.",
     },
     "crm_distill_hidden_dim": {
         "ja": "OSSP CRM 代理ネットワーク（純粋密行列積 Residual Column MLP）の隠れ層幅 [-]（既定 256）。増やすと表現力が上がり、減らすと推論が高速化する。",
@@ -1398,11 +1398,12 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "nlc_s_ice_crit": {"ja": "夜光雲 (NLC) 雲量シグモイドの氷過飽和比臨界値 [-]（1.15）。", "en": "Ice-frost saturation ratio midpoint [-] (1.15) for noctilucent cloud fraction."},
 
     # =========================================================================
-    # [ossp] (3)
+    # [ossp] (4)
     # =========================================================================
     "crm_distill_closure_version": {"ja": "OSSP CRM 学習チェックポイント互換性を管理するクロージャ仕様バージョン番号 [-]。", "en": "Closure specification version integer [-] ensuring OSSP checkpoint semantic compatibility."},
     "enable_async_teacher_crm": {"ja": "ウォームアップ後に OSSP 教師 3D CRM 積分を専用 CUDA ストリーム上へ分離し、ホスト Student 推論・陸面・海洋と並列パイプライン実行する [-]（既定 true）。", "en": "Run post-warmup OSSP 3D Teacher CRM integration asynchronously on a dedicated CUDA stream overlapped with Student inference, surface, and ocean steps [-] (default true)."},
     "async_teacher_stride": {"ja": "ウォームアップ後の OSSP シャドウ教師 3D CRM 実行間隔（ホストステップ数、≥1; 既定 3）。", "en": "Host step interval (>=1, default 3) between post-warmup OSSP shadow 3D Teacher CRM updates."},
+    "async_teacher_coldstart_updates": {"ja": "OSSP コールドスタート時の 1:1 教師ケイデンス維持しきい値（grad_updates、≥0; 既定 1200）。crm_distill.grad_updates がこの値未満の間（新規開始や --reset-ossp 後の初期約 5 日間）はシャドウ教師 3D CRM をストライド 1（ホスト 1:1 刻み）で実行して教師ナッジ時計不一致による LWP 暴走を防ぎ、到達後に async_teacher_stride へ自動遷移する。0 で無効化。", "en": "Cold-start grad_updates threshold (>=0, default 1200) holding the OSSP shadow 3D Teacher CRM at 1:1 host cadence (stride 1) during early adaptation (cold start or --reset-ossp, roughly the first 5 days) to prevent clock-mismatch LWP amplification before seamlessly switching to async_teacher_stride. Set to 0 to disable gating."},
 
     # =========================================================================
     # [socioecon] (12)

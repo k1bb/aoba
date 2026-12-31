@@ -433,10 +433,9 @@ def evaluate_run(
         cal_idx = keep_idx[cal_local]
 
     if has_ogcm:
-        T3_o = np.asarray(g["ocn_temp"][:])[cal_idx]
-        if np.nanmean(T3_o[:, 0, :]) > 150.0:
-            T3_o = T3_o - 273.15
-        sst_m = T3_o[:, 0, :]
+        sst_m = np.asarray(g["ocn_temp"][:, 0, :])[cal_idx]
+        if np.nanmean(sst_m) > 150.0:
+            sst_m = sst_m - 273.15
         hbl_m = np.asarray(g["ocn_h_bl"][:])[cal_idx]
         wet_o = np.isfinite(sst_m[0]) & (np.nanmax(hbl_m, axis=0) > 0.1)
     else:
@@ -446,7 +445,6 @@ def evaluate_run(
             sst_m = t_sfc[cal_local]
         if np.nanmean(sst_m) > 150.0:
             sst_m = sst_m - 273.15
-        T3_o = sst_m[:, None, :]
         hbl_m = np.zeros_like(sst_m)
         wet_o = (np.asarray(g["surf_type"][:]) == 0) if "surf_type" in g else np.isfinite(sst_m[0])
 
@@ -641,12 +639,21 @@ def evaluate_run(
         print(f"  {rname:28s}: MOD={mv:6.2f} C  OBS={ov:6.2f} C  bias={mv-ov:+6.2f} C")
 
     wp_o = wet_o & (lat_o >= -5) & (lat_o <= 5) & (lon_o >= 120) & (lon_o <= 165)
-    if T3_o.shape[1] > 1:
-        Tp = np.nanmean(T3_o[:, :, wp_o], axis=(0, 2))
-        prof_str = " ".join(f"{z_t}m={Tp[int(np.argmin(np.abs(zo - z_t)))]:.2f}C" for z_t in [1, 50, 100, 150, 200, 300])
-        print(f"  WarmPool T(z)               : {prof_str}  (dT 1-200m={Tp[0]-Tp[int(np.argmin(np.abs(zo-200)))]:+.2f} C)")
+    if has_ogcm and len(zo) > 1:
+        wp_idx = np.flatnonzero(wp_o)
+        z_targets = [1, 50, 100, 150, 200, 300]
+        k_targets = [int(np.argmin(np.abs(zo - z_t))) for z_t in z_targets]
+        t_by_k: dict[int, float] = {}
+        for k_i in sorted(set(k_targets)):
+            tk = np.asarray(g["ocn_temp"][:, k_i, :])[cal_idx][:, wp_idx]
+            val = float(np.nanmean(tk))
+            if val > 150.0:
+                val -= 273.15
+            t_by_k[k_i] = val
+        prof_str = " ".join(f"{z_t}m={t_by_k[k_i]:.2f}C" for z_t, k_i in zip(z_targets, k_targets))
+        print(f"  WarmPool T(z)               : {prof_str}  (dT 1-200m={t_by_k[k_targets[0]]-t_by_k[k_targets[4]]:+.2f} C)")
     else:
-        print(f"  WarmPool SST (prescribed)   : {np.nanmean(T3_o[:, 0, wp_o]):.2f} C (no 3D OGCM)")
+        print(f"  WarmPool SST (prescribed)   : {np.nanmean(sst_m[:, wp_o]):.2f} C (no 3D OGCM)")
 
     wp_a = (lat_a >= -5) & (lat_a <= 5) & (lon_a >= 120) & (lon_a <= 160)
     ep_a = (lat_a >= -5) & (lat_a <= 5) & (lon_a >= 210) & (lon_a <= 270)

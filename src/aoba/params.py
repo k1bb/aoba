@@ -539,7 +539,11 @@ _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "enable_hesm_fisheries", "enable_hesm_livestock", "enable_bilateral_trade_minerals",
     "enable_hesm_urban",
 )
-_OSSP_CFG_KEYS: tuple[str, ...] = ("enable_async_teacher_crm", "async_teacher_stride")
+_OSSP_CFG_KEYS: tuple[str, ...] = (
+    "enable_async_teacher_crm",
+    "async_teacher_stride",
+    "async_teacher_coldstart_updates",
+)
 _OUTPUT_KEYS: tuple[str, ...] = tuple(OutputConfig.__dataclass_fields__.keys())
 
 
