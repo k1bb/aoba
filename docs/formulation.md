@@ -3172,7 +3172,7 @@ Horizontal velocity staggering is selected via `[forcing] ocean_grid_mode` (`src
 
 | `ocean_grid_mode` | Prognostic Velocity Variables | Coriolis & Pressure Discretization | Advantages & Considerations |
 | :--- | :--- | :--- | :--- |
-| `"bc"` *(default)* | C-grid edge normal `u_edge` + dual-vertex 3D tangent $\mathbf{u}_{\mathrm{vert,xyz}}$ | Coastal-exact $W_e$-adjoint $S_v$-normalized Lamb–Coriolis (`Cor_BC`), coastal-strait planetary fallback, Hodge–Helmholtz coupling, zero TRiSK weights | Exact energy neutrality at coasts and interiors; suppresses C-grid checkerboard and B-grid divergence noise while preserving coastal boundary currents. |
+| `"bc"` *(default)* | C-grid edge normal `u_edge` + dual-vertex 3D tangent $\mathbf{u}_{\mathrm{vert,xyz}}$ | Coastal-exact $W_e$-adjoint $S_v$-normalized Lamb–Coriolis (`Cor_BC`), coastal-strait planetary fallback, scale-aware divergence damping $a_{\mathrm{div}}$, Hodge–Helmholtz coupling, zero TRiSK weights | Exact energy neutrality at coasts and interiors; suppresses C-grid checkerboard and B-grid divergence noise while preserving coastal boundary currents. |
 | `"c"` | Edge-normal velocity `u_edge` | Energy-conserving thickness-weighted Ringler et al. (2010) TRiSK vorticity flux + divergence damping | Minimal memory footprint and exact mass/scalar alignment, but TRiSK stencil requires divergence damping to control Hollingsworth–Bernoulli modes. |
 | `"b"` | Dual-vertex 3D tangent $\mathbf{u}_{\mathrm{vert,xyz}}$ | Pointwise vertex Lamb–Coriolis + Moore–Penrose $\mathcal{R}_v$ PGF + Rhie–Chow edge stabilization + coastal drag | Clean geostrophic dispersion on coarse meshes; relies on Rhie–Chow pressure stabilization to suppress checkerboard modes. |
 
@@ -3251,7 +3251,7 @@ Vertical turbulent mixing closes the ocean boundary layer, interior shear instab
 
 $$
 \begin{aligned}
-S^2_{\mathrm{edge},c,k+1/2,i} &= \frac{2}{A_i}\sum_{e\in\mathcal{E}(i)} \frac{1}{2}d_{c,e} d_{v,e}\left(\frac{u_{k,e} - u_{k+1,e}}{\Delta z_{e,k+1/2}}\right)^2\mathrm{wet}_{e,k,e}\mathrm{wet}_{e,k+1,e}, \\
+S^2_{\mathrm{edge},c,k+1/2,i} &= \frac{1}{A_i}\sum_{e\in\mathcal{E}(i)} \frac{1}{2}d_{c,e} d_{v,e}\left(\frac{u_{k,e} - u_{k+1,e}}{\Delta z_{e,k+1/2}}\right)^2\mathrm{wet}_{e,k,e}\mathrm{wet}_{e,k+1,e}, \\
 \Delta V^2_{k,i} &= \max\!\left((u_{\mathrm{cell},k,i} - u_{\mathrm{cell},0,i})^2 + (v_{\mathrm{cell},k,i} - v_{\mathrm{cell},0,i})^2,\ \frac{1}{2}\left(\sum_{m=0}^{k-1}\sqrt{S^2_{m+1/2,i}}\,\Delta z_{c,m+1/2,i}\right)^2\right), \\
 \mathrm{Ri}_{b,k} &= \frac{\Delta b_k\,(z_{c,k} - z_{c,0})}{\Delta V^2_k + 2.1\sqrt{\max(N^2_{\mathrm{lvl},k}, 0)}\,z_{c,k}\,w_{s0,k} + 14.0\,(u_{*,o}^{\mathrm{KPP}})^2 + 10^{-10}}, \qquad \mathrm{Ri}_b(h_{\mathrm{BL}}) = 0.45, \\
 \zeta_{10} &= \operatorname{clamp}\!\left(\frac{5 h_{c,0}\kappa\max(B_0, 0)}{(u_{*,o}^{\mathrm{KPP}})^3 + 10^{-12}},\ 0,\ 6\right), \qquad f_{\mathrm{strat}} = \big(1 + 400\max(N^2_{1+1/2}, 0)\big)^{-1/2}, \\
@@ -3267,7 +3267,7 @@ $$
 \begin{aligned}
 w_s(\sigma) &= \begin{cases} \kappa\big((u_{*,o}^{\mathrm{KPP}})^3 + 16\kappa\sigma\max(-B_0, 0)h_{\mathrm{BL}}\big)^{1/3}, & B_0 \le 10^{-11} \\ \dfrac{\kappa\,u_{*,o}^{\mathrm{KPP}}}{1 + \operatorname{clamp}\!\big(5 z_{w,k+1}\kappa B_0 / ((u_{*,o}^{\mathrm{KPP}})^3 + 10^{-12}),\ 0,\ 4\big)}, & B_0 > 10^{-11} \end{cases}, \qquad G(\sigma) = \sigma(1 - \sigma)^2, \\
 K_{v,\mathrm{KPP}} &= \operatorname{clamp}\!\big(h_{\mathrm{BL}}\,w_s(\sigma)\,G(\sigma),\ 0,\ 0.10\big)\mathbb{I}(0 < \sigma < 1), \qquad F_{\mathrm{NL},\psi} = -6.33\,G(\sigma)\,\overline{w'\psi'}_0\,\mathbb{I}(B_0 < -10^{-11})\mathbb{I}(0 < \sigma < 1), \\
-K_{v,\mathrm{shear}}(\mathrm{Ri}_g) &= \nu_0\left[1 - \min\!\left(\frac{\max(\mathrm{Ri}_g, 0)}{0.70},\ 1\right)^2\right]^3 + \frac{1.8\times 10^{-3}}{\big(1 + 5\operatorname{clamp}(\mathrm{Ri}_g, 0, 10)\big)^2}, \\
+K_{v,\mathrm{shear}}(\mathrm{Ri}_g) &= \nu_0\left[1 - \min\!\left(\frac{\max(\mathrm{Ri}_g, 0)}{0.70},\ 1\right)^2\right]^3 + \frac{\nu_{\mathrm{PP}}}{\big(1 + 5\operatorname{clamp}(\mathrm{Ri}_g, 0, 10)\big)^2}, \\
 K_{v,\mathrm{bg}}(z) &= 1.5\times 10^{-5} + 0.75\times 10^{-5}\left[1 + \tanh\!\left(\frac{z - 2000}{800}\right)\right], \\
 E_{\mathrm{tide},i} &= E_0\operatorname{clamp}\!\left(\frac{|\nabla H|_i}{4\times 10^{-3}},\ 0,\ 4\right)^2\left[1 + 0.5\operatorname{clamp}\!\left(\frac{\sigma_{\mathrm{topo},i}}{250},\ 0,\ 4\right)\right]\operatorname{clamp}\!\left(\frac{H_i - 80}{220},\ 0.05,\ 1.0\right), \\
 K_{v,\mathrm{tide},i}(z) &= \operatorname{clamp}\!\left(\frac{\Gamma_{\mathrm{tide}} q_{\mathrm{tide}} E_{\mathrm{tide},i}}{\rho_0\max(N^2_i(z), 10^{-7})}\frac{e^{-\max(H_i - z, 0)/500}}{500\max(1 - e^{-H_i/500}, 10^{-2})},\ 0,\ 5\times 10^{-3}\right), \\
@@ -3275,17 +3275,19 @@ K_{v,\mathrm{tot}}(z) &= \max\!\big(K_{v,\mathrm{bg}}(z) + K_{v,\mathrm{tide}}(z
 \end{aligned} \tag{9.5}
 $$
 
-where $\mathrm{Ri}_g = N^2/(S^2 + 10^{-10})$ and $\overline{w'\psi'}_0 = (\psi_0^{\mathrm{post}} - \psi_0^{\mathrm{prev}})h_{0,\mathrm{eff}}/\Delta t$ are kinematic surface fluxes of temperature and salinity.
+where $\mathrm{Ri}_g = N^2/(S^2 + 10^{-10})$, $\nu_{\mathrm{PP}}$ (`kpp_pp_tail_nu0`, default $1.8\times 10^{-3}\ \mathrm{m^2\ s^{-1}}$; $0$ recovers Large et al., 1994 without the Pacanowski & Philander, 1981 interior shear tail), and $\overline{w'\psi'}_0 = (\psi_0^{\mathrm{post}} - \psi_0^{\mathrm{prev}})h_{0,\mathrm{eff}}/\Delta t$ are kinematic surface fluxes of temperature and salinity.
 
 #### 9.4.6 Eddy Parameterizations, Rotated Redi, 2-Substep $z^*$ Zalesak FCT, Deep Acceleration & Voronoi Edge-Cut AMOC/OHT
 
-Unresolved baroclinic instability flattens isopycnals via the Gent–McWilliams (1990) bolus overturning streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 550\ \mathrm{m^2\ s^{-1}}$), scaled simultaneously by the Visbeck et al. (1997) slope boost $f_{\mathrm{slope,GM}}$, Hallberg (2013) Rossby-radius attenuation $R_{\mathrm{GM},e}$ (with shallow-shelf taper), and Ferrari et al. (2008) quadratic boundary-layer taper of neutral slope $S_{x,k+1/2,e}$ ($|S_{\mathrm{raw}}| \le S_{\max} = 10^{-2}$). Within the boundary layer, Fox-Kemper et al. (2008, 2011) submesoscale mixed-layer eddies ($\Psi_{\mathrm{MLE}}$) add rapid restratification across surface density fronts, yielding total non-divergent bolus velocity $u_{\mathrm{GM},k,e}$ ($\Psi_{\mathrm{tot}}$ capped by $0.15\min(h_{e,k}, h_{e,k+1})$):
+Unresolved baroclinic instability flattens isopycnals via the Gent–McWilliams (1990) bolus overturning streamfunction $\Psi_{\mathrm{GM}}$ (`kappa_gm`), scaled simultaneously by the Visbeck et al. (1997) slope boost $f_{\mathrm{slope,GM}}$, Hallberg (2013) Rossby-radius attenuation $R_{\mathrm{GM},e}$ (with shallow-shelf taper), the smooth positive-definite Danabasoglu & McWilliams (1995, Eq. A.7) and Griffies (2004, Eq. 16.51) neutral-slope taper $t_{\mathrm{DM95}}$ (`gm_slope_taper_c` $= S_c = 0.004$, `gm_slope_taper_d` $= S_d = 0.001$), and the Ferrari et al. (2008, Eq. 29) quadratic boundary-layer taper on unclamped neutral slope $S_{\mathrm{unc},k+1/2,e}$. Tapering the Redi cross and diagonal components linearly by $t_{\mathrm{Redi}}$ and $t_{\mathrm{Redi}} S_{\mathrm{unc}}^2$ respectively keeps the rotated diffusion tensor positive semi-definite across steep fronts without triggering anti-diffusive vertical inversions. Within the boundary layer, Fox-Kemper et al. (2008, 2011) submesoscale mixed-layer eddies ($\Psi_{\mathrm{MLE}}$) add rapid restratification across surface density fronts, yielding total non-divergent bolus velocity $u_{\mathrm{GM},k,e}$ ($\Psi_{\mathrm{tot}}$ capped by $0.15\min(h_{e,k}, h_{e,k+1})$):
 
 $$
 \begin{aligned}
 c_{1,e} &= 2.2\sqrt{\operatorname{clamp}\!\left(\frac{H_e}{1500},\ 0.01,\ 1.0\right)}\left[0.65 + \frac{0.35}{1 + (|f_e|/8\times 10^{-5})^2}\right], \qquad L_{d,e} = \frac{c_{1,e}}{\max(|f_e|,\ \sqrt{2\beta_e c_{1,e}},\ 10^{-6})}, \\
-R_{\mathrm{GM},e} &= \frac{L_{d,e}^2}{L_{d,e}^2 + d_{c,e}^2}\operatorname{clamp}\!\left(\frac{H_e - 50}{200},\ 0.10,\ 1.0\right), \qquad S_{x,k+1/2,e} = S_{\mathrm{raw},k+1/2,e}\operatorname{clamp}\!\left(\frac{z_{w,k+1}}{\max(h_{\mathrm{BL},e}, 35)},\ 0,\ 1\right)^2, \\
-\Psi_{\mathrm{GM},k+1/2,e} &= \kappa_{\mathrm{GM}}\,R_{\mathrm{GM},e}\,f_{\mathrm{slope,GM}}(S_{\mathrm{raw}})\,S_{x,k+1/2,e}, \qquad f_{\mathrm{slope,GM}}(S_{\mathrm{raw}}) = 0.70 + 1.80\operatorname{clamp}\!\left(\frac{|S_{\mathrm{raw}}|}{0.0018},\ 0,\ 1\right), \\
+S_{\mathrm{unc},k+1/2,e} &= \operatorname{clamp}\!\left(\frac{-\overline{\partial_x\rho'}_e}{\max(\overline{\partial_z\rho_{\mathrm{local}}}_e,\,10^{-5})},\ -1,\ 1\right)\mathrm{wet}_{\mathrm{int},e}, \qquad t_{\mathrm{DM95},k+1/2,e} = \frac{1}{2}\left[1 + \tanh\!\left(\operatorname{clamp}\!\left(\frac{S_c - |S_{\mathrm{unc}}|}{S_d},\ -15,\ 15\right)\right)\right], \\
+t_{\mathrm{Redi},k+1/2,e} &= \operatorname{clamp}\!\left(\frac{z_{w,k+1}}{\max(h_{\mathrm{BL},e}, 35)},\ 0,\ 1\right)^2 t_{\mathrm{DM95},k+1/2,e}, \qquad S_{x,k+1/2,e} = t_{\mathrm{Redi},k+1/2,e}\,S_{\mathrm{unc},k+1/2,e}, \\
+S_{\mathrm{GM},k+1/2,e} &= \operatorname{clamp}\!\big(t_{\mathrm{DM95},k+1/2,e}\,S_{\mathrm{unc},k+1/2,e},\ -S_{\max},\ S_{\max}\big), \qquad R_{\mathrm{GM},e} = \frac{L_{d,e}^2}{L_{d,e}^2 + d_{c,e}^2}\operatorname{clamp}\!\left(\frac{H_e - 50}{200},\ 0.10,\ 1.0\right), \\
+\Psi_{\mathrm{GM},k+1/2,e} &= \kappa_{\mathrm{GM}}\,R_{\mathrm{GM},e}\,f_{\mathrm{slope,GM}}(S_{\mathrm{GM}})\,S_{\mathrm{GM},k+1/2,e}\,\operatorname{clamp}\!\left(\frac{z_{w,k+1}}{\operatorname{clamp}(0.5 h_{\mathrm{BL},e}, 30, 75)},\ 0,\ 1\right), \qquad f_{\mathrm{slope,GM}}(S_{\mathrm{GM}}) = 0.65 + 0.80\operatorname{clamp}\!\left(\frac{|S_{\mathrm{GM}}|}{0.0020},\ 0,\ 1\right), \\
 L_{f,e} &= \operatorname{clamp}\!\left(\frac{0.25}{\max(|f_e|, 10^{-6})},\ 1000,\ 15000\right), \qquad C_{\mathrm{FK},e} = 0.06\operatorname{clamp}\!\left(\frac{d_{c,e}}{L_{f,e}},\ 1.0,\ 8.0\right)\frac{|f_e|}{f_e^2 + (5\times 86400)^{-2}}, \\
 \Psi_{\mathrm{MLE},k+1/2,e} &= \operatorname{clamp}\!\left(C_{\mathrm{FK},e}\,h_{\mathrm{BL},e}^2\Big({-\frac{g}{\rho_0}}\frac{\rho'_{0,c_1} - \rho'_{0,c_0}}{d_{c,e}}\Big)(1 - \xi^2)\Big(1 + \frac{5}{21}\xi^2\Big),\ -2.5,\ 2.5\right)\mathbb{I}(|\xi| < 1), \\
 u_{\mathrm{GM},k,e} &= -\frac{\Psi_{\mathrm{tot},k+1/2,e} - \Psi_{\mathrm{tot},k-1/2,e}}{h_{e,k,e}}, \qquad K_{\mathrm{Redi},e} = \kappa_{\mathrm{Redi}}\big(0.15 + 0.85\,R_{\mathrm{GM},e}\big), \qquad (I + \Delta t\,\mathcal{L}_v)\Delta q = -\Delta t\,\mathcal{L}_v q'
@@ -3313,7 +3315,7 @@ $$
 F_{\mathrm{Redi},h,k,e} &= -K_{\mathrm{Redi},e}\,h_{e,k,e}\left(\partial_{x,e} q'_k + \overline{S_{x,e}\,\partial_z q'_e}^{\,z}_k\right)\mathrm{wet}_{e,k,e}, \\
 F_{v,\mathrm{cap},k+1/2,i} &= \frac{0.35\min(h^*_{k,i}, h^*_{k+1,i})\big(|q'_{k+1,i} - q'_{k,i}| + 0.5\big)}{\Delta t}, \\
 F_{\mathrm{Redi},v,k+1/2,i}^{\mathrm{cross}} &= \operatorname{clamp}\!\left(\frac{\kappa_{\mathrm{Redi}}}{A_i}\sum_{e\in\mathcal{E}(i)} w_{\mathrm{vor},e}\,S_{x,k+1/2,e}\,\frac{\partial_{x,e} q'_k + \partial_{x,e} q'_{k+1}}{2},\ -F_{v,\mathrm{cap}},\ F_{v,\mathrm{cap}}\right), \\
-K_{v,\mathrm{Redi},k+1/2,i} &= \frac{\kappa_{\mathrm{Redi}}}{A_i}\sum_{e\in\mathcal{E}(i)} w_{\mathrm{vor},e}\,S_{x,k+1/2,e}^2
+K_{v,\mathrm{Redi},k+1/2,i} &= \frac{\kappa_{\mathrm{Redi}}}{A_i}\sum_{e\in\mathcal{E}(i)} w_{\mathrm{vor},e}\,t_{\mathrm{Redi},k+1/2,e}\,S_{\mathrm{unc},k+1/2,e}^2
 \end{aligned} \tag{9.22}
 $$
 
