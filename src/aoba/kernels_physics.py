@@ -6242,7 +6242,7 @@ kernel void ogcm_kpp_vdiff_col(
     constant float4& f_p2           [[buffer(26)]],  // [tidal_kv_max, kappa_v_conv, a_v_mom, t_ref_eos]
     device const float* S_in        [[buffer(27)]],  // [nzo, nc]
     constant float4& f_p3           [[buffer(28)]],  // [s_ref_psu, eos_a0, eos_at, eos_az]
-    constant float4& f_p4           [[buffer(29)]],  // [eos_as, eos_b0, 0, 0]
+    constant float4& f_p4           [[buffer(29)]],  // [eos_as, eos_b0, kpp_pp_tail_nu0, 0]
     device const float* s2_edge_in  [[buffer(30)]],  // [nzo-1, nc] optional direct C-grid edge shear^2
     uint c                          [[thread_position_in_grid]]
 ) {
@@ -6446,7 +6446,8 @@ kernel void ogcm_kpp_vdiff_col(
         float ri_rat = clamp(ri_g / sh_ri0, 0.0f, 1.0f);
         float omr2 = 1.0f - ri_rat * ri_rat;
         float pp_d = 1.0f + 5.0f * clamp(ri_g, 0.0f, 10.0f);
-        float kv_shear = sh_nu0 * (omr2 * omr2 * omr2) + (1.8e-3f / (pp_d * pp_d));
+        float pp_nu0 = f_p4.z;
+        float kv_shear = sh_nu0 * (omr2 * omr2 * omr2) + (pp_nu0 / (pp_d * pp_d));
 
         float kv_tide = clamp(kv_tide_num[midx] / max(n2_m, 1.0e-7f), 0.0f, tide_max);
         float kv_tot = kv_bg[m] + kv_tide + kv_kpp + kv_shear;
@@ -16200,6 +16201,7 @@ def run_ogcm_kpp_vdiff_metal(
     eos_az: float,
     eos_as: float,
     eos_b0: float,
+    kpp_pp_tail_nu0: float = 1.8e-3,
     s2_edge_c: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     nzo, nc = T.shape
@@ -16227,7 +16229,7 @@ def run_ogcm_kpp_vdiff_metal(
         [float(tidal_kv_max), float(kappa_v_conv), float(a_v_mom), float(t_ref_eos)],
         S.contiguous(),
         [float(s_ref_psu), float(eos_a0), float(eos_at), float(eos_az)],
-        [float(eos_as), float(eos_b0), 0.0, 0.0],
+        [float(eos_as), float(eos_b0), float(kpp_pp_tail_nu0), 0.0],
         s2_buf,
         threads=_launch_1d_128(nc)[0], group_size=128,
     )

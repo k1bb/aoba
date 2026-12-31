@@ -248,6 +248,7 @@ KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coeffic
 KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
 SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]
 SHEAR_NU_0: float = 5.0e-3          # Peak interior shear diffusivity/viscosity at Ri -> 0 [m^2 s^-1]
+KPP_PP_TAIL_NU0: float = 1.8e-3     # Pacanowski & Philander (1981) interior shear tail diffusivity [m^2 s^-1] (0.0 = pure Large et al., 1994 KPP)
 TIDAL_E0_WM2: float = 3.5e-3        # Reference internal-tide energy flux over ridge slope (Simmons 2004) [W m^-2]
 TIDAL_SLOPE_REF: float = 4.0e-3     # Reference topographic slope |grad H| for tidal drag [-]
 TIDAL_ZETA_M: float = 500.0         # Vertical e-folding decay scale above seafloor [m]
@@ -985,7 +986,7 @@ def _ogcm_kpp_mixing_core(
     ri_g = n2_int / (s2_int + 1.0e-10)
     ri_ratio = torch.clamp(ri_g / SHEAR_RI_0, 0.0, 1.0)
     one_m_r2 = 1.0 - ri_ratio * ri_ratio
-    kv_pp_tail = 1.8e-3 / ((1.0 + 5.0 * torch.clamp(ri_g, min=0.0, max=10.0)) ** 2)
+    kv_pp_tail = KPP_PP_TAIL_NU0 / ((1.0 + 5.0 * torch.clamp(ri_g, min=0.0, max=10.0)) ** 2)
     kv_shear = (SHEAR_NU_0 * (one_m_r2 * one_m_r2 * one_m_r2) + kv_pp_tail) * wet_int_cf
 
     kv_tide = torch.clamp(kv_tide_num / torch.clamp(n2_int, min=1.0e-7), min=0.0, max=TIDAL_KV_MAX) * wet_int_cf
@@ -2193,7 +2194,7 @@ def _diagnose_kpp_and_vertical_mixing(
             h_col_kpp=cache["h_col_kpp"], h_col_safe=cache["h_col_safe"],
             f_abs=cache["f_abs"], kv_bg=cache["kv_bg"], kv_tide_num=kv_tide_in,
             kpp_ri_crit=KPP_RI_CRIT, kpp_kv_max=KPP_KV_MAX, kpp_cs_nl=KPP_CS_NONLOCAL,
-            shear_ri_0=SHEAR_RI_0, shear_nu_0=SHEAR_NU_0,
+            shear_ri_0=SHEAR_RI_0, shear_nu_0=SHEAR_NU_0, kpp_pp_tail_nu0=KPP_PP_TAIL_NU0,
             tidal_kv_max=TIDAL_KV_MAX, kappa_v_conv=KAPPA_V_CONV, a_v_mom=A_V_MOM,
             t_ref_eos=T_REF_EOS_K, s_ref_psu=S_REF_PSU,
             eos_a0=EOS_ALPHA0, eos_at=EOS_ALPHA_T, eos_az=EOS_ALPHA_Z, eos_as=EOS_ALPHA_S,

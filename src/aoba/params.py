@@ -281,6 +281,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "kpp_ri_crit": (_ogcm, "KPP_RI_CRIT"),
         "kpp_cs_nonlocal": (_ogcm, "KPP_CS_NONLOCAL"),
         "shear_nu_0": (_ogcm, "SHEAR_NU_0"),
+        "kpp_pp_tail_nu0": (_ogcm, "KPP_PP_TAIL_NU0"),
         "tidal_e0_wm2": (_ogcm, "TIDAL_E0_WM2"),
         "sw_pen_zeta2_m": (_ogcm, "SW_PEN_ZETA2_M"),
         "kappa_v_bg": (_ogcm, "KAPPA_V_BG"),
