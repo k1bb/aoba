@@ -3781,6 +3781,137 @@ def test_utls_wind_shear_preserved_at_init_and_zero_mixing_training() -> None:
         assert float((out_c["v"] - out_m["v"].cpu()).abs().max()) < 1.0e-5
 
 
+def test_select_teacher_indices_async_stride_no_accidental_anchor() -> None:
+    """Async teacher_stride multiplication on dwell_steps=30 must NOT lock 50% anchor slots."""
+    from aoba.crm_self_distill import init_crm_self_distill_state, select_teacher_indices
+
+    dev = torch.device("cpu")
+    nc, nz, st = 1200, 8, 100  # 12 teachers, 10 base + 2 OOD
+    state_30 = init_crm_self_distill_state(
+        n_cells=nc, nz=nz, device=dev, stride=st, warmup_steps=24, dwell_steps=30,
+        hidden_dim=32, replay_size=1024,
+    )
+    state_30.ema_val_rmse_thm = 0.2
+    state_30.steps_seen = 24
+    t0, _ = select_teacher_indices(state_30, allow_sparse_warmup=True, teacher_stride=3)
+    state_30.steps_seen = 24 + 90  # next rotation bucket at eff_dwell=30*3=90
+    t1, _ = select_teacher_indices(state_30, allow_sparse_warmup=True, teacher_stride=3)
+    # Without accidental anchor lock, all 10 base slots rotate cleanly to a disjoint cohort.
+    n_base = int(state_30.last_n_base)
+    assert n_base == 10
+    overlap_30 = set(t0[:n_base].tolist()) & set(t1[:n_base].tolist())
+    assert len(overlap_30) == 0, f"Unexpected anchor overlap at dwell=30, stride=3: {overlap_30}"
+
+    # With dwell_override=12 during cold-start, rotation advances every 12 steps without anchoring.
+    state_30.steps_seen = 24
+    tc0, _ = select_teacher_indices(state_30, allow_sparse_warmup=True, teacher_stride=1, dwell_override=12)
+    state_30.steps_seen = 24 + 12
+    tc1, _ = select_teacher_indices(state_30, allow_sparse_warmup=True, teacher_stride=1, dwell_override=12)
+    assert len(set(tc0[:n_base].tolist()) & set(tc1[:n_base].tolist())) == 0
+
+    # Base configured dwell_steps=48 retains 50% persistent multi-day anchor backbone.
+    state_48 = init_crm_self_distill_state(
+        n_cells=nc, nz=nz, device=dev, stride=st, warmup_steps=24, dwell_steps=48,
+        hidden_dim=32, replay_size=1024,
+    )
+    state_48.ema_val_rmse_thm = 0.2
+    state_48.steps_seen = 24
+    a0, _ = select_teacher_indices(state_48, allow_sparse_warmup=True, teacher_stride=1)
+    state_48.steps_seen = 24 + 48
+    a1, _ = select_teacher_indices(state_48, allow_sparse_warmup=True, teacher_stride=1)
+    overlap_48 = set(a0[:n_base].tolist()) & set(a1[:n_base].tolist())
+    assert len(overlap_48) == 6, f"Expected 6 persistent anchor slots (n_free//2) at dwell=48, got {len(overlap_48)}"
+
+
+def test_replay_coldstart_gating_rate_aware_ring_and_smooth_ramp() -> None:
+    """Verify rate-aware ~14-day ring_cap, cold-start reservoir gating, smooth ramp, and prompt cold-start training."""
+    from aoba.crm_self_distill import (
+        GPUReplayBuffer,
+        init_crm_self_distill_state,
+        train_student_online,
+    )
+
+    dev = torch.device("cpu")
+    nz = 8
+
+    # (a) Rate-aware ring_cap across stride=3414/async=3 vs stride=1280/async=1
+    st_sparse = init_crm_self_distill_state(
+        n_cells=40962, nz=nz, device=dev, stride=3414, warmup_steps=24, dwell_steps=30,
+        hidden_dim=32, replay_size=65536, dt_host=720.0, async_teacher_stride=3,
+    )
+    assert st_sparse.replay.ring_cap == 5040, f"Expected ring_cap=5040, got {st_sparse.replay.ring_cap}"
+    assert st_sparse.replay.res_cap == 65536 - 5040
+
+    st_dense = init_crm_self_distill_state(
+        n_cells=40962, nz=nz, device=dev, stride=1280, warmup_steps=24, dwell_steps=12,
+        hidden_dim=32, replay_size=65536, dt_host=720.0, async_teacher_stride=1,
+    )
+    assert st_dense.replay.ring_cap == 32768
+
+    # (b) allow_reservoir=False keeps res_size == 0 while populating FIFO ring
+    buf = GPUReplayBuffer(capacity=8192, nz=nz, device=dev, ring_cap=2048)
+    d_in = int(buf.d_in)
+
+    def _make_batch(b: int):
+        x = torch.zeros((b, d_in), device=dev)
+        cp = torch.zeros((b, 10, nz), device=dev)
+        cp[:, 0, :] = 1.0
+        cp[:, 1, :] = 200.0
+        cp[:, 2, :] = 0.95
+        cp[:, 3, :] = 300.0
+        cp[:, 4, :] = 5.0e-3
+        cs = torch.zeros((b, 7), device=dev)
+        cs[:, 0] = 290.0
+        tp = torch.zeros((b, 8, nz), device=dev)
+        tp[:, 0, :] = 300.0
+        tp[:, 1, :] = 5.0e-3
+        ts = torch.zeros((b, 3), device=dev)
+        return x, cp, cs, tp, ts
+
+    buf.push(*_make_batch(12), allow_reservoir=False)
+    assert buf.ring_size == 12
+    assert buf.res_size == 0
+    buf.push(*_make_batch(12), allow_reservoir=True)
+    assert buf.ring_size == 21
+    assert buf.res_size == 3
+
+    # (c) Smooth reservoir sampling ramp: 512/8192 = 6.25% at res_size=512; 50% at res_size>=4096
+    buf_r = GPUReplayBuffer(capacity=16384, nz=nz, device=dev, ring_cap=4096)
+    buf_r.ring_size = 4096
+    buf_r.res_size = 512
+    buf_r.x[:4096].fill_(1.0)
+    buf_r.x[buf_r.ring_cap : buf_r.ring_cap + 512].fill_(2.0)
+    n_res_small = int((buf_r.sample(256)[0][:, 0] == 2.0).sum().item())
+    assert 12 <= n_res_small <= 20, f"Expected ~16 (6.25%) reservoir samples, got {n_res_small}"
+
+    buf_r.res_size = 4096
+    buf_r.x[buf_r.ring_cap : buf_r.ring_cap + 4096].fill_(2.0)
+    n_res_full = int((buf_r.sample(256)[0][:, 0] == 2.0).sum().item())
+    assert n_res_full == 128, f"Expected 128 (50%) reservoir samples, got {n_res_full}"
+
+    # (d) Cold-start starts AdamW promptly at replay.size=192 and keeps training after warmup_steps=24
+    st_sparse.steps_seen = 16
+    st_sparse.grad_updates = 0
+    for _ in range(15):
+        train_student_online(
+            st_sparse, *_make_batch(12), dt=720.0, n_grad_steps=1, batch_size=32, allow_reservoir=False
+        )
+    assert st_sparse.replay.size == 180
+    assert st_sparse.grad_updates == 0
+    train_student_online(
+        st_sparse, *_make_batch(12), dt=720.0, n_grad_steps=1, batch_size=32, allow_reservoir=False
+    )
+    assert st_sparse.replay.size == 192
+    assert st_sparse.replay.res_size == 0
+    assert st_sparse.grad_updates >= 1, "Cold-start must unlock AdamW at replay.size=192"
+    g_prev = st_sparse.grad_updates
+    st_sparse.steps_seen = 24
+    train_student_online(
+        st_sparse, *_make_batch(12), dt=720.0, n_grad_steps=1, batch_size=32, allow_reservoir=False
+    )
+    assert st_sparse.grad_updates > g_prev, "Cold-start must keep training past warmup_steps without stalling until 2048"
+
+
 if __name__ == "__main__":
     test_utls_wind_shear_preserved_at_init_and_zero_mixing_training()
     test_implicit_momentum_mixing_conservation_inversion_and_gpu_parity()

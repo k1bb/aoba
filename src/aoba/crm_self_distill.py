@@ -1777,6 +1777,7 @@ class GPUReplayBuffer:
         *,
         ny: int = 1,
         nx: int = 1,
+        ring_cap: int | None = None,
     ) -> None:
         self.capacity = max(int(capacity), 1024)
         self.nz = int(nz)
@@ -1785,7 +1786,11 @@ class GPUReplayBuffer:
         self.ny_b = min(max(int(ny), 1), 32)
         self.nx_b = min(max(int(nx), 1), 32)
         self.has_spatial = (self.ny_b * self.nx_b) > 1
-        self.ring_cap = self.capacity // 2
+        half_cap = self.capacity // 2
+        if ring_cap is None:
+            self.ring_cap = half_cap
+        else:
+            self.ring_cap = max(min(int(ring_cap), half_cap), min(1024, half_cap))
         self.res_cap = self.capacity - self.ring_cap
         self.ring_size = 0
         self.res_size = 0
@@ -1833,6 +1838,7 @@ class GPUReplayBuffer:
         rc = int(self.ring_cap)
         out: dict[str, Any] = {
             "capacity": int(self.capacity),
+            "ring_cap": int(self.ring_cap),
             "nz": int(self.nz),
             "d_in": int(self.d_in),
             "ny_b": int(self.ny_b),
@@ -1931,6 +1937,7 @@ class GPUReplayBuffer:
         tgt_has_map: torch.Tensor | None = None,  # [B, 2]
         valid_mask: torch.Tensor | None = None,   # [B] bool mask excluding rolled-back/corrupted teachers
         strat_mask: torch.Tensor | None = None,   # [B] bool mask (True=spatially stratified, False=OOD outlier)
+        allow_reservoir: bool = True,             # False during cold-start so untrained transients stay in FIFO ring
     ) -> None:
         b = int(x.shape[0])
         if b == 0:
@@ -2044,7 +2051,12 @@ class GPUReplayBuffer:
             tm_f16 = tm_res.to(torch.float16)
 
         # 1. Insert 75% into rolling recency ring [0, ring_cap) via contiguous slices
-        n_ring = max(1, (3 * b) // 4)
+        #    During cold-start (allow_reservoir=False), route 100% to the FIFO ring so
+        #    untrained transient states never pollute the long-horizon reservoir.
+        if allow_reservoir:
+            n_ring = max(1, (3 * b) // 4)
+        else:
+            n_ring = b
         w0 = int(self.write_ptr)
         first_chunk = min(n_ring, self.ring_cap - w0)
         rem_chunk = n_ring - first_chunk
@@ -2077,7 +2089,7 @@ class GPUReplayBuffer:
 
         # 2. Insert 25% into long-horizon uniform reservoir [ring_cap, capacity)
         #    Strictly admit valid, spatially stratified columns so the long-term memory remains unbiased.
-        n_res = min(b - n_ring, self.res_cap)
+        n_res = min(b - n_ring, self.res_cap) if allow_reservoir else 0
         if n_res > 0 and self.res_cap > 0:
             if self.res_size < self.res_cap:
                 take = min(n_res, self.res_cap - self.res_size)
@@ -2145,15 +2157,26 @@ class GPUReplayBuffer:
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
         n = max(int(batch_size), 1)
         if self.res_size > 0 and self.ring_size > 0:
-            if self.ring_size < self.res_size:
-                n_ring_s = min(n // 2, self.ring_size)
+            # Smoothly ramp reservoir sampling fraction from 0 -> 0.5 as res_size grows to 4096
+            # so a small freshly populated reservoir is never oversampled at 50%.
+            res_frac = min(0.5, float(self.res_size) / 8192.0)
+            n_res_target = min(int(round(n * res_frac)), self.res_size)
+            if self.res_size >= 64 and n >= 4:
+                n_res_target = max(n_res_target, 1)
+            if self.ring_size < (n - n_res_target):
+                n_ring_s = self.ring_size
                 n_res_s = n - n_ring_s
             else:
-                n_res_s = min(n - n // 2, self.res_size)
+                n_res_s = n_res_target
                 n_ring_s = n - n_res_s
-            i1 = torch.randint(0, self.ring_size, (n_ring_s,), device=self.device)
-            i2 = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n_res_s,), device=self.device)
-            idx = torch.cat([i1, i2], dim=0)
+            if n_res_s > 0 and n_ring_s > 0:
+                i1 = torch.randint(0, self.ring_size, (n_ring_s,), device=self.device)
+                i2 = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n_res_s,), device=self.device)
+                idx = torch.cat([i1, i2], dim=0)
+            elif n_ring_s > 0:
+                idx = torch.randint(0, self.ring_size, (n,), device=self.device)
+            else:
+                idx = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n,), device=self.device)
         elif self.ring_size > 0:
             idx = torch.randint(0, self.ring_size, (n,), device=self.device)
         else:
@@ -2436,6 +2459,9 @@ def init_crm_self_distill_state(
     nx: int = 8,
     global_cell_ids: torch.Tensor | None = None,
     k_top_crm: int | None = None,
+    dt_host: float = 720.0,
+    async_teacher_stride: int = 1,
+    ring_cap: int | None = None,
 ) -> CRMSelfDistillState:
     """Initialize online self-distilling 2D/3D CRM student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
@@ -2445,7 +2471,23 @@ def init_crm_self_distill_state(
         p.requires_grad_(False)
     ema_net.eval()
     opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-4, betas=(0.5, 0.99))
-    replay = GPUReplayBuffer(capacity=replay_size, nz=nz, device=device, ny=ny, nx=nx)
+    cap_eff = max(int(replay_size), 1024)
+    if ring_cap is None:
+        # Derive recency ring capacity from teacher push rate for a ~14-day FIFO horizon
+        # across arbitrary glevel, teacher stride, async cadence, and host timestep.
+        n_teach_est = max(1, (int(n_cells) + st - 1) // st)
+        ring_per_step = min(max(1, (3 * n_teach_est) // 4), 96)
+        steps_per_day = max(86400.0 / max(float(dt_host), 1.0), 1.0)
+        pushes_per_day = ring_per_step * (steps_per_day / float(max(int(async_teacher_stride), 1)))
+        ring_cap_eff = max(
+            min(int(round(14.0 * pushes_per_day)), cap_eff // 2),
+            min(2048, cap_eff // 2),
+        )
+    else:
+        ring_cap_eff = int(ring_cap)
+    replay = GPUReplayBuffer(
+        capacity=replay_size, nz=nz, device=device, ny=ny, nx=nx, ring_cap=ring_cap_eff
+    )
     # Quasi-uniform spatial cohort hash across all latitudes/longitudes (coprime Knuth multiplier)
     if global_cell_ids is not None:
         cell_ids = global_cell_ids.to(device=device, dtype=torch.int64).reshape(-1)
@@ -2525,6 +2567,7 @@ def _select_hybrid_teacher_indices(
     cohort_members: list[torch.Tensor] | None = None,
     pinned_teacher_ids: torch.Tensor | None = None,
     state_ood_score: torch.Tensor | None = None,
+    enable_anchor: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Select `(teacher_idx, student_idx)` with optional persistent RCEMIP self-aggregation anchor.
 
@@ -2558,12 +2601,13 @@ def _select_hybrid_teacher_indices(
 
     n_free = max(n_teach - n_pin, 0)
     n_ood = max(1, n_free // 6) if (not in_warmup and n_free >= 4) else 0
+    use_anchor = (dwell_steps >= 48) if enable_anchor is None else bool(enable_anchor)
     if n_free == 0 and pin_ids is not None:
         base_sel = pin_ids
     elif in_warmup:
         # Fast stratified global sweep during sparse warmup while preserving persistent anchor slots
         dwell_w = max(warmup_steps // 4, 1)
-        if dwell_steps >= 48 and stride >= 3 and n_free >= 8:
+        if use_anchor and stride >= 3 and n_free >= 8:
             anchor_all = _filter_unpinned(_coh(0))
             n_anchor = min(int(anchor_all.numel()), max(n_free // 2, 1))
             anchor_sel = anchor_all[:n_anchor]
@@ -2576,7 +2620,7 @@ def _select_hybrid_teacher_indices(
             rot_idx = _filter_unpinned(_coh(active_cohort))
             dyn_sel = rot_idx[:min(int(rot_idx.numel()), n_free)]
         base_sel = torch.cat([pin_ids, dyn_sel], dim=0) if (pin_ids is not None and int(dyn_sel.numel()) > 0) else (pin_ids if pin_ids is not None else dyn_sel)
-    elif dwell_steps >= 48 and stride >= 3 and n_free >= 8:
+    elif use_anchor and stride >= 3 and n_free >= 8:
         # Slowly rotating multi-day anchor backbone (8 * dwell_steps >= 480 steps = 4 days at dt=720 s)
         # preserves multi-day convective self-aggregation memory while rotating uniformly across all
         # cohorts so zero ocean/land/sea-ice cells ever suffer permanent surface-flux imprinting.
@@ -2639,6 +2683,7 @@ def select_teacher_indices(
     allow_sparse_warmup: bool = False,
     state_ood_score: torch.Tensor | None = None,
     teacher_stride: int = 1,
+    dwell_override: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Return `(teacher_idx, student_idx)` or `None` during dense warmup (100% genuine 2D/3D CRM).
 
@@ -2652,18 +2697,22 @@ def select_teacher_indices(
     if (not in_warmup) and (not allow_sparse_warmup) and state.ema_val_rmse_thm > 1.5:
         return None
     ts_eff = max(int(teacher_stride), 1)
-    eff_dwell = state.dwell_steps * ts_eff
+    base_dwell = max(int(dwell_override), 1) if dwell_override is not None else state.dwell_steps
+    eff_dwell = base_dwell * ts_eff
     eff_ood_dwell = max(min(eff_dwell, 6 * ts_eff), 1)
+    # Gate 50% persistent anchor on base configured dwell_steps (never async stride multiplication
+    # or temporary cold-start dwell sweeps).
+    use_anchor = (state.dwell_steps >= 48) and (dwell_override is None)
     pin_t = getattr(state, "pinned_teacher_ids", None)
     pin_key = (int(pin_t.data_ptr()), int(pin_t.numel())) if pin_t is not None else None
     if in_warmup:
         dwell_w = max(state.warmup_steps // 4, 1)
-        bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup, pin_key)
-        dwell_for_sel = state.dwell_steps
+        bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup, pin_key, use_anchor)
+        dwell_for_sel = base_dwell
     else:
         coh_bucket = (state.steps_seen - state.warmup_steps) // eff_dwell
         ood_bucket = (state.steps_seen - state.warmup_steps) // eff_ood_dwell
-        bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup, pin_key, ts_eff)
+        bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup, pin_key, ts_eff, base_dwell)
         dwell_for_sel = eff_dwell
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
@@ -2676,6 +2725,7 @@ def select_teacher_indices(
         cohort_members=members,
         pinned_teacher_ids=pin_t,
         state_ood_score=state_ood_score,
+        enable_anchor=use_anchor,
     )
     if res is not None:
         n_t_sel = int(res[0].numel())
@@ -3192,6 +3242,7 @@ def train_student_online(
     batch_size: int = 512,
     valid_mask: torch.Tensor | None = None,
     strat_mask: torch.Tensor | None = None,
+    allow_reservoir: bool = True,
 ) -> None:
     """Push fresh teacher CRM pairs to GPU replay buffer and execute online AdamW updates."""
     b_fresh = int(x_fresh.shape[0])
@@ -3206,16 +3257,27 @@ def train_student_online(
     state.replay.push(
         x_fresh, ctx_p_fresh, ctx_s_fresh, tgt_p_fresh, tgt_s_fresh,
         sub_maps=sub_maps_fresh, tgt_maps=tgt_maps_fresh, tgt_has_map=tgt_has_map_fresh,
-        valid_mask=valid_f, strat_mask=strat_f,
+        valid_mask=valid_f, strat_mask=strat_f, allow_reservoir=allow_reservoir,
     )
-    # On restart resume (`steps_seen >= warmup_steps`), refill the empty GPU replay buffer with
-    # globally diverse teacher samples before running AdamW updates on pretrained weights.
-    if state.steps_seen >= state.warmup_steps and state.replay.capacity >= 4096:
+    # On restart resume (pretrained weights well past warmup), refill the empty GPU replay buffer
+    # with globally diverse teacher samples before running AdamW updates. During cold start
+    # (within the first 3 days of warmup/cold-start, or grad_updates == 0), start training promptly
+    # once a modest initial batch is collected so the untrained student never runs uncalibrated for days.
+    if (
+        state.steps_seen >= state.warmup_steps + 360
+        and state.grad_updates > 0
+        and state.replay.capacity >= 4096
+    ):
         min_replay = 1024 if b_fresh <= 8 else 2048
     else:
         min_replay = 64
-    if state.steps_seen < state.warmup_steps and state.replay.capacity >= 16384 and state.n_cells >= 10240 and b_fresh <= 64:
-        min_replay = max(min_replay, 512 if (state.grad_updates == 0 and b_fresh <= 32) else 1024)
+    if (
+        state.steps_seen < state.warmup_steps + 360
+        and state.replay.capacity >= 16384
+        and state.n_cells >= 10240
+        and b_fresh <= 64
+    ):
+        min_replay = max(min_replay, 192 if state.grad_updates == 0 else 64)
     ovr = int(getattr(state, "min_replay_override", 0))
     if ovr > 0:
         min_replay = min(max(ovr, 64), max(int(state.replay.capacity) // 2, 64))
@@ -4825,6 +4887,7 @@ class GPURadReplayBuffer:
         rc = int(self.ring_cap)
         return {
             "capacity": int(self.capacity),
+            "ring_cap": int(self.ring_cap),
             "nz": int(self.nz),
             "d_in": int(self.d_in),
             "ring_size": r0,
@@ -5010,15 +5073,26 @@ class GPURadReplayBuffer:
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
         n = max(int(batch_size), 1)
         if self.res_size > 0 and self.ring_size > 0:
-            if self.ring_size < self.res_size:
-                n_ring_s = min(n // 2, self.ring_size)
+            # Smoothly ramp reservoir sampling fraction from 0 -> 0.5 as res_size grows to 4096
+            # so a small freshly populated reservoir is never oversampled at 50%.
+            res_frac = min(0.5, float(self.res_size) / 8192.0)
+            n_res_target = min(int(round(n * res_frac)), self.res_size)
+            if self.res_size >= 64 and n >= 4:
+                n_res_target = max(n_res_target, 1)
+            if self.ring_size < (n - n_res_target):
+                n_ring_s = self.ring_size
                 n_res_s = n - n_ring_s
             else:
-                n_res_s = min(n - n // 2, self.res_size)
+                n_res_s = n_res_target
                 n_ring_s = n - n_res_s
-            i1 = torch.randint(0, self.ring_size, (n_ring_s,), device=self.device)
-            i2 = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n_res_s,), device=self.device)
-            idx = torch.cat([i1, i2], dim=0)
+            if n_res_s > 0 and n_ring_s > 0:
+                i1 = torch.randint(0, self.ring_size, (n_ring_s,), device=self.device)
+                i2 = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n_res_s,), device=self.device)
+                idx = torch.cat([i1, i2], dim=0)
+            elif n_ring_s > 0:
+                idx = torch.randint(0, self.ring_size, (n,), device=self.device)
+            else:
+                idx = torch.randint(self.ring_cap, self.ring_cap + self.res_size, (n,), device=self.device)
         elif self.ring_size > 0:
             idx = torch.randint(0, self.ring_size, (n,), device=self.device)
         else:

@@ -662,6 +662,14 @@ def _resolve_effective_async_teacher_stride(cfg: AOBAConfig, crm_distill: Any) -
     return max(int(getattr(cfg, "async_teacher_stride", 1)), 1)
 
 
+def _in_crm_coldstart(cfg: AOBAConfig, crm_distill: Any) -> bool:
+    """Return True while CRM student is inside its cold-start adaptation window."""
+    if crm_distill is None:
+        return True
+    cold_thr = max(int(getattr(cfg, "async_teacher_coldstart_updates", 0)), 0)
+    return cold_thr > 0 and int(crm_distill.grad_updates) < cold_thr
+
+
 def _student_rad_subcol_chunk(dev: torch.device) -> int:
     """Return student radiation subcolumn batch limit (single batch on >=15 GB GPUs)."""
     if dev.type == "mps":
@@ -2629,6 +2637,8 @@ def init_aoba_model(
             replay_size=int(cfg.crm_distill_replay_size),
             ny=ny_t,
             nx=nx_t,
+            dt_host=float(cfg.dt_host),
+            async_teacher_stride=max(int(getattr(cfg, "async_teacher_stride", 1)), 1),
         )
         if use_pool:
             st_eff = max(st_eff_init, 2)
@@ -3900,6 +3910,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
     else:
         n_cgrad = 2
     if not _skip_immature_all:
+        _allow_res_h = not _in_crm_coldstart(model.cfg, model.crm_distill)
         if _m_loc is not None:
             train_student_online(
                 model.crm_distill,
@@ -3915,6 +3926,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 tgt_has_map_fresh=(has_map_t.index_select(0, _m_loc) if has_map_t is not None else None),
                 valid_mask=ok_t_post.index_select(0, _m_loc),
                 strat_mask=(_strat_t_full.index_select(0, _m_loc) if _strat_t_full is not None else None),
+                allow_reservoir=_allow_res_h,
             )
         else:
             train_student_online(
@@ -3925,6 +3937,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 tgt_has_map_fresh=has_map_t,
                 valid_mask=ok_t_post,
                 strat_mask=_strat_t_full,
+                allow_reservoir=_allow_res_h,
             )
 
     if k_top_crm_sp is not None:
@@ -4078,6 +4091,8 @@ def step_aoba_model(
                 ny=ny_t,
                 nx=nx_t,
                 k_top_crm=model.rad_cache.get("_k_top_crm_sp"),
+                dt_host=float(cfg.dt_host),
+                async_teacher_stride=max(int(getattr(cfg, "async_teacher_stride", 1)), 1),
             )
 
         def _sync_pool_now_impl() -> tuple[torch.Tensor, torch.Tensor, int]:
@@ -4089,11 +4104,17 @@ def step_aoba_model(
                 * atmos.dz_c[:_kl_s]
                 * (torch.clamp(atmos.q_c[:_kl_s], min=0.0) + torch.clamp(atmos.q_i[:_kl_s], min=0.0))
             ).sum(dim=0)
+            _cold_dwell = (
+                min(int(model.crm_distill.dwell_steps), 12)
+                if ((not _in_wup_top) and _in_crm_coldstart(cfg, model.crm_distill))
+                else None
+            )
             pool_sel = select_teacher_indices(
                 model.crm_distill,
                 allow_sparse_warmup=True,
                 state_ood_score=_cwp_ood,
                 teacher_stride=(1 if _in_wup_top else _async_tea_str),
+                dwell_override=_cold_dwell,
             )
             assert pool_sel is not None
             t_raw_pool, s_sel = pool_sel
@@ -9079,6 +9100,8 @@ def step_aoba_model(
                 ny=ny_t,
                 nx=nx_t,
                 k_top_crm=model.rad_cache.get("_k_top_crm_sp"),
+                dt_host=float(cfg.dt_host),
+                async_teacher_stride=max(int(getattr(cfg, "async_teacher_stride", 1)), 1),
             )
         _can_super_ossp_t = (
             use_distill
@@ -11301,6 +11324,7 @@ def step_aoba_model(
                     pass
                 elif _m_loc is not None:
                     _tr_t = t_idx.index_select(0, _m_loc)
+                    _allow_res_s = not _in_crm_coldstart(cfg, model.crm_distill)
                     train_student_online(
                         model.crm_distill,
                         x_train_t.index_select(0, _m_loc),
@@ -11315,6 +11339,7 @@ def step_aoba_model(
                         tgt_has_map_fresh=(has_map_t.index_select(0, _m_loc) if has_map_t is not None else None),
                         valid_mask=(ok_t_post.index_select(0, _m_loc) if ok_t_post is not None else None),
                         strat_mask=(_strat_t_full.index_select(0, _m_loc) if _strat_t_full is not None else None),
+                        allow_reservoir=_allow_res_s,
                     )
                 else:
                     train_student_online(
@@ -11325,6 +11350,7 @@ def step_aoba_model(
                         tgt_has_map_fresh=has_map_t,
                         valid_mask=ok_t_post,
                         strat_mask=_strat_t_full,
+                        allow_reservoir=(not _in_crm_coldstart(cfg, model.crm_distill)),
                     )
 
                 if k_top_crm_sp is not None:
@@ -12411,6 +12437,7 @@ def step_aoba_model(
                 sub_maps_fresh=(sub_maps_all_sd[w_idx] if sub_maps_all_sd is not None else None),
                 tgt_maps_fresh=tgt_maps_w,
                 tgt_has_map_fresh=has_map_w,
+                allow_reservoir=(not _in_crm_coldstart(cfg, model.crm_distill)),
             )
             model.crm_distill.teacher_frac_last = 1.0
             model.crm_distill.steps_seen += 1
