@@ -64,8 +64,8 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 74
-    assert _N_PROF_OUT == 12
+    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert _N_PROF_OUT == 10
 
     dt = 720.0
     rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1 = _build_cold_mixed_column()
@@ -363,10 +363,10 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
     assert lwp_end < 500.0, f"LWP runaway detected: {lwp_end:.1f} g/m^2"
 
 
-def test_closure_v74_per_level_evap_fsed_and_second_law_eddy() -> None:
-    """Verify v74 Second-Law down-gradient h_eddy (zero up-gradient heat pump), per-level eta_evap, per-level f_sed, and 12-ch conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 74
-    assert _N_PROF_OUT == 12
+def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
+    """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert _N_PROF_OUT == 10
     dt = 720.0
     nz, nc = 6, 2
     rho = torch.tensor([[1.15], [1.05], [0.95], [0.85], [0.75], [0.65]]).expand(nz, nc).contiguous()
@@ -402,8 +402,7 @@ def test_closure_v74_per_level_evap_fsed_and_second_law_eddy() -> None:
 
     # 1. Second-Law invariant: zero up-gradient sensible heat pump when th_l0[0] < th_l0[1] (even with can_ascend==True),
     #    while superadiabatic th_l0[0] > th_l0[1] activates down-gradient h_eddy conserving enthalpy.
-    rp_lo = torch.full((nc, 12, nz), -10.0)
-    rp_lo[:, 11, :] = 0.0
+    rp_lo = torch.full((nc, 10, nz), -10.0)
     rp_hi = rp_lo.clone()
     rp_hi[:, 0, 0] = 6.0  # activate h_eddy at interface 0->1
     rs = torch.full((nc, 3), -8.0)
@@ -419,43 +418,25 @@ def test_closure_v74_per_level_evap_fsed_and_second_law_eddy() -> None:
     _, h_hi, _, _ = _total_water_enthalpy_momentum(out_hi, rho, dz, ex, dt)
     assert torch.allclose(h_hi, h_lo, rtol=1.0e-4, atol=5.0e1)
 
-    # 2. Per-level eta_evap (rp[10]): raising k=0 evaporates more at k=0 without altering aloft k=3
-    qp_ev = torch.tensor([[1.0e-4], [1.0e-4], [1.0e-4], [2.0e-4], [2.0e-4], [0.0]]).expand(nz, nc).contiguous()
-    rp_ev0 = torch.full((nc, 12, nz), -8.0)
-    rp_ev0[:, 10, :] = -6.0
-    rp_ev0[:, 11, :] = 0.0
-    rp_ev1 = rp_ev0.clone()
-    rp_ev1[:, 10, 0] = 6.0  # strong sub-cloud evaporation at k=0 only
-    rs_ev = torch.tensor([[2.0, -2.0, 0.0], [2.0, -2.0, 0.0]])
+    # 2. Column-uniform f_sed = sigmoid(raw_scal[:, 0]): aloft q_p drains identically across levels (no aloft q_p trapping).
+    qp_unif = torch.full((nz, nc), 2.0e-4)
+    rp_fs = torch.full((nc, 10, nz), -10.0)
+    rs_fs = torch.tensor([[0.0, -2.0, 0.0], [1.5, -2.0, 0.0]])  # sigmoid(0)=0.5, sigmoid(1.5)~0.8176
+    out_fs = apply_exact_conservation_closure(rp_fs, rs_fs, rho, dz, ex, tsfc, thm0, qv0, qp_unif, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
+    exp_0 = 2.0e-4 * (1.0 - float(torch.sigmoid(rs_fs[0, 0])))
+    exp_1 = 2.0e-4 * (1.0 - float(torch.sigmoid(rs_fs[1, 0])))
+    assert torch.allclose(out_fs["q_p"][:, 0], torch.full((nz,), exp_0), rtol=1.0e-5, atol=1.0e-7)
+    assert torch.allclose(out_fs["q_p"][:, 1], torch.full((nz,), exp_1), rtol=1.0e-5, atol=1.0e-7)
 
-    out_ev0 = apply_exact_conservation_closure(rp_ev0, rs_ev, rho, dz, ex, tsfc, thm0, qv0, qp_ev, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
-    out_ev1 = apply_exact_conservation_closure(rp_ev1, rs_ev, rho, dz, ex, tsfc, thm0, qv0, qp_ev, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
-    assert float(out_ev1["q_v"][0, 0] - out_ev0["q_v"][0, 0]) > 5.0e-5
-    assert torch.allclose(out_ev1["q_v"][3:, 0], out_ev0["q_v"][3:, 0], atol=1.0e-7)
-
-    # 3. Per-level f_sed offset (rp[11]): raising k=0 vs k=5 drains q_p independently
-    rp_fs0 = torch.full((nc, 12, nz), -8.0)
-    rp_fs0[:, 10, :] = -10.0
-    rp_fs0[:, 11, :] = 0.0
-    rp_fs_lo = rp_fs0.clone()
-    rp_fs_lo[:, 11, 0] = 6.0
-    rp_fs_hi = rp_fs0.clone()
-    rp_fs_hi[:, 11, 4] = 6.0
-    rs_fs = torch.tensor([[0.0, -2.0, 0.0], [0.0, -2.0, 0.0]])
-    out_fs_lo = apply_exact_conservation_closure(rp_fs_lo, rs_fs, rho, dz, ex, tsfc, thm0, qv0, qp_ev, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
-    out_fs_hi = apply_exact_conservation_closure(rp_fs_hi, rs_fs, rho, dz, ex, tsfc, thm0, qv0, qp_ev, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
-    assert float(out_fs_lo["q_p"][0, 0]) < 0.05 * float(out_fs_hi["q_p"][0, 0])
-    assert float(out_fs_hi["q_p"][4, 0]) < 0.05 * float(out_fs_lo["q_p"][4, 0])
-
-    # 4. Exact water, enthalpy, and momentum conservation on randomized 12-ch inputs + GPU parity
-    torch.manual_seed(73)
-    rp_rnd = torch.randn((nc, 12, nz)) * 2.0
+    # 3. Exact water, enthalpy, and momentum conservation on randomized 10-ch inputs + GPU parity
+    torch.manual_seed(75)
+    rp_rnd = torch.randn((nc, 10, nz)) * 2.0
     rs_rnd = torch.randn((nc, 3)) * 1.5
     u_sh = torch.linspace(-4.0, 8.0, nz).unsqueeze(1).expand(nz, nc).contiguous()
     v_sh = torch.linspace(3.0, -3.0, nz).unsqueeze(1).expand(nz, nc).contiguous()
-    out_c = apply_exact_conservation_closure(rp_rnd, rs_rnd, rho, dz, ex, tsfc, thm0, qv0, qp_ev, qc0, qi0, u_sh, v_sh, z1, z1, z1, z1, dt, want_flux=True)
-    w_in = (dm * (qv0 + qp_ev)).sum(dim=0)
-    h_in = (dm * (C.CP_D * t_env - C.L_V0 * qp_ev)).sum(dim=0)
+    out_c = apply_exact_conservation_closure(rp_rnd, rs_rnd, rho, dz, ex, tsfc, thm0, qv0, qp_unif, qc0, qi0, u_sh, v_sh, z1, z1, z1, z1, dt, want_flux=True)
+    w_in = (dm * (qv0 + qp_unif)).sum(dim=0)
+    h_in = (dm * (C.CP_D * t_env - C.L_V0 * qp_unif)).sum(dim=0)
     w_out, h_out, u_out, v_out = _total_water_enthalpy_momentum(out_c, rho, dz, ex, dt)
     assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
     assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=5.0e1)
@@ -464,9 +445,9 @@ def test_closure_v74_per_level_evap_fsed_and_second_law_eddy() -> None:
 
     if torch.cuda.is_available() or torch.backends.mps.is_available():
         dev = torch.device("cuda" if torch.cuda.is_available() else "mps")
-        rp_b = torch.randn((nc, 12, nz)) * 2.0
+        rp_b = torch.randn((nc, 10, nz)) * 2.0
         rs_b = torch.randn((nc, 3)) * 1.5
-        p_mean_soa = torch.empty((12, nz, nc), device=dev, dtype=torch.float32)
+        p_mean_soa = torch.empty((10, nz, nc), device=dev, dtype=torch.float32)
         s_mean = torch.empty((nc, 3), device=dev, dtype=torch.float32)
         unc_out = torch.empty((nc,), device=dev, dtype=torch.float32)
         dispatch_crm_ens_mean_unc_transpose_metal(
@@ -478,7 +459,7 @@ def test_closure_v74_per_level_evap_fsed_and_second_law_eddy() -> None:
             raw_prof=p_mean_soa, raw_scal=s_mean,
             rho_d=rho.to(dev), dz_c=dz.to(dev), exner=ex.to(dev), temp_sfc=tsfc.to(dev),
             thm_post_ls=thm0.to(dev), qn_post_ls=qv0.to(dev),
-            qp_pre=qp_ev.to(dev), qc_pre=qc0.to(dev), qi_pre=qi0.to(dev),
+            qp_pre=qp_unif.to(dev), qc_pre=qc0.to(dev), qi_pre=qi0.to(dev),
             u_pre=u_sh.to(dev), v_pre=v_sh.to(dev),
             shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev),
             dt=dt, is_soa=True, want_flux=True,

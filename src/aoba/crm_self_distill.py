@@ -151,11 +151,11 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 74  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 75  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
-_N_PROF_OUT = 12     # (0:d_temp_raw, 1:d_qn_raw, 2:d_qp_raw, 3:logit_fc, 4:logit_fi, 5:d_u_raw, 6:d_v_raw, 7:logit_fcld, 8:raw_c_sed_i, 9:logit_fout_plume, 10:logit_eta_evap, 11:logit_f_sed_offset)
+_N_PROF_OUT = 10     # (0:d_temp_raw, 1:d_qn_raw, 2:d_qp_raw, 3:logit_fc, 4:logit_fi, 5:d_u_raw, 6:d_v_raw, 7:logit_fcld, 8:raw_c_sed_i, 9:logit_fout_plume)
 _N_SCAL_OUT = 3      # (raw_ptot_frac, logit_fsnow, logit_fprec)
 
 
@@ -652,7 +652,7 @@ def _solve_ice_sedimentation_blelloch(
 
 
 def apply_exact_conservation_closure(
-    raw_prof: torch.Tensor,      # [N, 12, nz]
+    raw_prof: torch.Tensor,      # [N, 10, nz]
     raw_scal: torch.Tensor,      # [N, 3]
     rho_d: torch.Tensor,         # [nz, N]
     dz_c: torch.Tensor,          # [nz, N]
@@ -766,7 +766,7 @@ def apply_exact_conservation_closure(
     else:
         raw_prof_act = raw_prof
 
-    rp = raw_prof_act.permute(1, 2, 0).contiguous()  # [12, kl, N_out]
+    rp = raw_prof_act.permute(1, 2, 0).contiguous()  # [10, kl, N_out]
     nz_c = kl
     dm = torch.clamp(rho_d * dz_c, min=1.0e-6)
     ex_safe = torch.clamp(exner, min=0.005)
@@ -799,11 +799,7 @@ def apply_exact_conservation_closure(
         return qs, om, l_eff, gamma
 
     f_sed_col = torch.sigmoid(raw_scal[:, 0])
-    f_sed = (
-        torch.sigmoid(raw_scal[:, 0].unsqueeze(0) + rp[11])
-        if int(rp.shape[0]) >= 12
-        else f_sed_col.unsqueeze(0)
-    )
+    f_sed = f_sed_col.unsqueeze(0)
     q_tot_0 = torch.clamp(qn0[0:1] + (evap * dt).unsqueeze(0) / torch.clamp(dm[0:1], min=1.0e-6), min=0.0)
     q_tot = torch.cat([q_tot_0, qn0[1:]], dim=0) if nz_c > 1 else q_tot_0
 
@@ -1032,11 +1028,7 @@ def apply_exact_conservation_closure(
     f_cld_pred = f_cld_cap_fin * torch.sigmoid(rp[7])
 
     # Top-down wet-bulb evaporation & Stefan melting
-    eta_evap = (
-        torch.sigmoid(rp[10])
-        if int(rp.shape[0]) >= 11
-        else torch.sigmoid(rp[0, kl - 1]).unsqueeze(0)
-    )
+    eta_evap = torch.sigmoid(rp[0, kl - 1]).unsqueeze(0)
     w_evap = eta_evap * (1.0 - f_cld_pred.detach()) * w_wb_rem
 
     if can_use_autograd_metal(p_fall) and not dm.requires_grad:
@@ -1598,8 +1590,6 @@ class CRMSelfDistillNet(nn.Module):
                 head.bias[5 * self.nz : 7 * self.nz].fill_(-5.0)
                 head.bias[7 * self.nz : 8 * self.nz].fill_(-1.0)
                 head.bias[8 * self.nz : 9 * self.nz].fill_(-2.0)
-                head.bias[10 * self.nz : 11 * self.nz].fill_(-1.5)
-                head.bias[11 * self.nz : 12 * self.nz].fill_(0.0)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         h = F.silu(self.in_proj(x))
