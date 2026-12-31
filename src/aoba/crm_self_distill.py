@@ -3160,7 +3160,7 @@ def train_student_online(
     else:
         min_replay = 64
     if state.steps_seen < state.warmup_steps and state.replay.capacity >= 16384 and state.n_cells >= 10240 and b_fresh <= 64:
-        min_replay = max(min_replay, 1024)
+        min_replay = max(min_replay, 512 if (state.grad_updates == 0 and b_fresh <= 32) else 1024)
     ovr = int(getattr(state, "min_replay_override", 0))
     if ovr > 0:
         min_replay = min(max(ovr, 64), max(int(state.replay.capacity) // 2, 64))
@@ -3178,10 +3178,11 @@ def train_student_online(
     if n_steps <= 0:
         return
 
-    # Adaptive continual-learning LR: keep high during Month-1 convergence/OOD shifts, 0.25x floor in steady state
-    if state.steps_seen < state.warmup_steps + 1200 or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
+    # Adaptive continual-learning LR gated on optimizer updates (grad_updates), not wall steps_seen,
+    # so sparse-pool cold starts never decay LR prematurely before learning condensate balance.
+    if state.grad_updates < 1200 or (allow_ood_burst and state.ema_val_rmse_thm > 0.65):
         target_lr = state.base_lr
-    elif state.steps_seen < max(state.warmup_steps + 3600, 3600) or state.ema_val_rmse_thm > 0.35:
+    elif state.grad_updates < 3600 or state.ema_val_rmse_thm > 0.35:
         target_lr = 0.5 * state.base_lr
     else:
         target_lr = 0.25 * state.base_lr

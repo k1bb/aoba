@@ -3863,15 +3863,15 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
                 valid_mask=ok_t_post,
             )
 
-    if model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
+    if model.crm_distill.steps_seen < model.crm_distill.warmup_steps or model.crm_distill.grad_updates < 96:
         n_cgrad = 4
-    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 7200, 7200) and model.crm_distill.ema_val_rmse_thm < 0.8:
+    elif model.crm_distill.grad_updates >= 7200 and model.crm_distill.ema_val_rmse_thm < 0.8:
         _cgrad_div = 2 if _tea_str_h >= 3 else max(4 // _tea_str_h, 1)
         n_cgrad = 1 if (_tea_launch_idx % _cgrad_div == 0) else 0
-    elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 3600, 3600) and model.crm_distill.ema_val_rmse_thm < 1.2:
+    elif model.crm_distill.grad_updates >= 3600 and model.crm_distill.ema_val_rmse_thm < 1.2:
         _cgrad_div2 = 2 if _tea_str_h == 1 else 1
         n_cgrad = 1 if (_tea_launch_idx % _cgrad_div2 == 0) else 0
-    elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
+    elif model.crm_distill.grad_updates >= 1200 and model.crm_distill.ema_val_rmse_thm < 2.0:
         n_cgrad = 1
     else:
         n_cgrad = 2
@@ -11104,13 +11104,13 @@ def step_aoba_model(
                             m_org=m_org_sd[t_idx],
                             valid_mask=ok_t_post,
                         )
-                if (has_pool or sparse_warmup_crm) and model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
+                if (has_pool or sparse_warmup_crm) and (model.crm_distill.steps_seen < model.crm_distill.warmup_steps or model.crm_distill.grad_updates < 96):
                     n_cgrad = 4
-                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 7200, 7200) and model.crm_distill.ema_val_rmse_thm < 0.8:
+                elif model.crm_distill.grad_updates >= 7200 and model.crm_distill.ema_val_rmse_thm < 0.8:
                     n_cgrad = 1 if (model.step_count % 4 == 0) else 0
-                elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 3600, 3600) and model.crm_distill.ema_val_rmse_thm < 1.2:
+                elif model.crm_distill.grad_updates >= 3600 and model.crm_distill.ema_val_rmse_thm < 1.2:
                     n_cgrad = 1 if (model.step_count % 2 == 0) else 0
-                elif model.crm_distill.steps_seen >= model.crm_distill.warmup_steps + 24 and model.crm_distill.ema_val_rmse_thm < 2.0:
+                elif model.crm_distill.grad_updates >= 1200 and model.crm_distill.ema_val_rmse_thm < 2.0:
                     n_cgrad = 1
                 else:
                     n_cgrad = 2
@@ -11182,8 +11182,8 @@ def step_aoba_model(
                 (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)
                 or (
                     nc >= 10240
-                    and model.crm_distill.grad_updates == 0
-                    and model.crm_distill.steps_seen < max(model.crm_distill.warmup_steps, 48)
+                    and model.crm_distill.grad_updates < 16
+                    and model.crm_distill.steps_seen < 1200
                 )
             )
             if in_sparse_warmup:

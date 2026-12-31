@@ -348,7 +348,7 @@ kk00_6c_accr_coef = 1.65
 kk00_6c_accr_exp = 0.65
 kk00_6c_nc_exp_crm = -0.85
 liq_disp_kappa = 0.72
-re_liq_min_um = 4.0
+re_liq_min_um = 6.0
 re_liq_max_um = 25.0
 re_ice_min_um = 20.0
 re_ice_max_um = 120.0
@@ -356,7 +356,7 @@ inp_min_het_m3 = 2000.0
 mp6_subgrid_drh_base = 0.077
 mp6_k_wbf_coef = 4.2e-05
 mp6_imm_freeze_rate = 2.0e-06
-mp6_imm_freeze_slope = 0.40
+mp6_imm_freeze_slope = 0.34
 
 # --- MYNN Level 2.5 & De Ridder (2010) RSL Parameters ---
 [turbulence]
@@ -542,7 +542,7 @@ so4_wet_scav = 0.21
 bc_wet_scav = 0.3
 oc_wet_scav = 0.29
 bc_age_tau_days = 1.5
-bc_inp_scale = 5.0e6
+bc_inp_scale = 2.0e6
 bvoc_soa_base_kgm2s = 2.0e-10
 mam4_aging_n_crit = 8.0
 rainout_l_cloud_mode = "prognostic"
@@ -627,7 +627,7 @@ lightning_t_charge_k = 258.15
 lightning_t_sigma_k = 7.0
 lnox_kg_n_per_flash = 3.5
 lnox_local_dep_frac = 0.5
-lgt_e_crit_sl = 110000.0
+lgt_e_crit_sl = 96000.0
 lgt_extent_frac = 0.3
 lgt_neut_frac = 0.3
 lgt_dq_max_c = 1.0e-13
@@ -637,7 +637,7 @@ lgt_z_cg_max_m = 8550.0
 lgt_q_break_c_m3 = 3.0e-09
 lgt_q_safety_clamp = 0.001
 lgt_rar_half = 1.6
-lgt_w_charge_half_ref = 3.10
+lgt_w_charge_half_ref = 2.55
 lgt_nc_charge_half = 205000000.0
 lgt_q_per_flash = 15.0
 

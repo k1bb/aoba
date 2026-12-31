@@ -60,7 +60,7 @@ SUBGRID_DRH_6C_BASE: float = 0.077
 K_WBF_COEF: float = 4.2e-5
 # Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing rate [s^-1] and slope [K^-1]
 IMM_FREEZE_RATE: float = 2.0e-6
-IMM_FREEZE_SLOPE: float = 0.40
+IMM_FREEZE_SLOPE: float = 0.34
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:

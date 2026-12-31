@@ -523,7 +523,7 @@ def compute_kk00_auto_coef(dx_m: float = 4000.0) -> float:
 KK00_AUTO_COEF: float = compute_kk00_auto_coef(4000.0)  # Reference 4 km CRM subgrid LWC-variance-enhanced KK00 (MG08 / Boutle et al., 2014)
 LIQ_DISP_KAPPA: float = 0.72         # Martin et al. (1994) droplet spectral dispersion kappa = (r_v/r_e)^3 [-]
 RHO_CLOUD_ICE: float = 500.0         # Effective cloud-ice crystal bulk density [kg m^-3] (Wyser, 1998)
-RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effective radius [um]
+RE_LIQ_MIN_UM: float = 6.0           # Lower bound on prognostic liquid effective radius [um]
 RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effective radius [um]
 RE_ICE_MIN_UM: float = 20.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]

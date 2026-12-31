@@ -81,7 +81,7 @@ def recompute_derived_constants() -> None:
     BC_AGE_TAU_S = max(BC_AGE_TAU_DAYS, 0.05) * C.SECONDS_PER_DAY
 BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic fraction [-]
-BC_INP_SCALE: float = 5.0e6        # BC mixed-phase immersion-freezing INP scaling [kg kg^-1]^-1 (Schill et al., 2020, PNAS)
+BC_INP_SCALE: float = 2.0e6        # BC mixed-phase immersion-freezing INP scaling [kg kg^-1]^-1 (Schill et al., 2020, PNAS)
 OC_WET_SCAV: float = 0.29          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # In-plume (convective) scavenging ratios: share of a tracer in the updraft that sits in its condensate, for soluble
