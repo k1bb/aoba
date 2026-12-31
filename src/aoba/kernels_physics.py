@@ -6681,10 +6681,10 @@ kernel void ogcm_gm_slope_psi_edge(
     device float* psi_int_out       [[buffer(15)]],  // [nzo-1, ne]
     device float* s2_edge_w_out     [[buffer(16)]],  // [nzo-1, ne] or [1]
     constant ulong4& u_dim          [[buffer(17)]],  // [nzo, nc, ne, flags]
-    constant float4& f_p0           [[buffer(18)]],  // [kappa_gm, gm_slope_max, g_ov_rho, 0]
+    constant float4& f_p0           [[buffer(18)]],  // [kappa_gm, gm_slope_max, g_ov_rho, gm_slope_taper_c]
     device const float* T_in        [[buffer(19)]],  // [nzo, nc]
     device const float* z_c         [[buffer(20)]],  // [nzo]
-    constant float4& f_p1           [[buffer(21)]],  // [rho_sw * eos_az, t_ref_eos, 0, 0]
+    constant float4& f_p1           [[buffer(21)]],  // [rho_sw * eos_az, t_ref_eos, gm_slope_taper_d, 0]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
@@ -6733,13 +6733,18 @@ kernel void ogcm_gm_slope_psi_edge(
     float hbl_e = max(0.5f * (h_bl[cell0] + h_bl[cell1]), 1.0f);
     float zk = z_int_m[k];
     float smax = f_p0.y;
-    float slope_raw = clamp(-drho_dx_int / max(drho_dz_e, 1.0e-5f), -smax, smax) * wie;
-        float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
-    float sx = slope_raw * (t_bl * t_bl);
+    float s_unc = clamp(-drho_dx_int / max(drho_dz_e, 1.0e-5f), -1.0f, 1.0f) * wie;
+    float s_c = f_p0.w;
+    float s_d = max(f_p1.z, 1.0e-6f);
+    float t_dm95 = 0.5f * (1.0f + tanh(clamp((s_c - fabs(s_unc)) / s_d, -15.0f, 15.0f)));
+    float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
+    float t_redi = (t_bl * t_bl) * t_dm95;
+    float sx = (t_redi * s_unc) * wie;
+    float slope_gm = clamp(t_dm95 * s_unc, -smax, smax) * wie;
     float t_psi = clamp(zk / clamp(0.5f * hbl_e, 30.0f, 75.0f), 0.0f, 1.0f);
-    float f_slope_gm = 0.65f + 0.80f * clamp(fabs(slope_raw) * (1.0f / 0.0020f), 0.0f, 1.0f);
+    float f_slope_gm = 0.65f + 0.80f * clamp(fabs(slope_gm) * (1.0f / 0.0020f), 0.0f, 1.0f);
     float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_slope_gm;
-    float psi_k = kgm * (slope_raw * t_psi);
+    float psi_k = kgm * (slope_gm * t_psi);
 
     if (use_submeso) {
         float inv_hbl_fk = 1.0f / max(hbl_e, 10.0f);
@@ -6759,7 +6764,7 @@ kernel void ogcm_gm_slope_psi_edge(
 
     sx_int_out[gid] = sx;
     psi_int_out[gid] = psi_k;
-    if (use_redi) s2_edge_w_out[gid] = (sx * sx) * w_vor_edge[e];
+    if (use_redi) s2_edge_w_out[gid] = (t_redi * s_unc * s_unc) * w_vor_edge[e] * wie;
 }
 
 kernel void ogcm_gm_apply_edge(
@@ -13389,7 +13394,7 @@ kernel void ogcm_s2_edge_cell(
             }
         }
     }
-    s2_out[gid] = (2.0f * acc) * wic;
+    s2_out[gid] = acc * wic;
 }
 
 kernel void ogcm_ke_pbern_cell(
@@ -16328,6 +16333,8 @@ def run_ogcm_gm_bolus_edge_metal(
     enable_scale_aware_gm: bool,
     enable_submeso: bool,
     enable_full_redi: bool,
+    gm_slope_taper_c: float = 4.0e-3,
+    gm_slope_taper_d: float = 1.0e-3,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     nzo, ne = u_star.shape
     nc = int(rho_anom.shape[1])
@@ -16362,9 +16369,9 @@ def run_ogcm_gm_bolus_edge_metal(
             wef_c, wet_int_ef.contiguous(), gm_s, fk_c,
             sx_int, psi_int, s2_edge_w,
             [nzo, nc, ne, flags],
-            [float(kappa_gm), float(gm_slope_max), float(C.GRAVITY / C.RHO_SEAWATER), 0.0],
+            [float(kappa_gm), float(gm_slope_max), float(C.GRAVITY / C.RHO_SEAWATER), float(gm_slope_taper_c)],
             T.contiguous(), z_c.reshape(-1).contiguous(),
-            [float(C.RHO_SEAWATER * eos_az), float(t_ref_eos), 0.0, 0.0],
+            [float(C.RHO_SEAWATER * eos_az), float(t_ref_eos), float(gm_slope_taper_d), 0.0],
             threads=t_gm1, group_size=gs256,
         )
     lib.ogcm_gm_apply_edge(

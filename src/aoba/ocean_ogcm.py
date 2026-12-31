@@ -240,6 +240,8 @@ EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 KAPPA_GM: float = 360.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
 KAPPA_REDI_HORIZ: float = 1180.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
+GM_SLOPE_TAPER_C: float = 4.0e-3    # Danabasoglu & McWilliams (1995, Eq. A.7) neutral-slope taper cutoff S_c [-]
+GM_SLOPE_TAPER_D: float = 1.0e-3    # Danabasoglu & McWilliams (1995, Eq. A.7) neutral-slope taper width S_d [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
 # Vertical mixing: KPP (Large et al., 1994) + Shear + Simmons (2004) Internal Tide + Background
@@ -1337,18 +1339,23 @@ def _ogcm_gm_and_w_core(
     drho_dz_c = (drho_local_c / dz_c_int) * wet_int_cf
     drho_dz_e = 0.5 * (drho_dz_c[:, c0] + drho_dz_c[:, c1])
     drho_dx_int = 0.5 * (drho_dx[:-1] + drho_dx[1:])
-    slope_raw = torch.clamp(-drho_dx_int / torch.clamp(drho_dz_e, min=1.0e-5), -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
+    s_unc = torch.clamp(-drho_dx_int / torch.clamp(drho_dz_e, min=1.0e-5), -1.0, 1.0) * wet_int_ef
+    t_dm95 = 0.5 * (
+        1.0 + torch.tanh(torch.clamp((GM_SLOPE_TAPER_C - torch.abs(s_unc)) / max(GM_SLOPE_TAPER_D, 1.0e-6), -15.0, 15.0))
+    )
     h_bl_e = torch.clamp(0.5 * (h_bl[c0] + h_bl[c1]), min=1.0).unsqueeze(0)
-    # Ferrari et al. (2008, Eq. 29) quadratic Redi taper & linear GM bolus surface-Ekman transition
+    # Ferrari et al. (2008, Eq. 29) quadratic Redi taper combined with DM95 (Eq. A.7) & linear GM bolus surface transition
     taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
-    sx_int = slope_raw * (taper_bl * taper_bl)
+    t_redi = (taper_bl * taper_bl) * t_dm95
+    sx_int = (t_redi * s_unc) * wet_int_ef
+    slope_gm = torch.clamp(t_dm95 * s_unc, -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
     t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.65 + 0.80 * torch.clamp(torch.abs(slope_raw) / 0.0020, 0.0, 1.0)
+    f_slope_gm = 0.65 + 0.80 * torch.clamp(torch.abs(slope_gm) / 0.0020, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
-    psi_int = kappa_gm_eff * (slope_raw * t_psi)
+    psi_int = kappa_gm_eff * (slope_gm * t_psi)
     if enable_submeso and fk_coef_e is not None:
         # Fox-Kemper et al. (2008, JPO, Eq. 5) mixed-layer baroclinic eddy overturning streamfunction
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
@@ -1384,7 +1391,7 @@ def _ogcm_gm_and_w_core(
     dh0_eff = h0_new - h0_old
 
     if enable_full_redi:
-        s2_edge_w = (sx_int * sx_int) * w_vor_edge.unsqueeze(0)
+        s2_edge_w = (t_redi * s_unc * s_unc) * w_vor_edge.unsqueeze(0) * wet_int_ef
         s2_cell = (s2_edge_w[:, eoc] * active_eoc.unsqueeze(0)).sum(dim=-1) * inv_area_c.unsqueeze(0)
         kv_redi = (KAPPA_REDI_HORIZ * s2_cell) * wet_int_cf
     else:
@@ -3116,7 +3123,7 @@ def _step_ogcm_voronoi_impl(
             du_int_e = ((u[1:] - u[:-1]) / cache["dz_int_e"]) * wet_int_ef
             wv_du2 = cache["w_vor_edge"].unsqueeze(0) * (du_int_e * du_int_e)
             s2_edge_c = (
-                2.0 * (wv_du2[:, mesh.edges_on_cell] * cache["active_eoc"].unsqueeze(0)).sum(dim=-1) * cache["inv_area_c"].unsqueeze(0)
+                (wv_du2[:, mesh.edges_on_cell] * cache["active_eoc"].unsqueeze(0)).sum(dim=-1) * cache["inv_area_c"].unsqueeze(0)
             ) * wet_int_cf
     u_star_kpp = (
         u_star_o * torch.clamp(langmuir_fac.to(device=dev, dtype=dtype), 1.0, 2.2)
@@ -3206,7 +3213,8 @@ def _step_ogcm_voronoi_impl(
                     wet_cf=wet_cf,
                     rho_sw=C.RHO_SEAWATER,
                     gravity=C.GRAVITY,
-                    a_div=0.0,
+                    a_div=a_div,
+                    div_u=ws_bc["div_u"],
                 )
                 ff = dispatch_ogcm_baroclinic_f_fixed_metal(
                     mesh,
@@ -3287,7 +3295,7 @@ def _step_ogcm_voronoi_impl(
                 visc_e = (a_h_nd * l2 - l4) * wet_ef
                 wv_u2 = w_vor_edge.unsqueeze(0) * (u * u)
                 ke_cell = 0.5 * (wv_u2[:, mesh.edges_on_cell] * cache["active_eoc"].unsqueeze(0)).sum(dim=-1) * cache["inv_area_c"].unsqueeze(0) * wet_cf
-                p_b = (p_baroc + p_bt0 + C.RHO_SEAWATER * ke_cell) * wet_cf
+                p_b = (p_baroc + p_bt0 + C.RHO_SEAWATER * (ke_cell - a_div * div_u_w)) * wet_cf
                 pgf_bc = -(1.0 / C.RHO_SEAWATER) * ((p_b[:, c1] - p_b[:, c0]) * inv_dc_edge.unsqueeze(0))
                 ff = (pgf_bc + visc_e) * wet_ef
                 if ogcm.w_vel is not None and int(u.shape[0]) > 1:
@@ -3552,6 +3560,7 @@ def _step_ogcm_voronoi_impl(
             gm_scale_e=cache["gm_scale_e"] if enable_scale_aware_gm else None,
             fk_coef_e=cache["fk_coef_e"] if enable_submeso else None,
             kappa_gm=KAPPA_GM, gm_slope_max=GM_SLOPE_MAX,
+            gm_slope_taper_c=GM_SLOPE_TAPER_C, gm_slope_taper_d=GM_SLOPE_TAPER_D,
             eos_az=EOS_ALPHA_Z, t_ref_eos=T_REF_EOS_K,
             enable_scale_aware_gm=enable_scale_aware_gm,
             enable_submeso=enable_submeso,
@@ -4278,7 +4287,10 @@ def _eval_ogcm_moc_oht_edge_fields(
         drho_loc0 = (rho0[1:] - rho0[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (t0[:-1] + t0[1:]) - T_REF_EOS_K)
         drho_loc1 = (rho1[1:] - rho1[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (t1[:-1] + t1[1:]) - T_REF_EOS_K)
         drho_dz_e = 0.5 * ((drho_loc0 / dz_c0_int) * wet_int_c0f + (drho_loc1 / dz_c1_int) * wet_int_c1f)
-        slope_raw = torch.clamp(-(0.5 * (drho_dx[:-1] + drho_dx[1:])) / torch.clamp(drho_dz_e, min=1.0e-5), -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
+        s_unc = torch.clamp(-(0.5 * (drho_dx[:-1] + drho_dx[1:])) / torch.clamp(drho_dz_e, min=1.0e-5), -1.0, 1.0) * wet_int_ef
+        t_dm95 = 0.5 * (
+            1.0 + torch.tanh(torch.clamp((GM_SLOPE_TAPER_C - torch.abs(s_unc)) / max(GM_SLOPE_TAPER_D, 1.0e-6), -15.0, 15.0))
+        )
         if ogcm.h_bl is not None:
             h_bl0 = ogcm.h_bl.index_select(0, c0).detach().to(device=dev, dtype=dt_w)
             h_bl1 = ogcm.h_bl.index_select(0, c1).detach().to(device=dev, dtype=dt_w)
@@ -4286,10 +4298,12 @@ def _eval_ogcm_moc_oht_edge_fields(
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
         taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
-        sx_int = slope_raw * (taper_bl * taper_bl)
+        t_redi = (taper_bl * taper_bl) * t_dm95
+        sx_int = (t_redi * s_unc) * wet_int_ef
+        slope_gm = torch.clamp(t_dm95 * s_unc, -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
         t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
-        f_slope_gm = 0.65 + 0.80 * torch.clamp(torch.abs(slope_raw) / 0.0020, 0.0, 1.0)
-        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * (slope_raw * t_psi)
+        f_slope_gm = 0.65 + 0.80 * torch.clamp(torch.abs(slope_gm) / 0.0020, 0.0, 1.0)
+        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * (slope_gm * t_psi)
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)
         xi = 2.0 * torch.clamp(z_norm, 0.0, 1.0) - 1.0

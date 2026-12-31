@@ -1208,6 +1208,231 @@ def test_ocean_bc_4th_order_nullspace_filter_parity() -> None:
         assert float((uv_gpu.cpu() - uv_cpu).abs().max().item()) < 1.0e-5
 
 
+def test_redi_dm95_slope_taper_positive_definite_and_zero_diapycnal() -> None:
+    """Verify DM95/Griffies neutral-slope taper zeroes steep slopes, preserves exact zero
+    diapycnal flux along isopycnals, and matches between CPU and GPU (`ogcm_gm_slope_psi_edge`).
+    """
+    from aoba.kernels import dispatch_ogcm_gm_bolus_edge_metal, dispatch_scvt_weighted_edge_sum_metal, get_active_gpu_backend
+    from aoba.ocean_ogcm import (
+        EOS_ALPHA_Z,
+        GM_SLOPE_MAX,
+        GM_SLOPE_TAPER_C,
+        GM_SLOPE_TAPER_D,
+        KAPPA_GM,
+        KAPPA_REDI_HORIZ,
+        T_REF_EOS_K,
+        _ogcm_gm_and_w_core,
+        compute_seawater_density_anomaly,
+    )
+
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    mesh.z_bed = torch.full((mesh.n_cells,), -4000.0)
+    sfc = init_surface_state(mesh.surf_type, t_init=288.0, h_ml_ocean=20.0)
+    og = init_ogcm_state(sfc, mesh, nz_ocn=6, grid_mode="bc")
+
+    # 1. Exact algebraic check: steep |S_unc| >> S_c tapers sx_int and kv_redi -> 0,
+    #    and moderate slope satisfies exact zero vertical flux along isopycnal:
+    #    (t_redi * S) * (-S * dT/dz) + (t_redi * S^2) * dT/dz == 0 identically for all t_redi in [0, 1].
+    nzo, nc, ne = og.nz_ocn, mesh.n_cells, mesh.n_edges
+    wet_cf = og.wet_c.float()
+    wet_ef = og.wet_e.float()
+    wet_int_cf = wet_cf[:-1] * wet_cf[1:]
+    wet_int_ef = wet_ef[:-1] * wet_ef[1:]
+    z_c_2d = og.z_c.unsqueeze(1)
+    dz_c_int = (z_c_2d[1:] - z_c_2d[:-1]).expand(nzo - 1, nc).contiguous()
+    z_int_m = og.z_w[1:-1].unsqueeze(1)
+    h_bl = torch.full((nc,), 20.0)
+    h_e = og.h_e.float()
+    h_e_safe = torch.clamp(h_e, min=1.0)
+    h_c_safe = torch.clamp(og.h_c.float(), min=1.0)
+    inv_dc = 1.0 / torch.clamp(mesh.dc_edge, min=1.0)
+    is_ocn_f = torch.ones(nc)
+    c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
+    eoc = mesh.edges_on_cell
+    w_vor_edge = 0.5 * mesh.dc_edge * mesh.dv_edge
+    active_eoc = (mesh.edge_sign_on_cell != 0.0).float()
+    inv_area_c = 1.0 / torch.clamp(mesh.area_cell, min=1.0)
+    div_w = (mesh.edge_sign_on_cell * mesh.dv_edge[eoc]) * inv_area_c.unsqueeze(-1)
+    u_zero = torch.zeros((nzo, ne))
+    ub_zero = torch.zeros(ne)
+    eta_zero = torch.zeros(nc)
+
+    # Weak vertical stratification + horizontal temperature jump => |S_unc| >> 0.01
+    T_steep = torch.full((nzo, nc), 285.0)
+    for k in range(nzo):
+        T_steep[k] -= 0.01 * k
+    T_steep[:, mesh.lat_cell > 0.0] += 3.0
+    S_const = torch.full((nzo, nc), 34.7)
+    rho_steep = compute_seawater_density_anomaly(T_steep, S_const, z_c_2d) * wet_cf
+
+    _, sx_cpu, _, _, _, _, _, kv_cpu = _ogcm_gm_and_w_core(
+        u_zero, ub_zero, ub_zero, rho_steep, T_steep, z_c_2d, h_bl, eta_zero,
+        h_e, h_e_safe, h_c_safe, dz_c_int, z_int_m, inv_dc,
+        wet_cf, wet_ef, wet_int_cf, wet_int_ef, is_ocn_f,
+        c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
+        900.0, True,
+    )
+    drho_dx_st = ((rho_steep[:, c1] - rho_steep[:, c0]) * inv_dc.unsqueeze(0)) * wet_ef
+    dz_z = z_c_2d[1:] - z_c_2d[:-1]
+    drho_loc = (rho_steep[1:] - rho_steep[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (T_steep[:-1] + T_steep[1:]) - T_REF_EOS_K)
+    drho_dz_e = 0.5 * (((drho_loc / dz_c_int) * wet_int_cf)[:, c0] + ((drho_loc / dz_c_int) * wet_int_cf)[:, c1])
+    s_unc_abs = torch.abs(-0.5 * (drho_dx_st[:-1] + drho_dx_st[1:]) / torch.clamp(drho_dz_e, min=1.0e-5)) * wet_int_ef
+    steep_mask = s_unc_abs > 0.015
+    assert bool(steep_mask.any())
+    assert float(sx_cpu[steep_mask].abs().max().item()) < 1.0e-6
+    # On cells surrounded by steep edges, kv_redi must vanish (no hard-clamped S_max^2 leak)
+    steep_ratio = ((steep_mask.float()[:, eoc] * active_eoc.unsqueeze(0)).sum(dim=-1) / torch.clamp(active_eoc.sum(dim=-1).unsqueeze(0), min=1.0))
+    all_steep_c = (steep_ratio > 0.999) & (wet_int_cf > 0.5)
+    if bool(all_steep_c.any()):
+        assert float(kv_cpu[all_steep_c].max().item()) < 1.0e-6
+
+    # Moderate slope exact cancellation check for Redi taper factor t_redi in (0, 1)
+    T_mod = torch.full((nzo, nc), 288.0)
+    for k in range(nzo):
+        T_mod[k] -= 2.0 * k
+    T_mod += (0.5 * torch.sin(mesh.lat_cell)).unsqueeze(0)
+    rho_mod = compute_seawater_density_anomaly(T_mod, S_const, z_c_2d) * wet_cf
+    _, sx_mod, _, _, _, _, _, kv_mod = _ogcm_gm_and_w_core(
+        u_zero, ub_zero, ub_zero, rho_mod, T_mod, z_c_2d, torch.full((nc,), 120.0), eta_zero,
+        h_e, h_e_safe, h_c_safe, dz_c_int, z_int_m, inv_dc,
+        wet_cf, wet_ef, wet_int_cf, wet_int_ef, is_ocn_f,
+        c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
+        900.0, True,
+    )
+    drho_dx_m = ((rho_mod[:, c1] - rho_mod[:, c0]) * inv_dc.unsqueeze(0)) * wet_ef
+    drho_loc_m = (rho_mod[1:] - rho_mod[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (T_mod[:-1] + T_mod[1:]) - T_REF_EOS_K)
+    drho_dz_em = 0.5 * (((drho_loc_m / dz_c_int) * wet_int_cf)[:, c0] + ((drho_loc_m / dz_c_int) * wet_int_cf)[:, c1])
+    s_unc_m = torch.clamp(-0.5 * (drho_dx_m[:-1] + drho_dx_m[1:]) / torch.clamp(drho_dz_em, min=1.0e-5), -1.0, 1.0) * wet_int_ef
+    t_dm_m = 0.5 * (1.0 + torch.tanh(torch.clamp((GM_SLOPE_TAPER_C - s_unc_m.abs()) / GM_SLOPE_TAPER_D, -15.0, 15.0)))
+    t_bl_m = torch.clamp(z_int_m / 120.0, 0.0, 1.0)
+    t_redi_m = (t_bl_m * t_bl_m) * t_dm_m
+    # Along an isopycnal where dT/dx = -s_unc * dT/dz, (sx * dT/dx + s2_eff * dT/dz) == 0 exactly!
+    s2_eff_m = t_redi_m * s_unc_m * s_unc_m
+    dT_dz_test = torch.full_like(s_unc_m, -0.02)
+    iso_res = (sx_mod * (-s_unc_m * dT_dz_test) + s2_eff_m * dT_dz_test).abs()
+    assert float(iso_res.max().item()) < 1.0e-10
+    assert float(kv_mod.max().item()) > 0.0 and torch.isfinite(kv_mod).all()
+
+    # 2. CPU vs GPU parity for ogcm_gm_slope_psi_edge
+    backend = get_active_gpu_backend("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if backend in ("mps", "cuda"):
+        dev = torch.device(backend)
+        mesh_g = mesh.to(dev, dtype=torch.float32)
+        active_w_c = (active_eoc * inv_area_c.unsqueeze(-1)).to(dev)
+        _, sx_gpu, _, s2_w_gpu = dispatch_ogcm_gm_bolus_edge_metal(
+            mesh_g,
+            w_vor_edge=w_vor_edge.to(dev), u_star=u_zero.to(dev), u_bt_mean=ub_zero.to(dev),
+            u_star_baro=ub_zero.to(dev), rho_anom=rho_mod.to(dev), T=T_mod.to(dev),
+            z_c=og.z_c.to(dev), dz_c_int=dz_c_int.to(dev), wet_int_cf=wet_int_cf.to(dev),
+            h_bl=torch.full((nc,), 120.0, device=dev), h_e=h_e.to(dev), h_e_safe=h_e_safe.to(dev),
+            z_int_m=og.z_w[1:-1].to(dev), wet_ef=wet_ef.to(dev), wet_int_ef=wet_int_ef.to(dev),
+            gm_scale_e=None, fk_coef_e=None,
+            kappa_gm=KAPPA_GM, gm_slope_max=GM_SLOPE_MAX,
+            gm_slope_taper_c=GM_SLOPE_TAPER_C, gm_slope_taper_d=GM_SLOPE_TAPER_D,
+            eos_az=EOS_ALPHA_Z, t_ref_eos=T_REF_EOS_K,
+            enable_scale_aware_gm=False, enable_submeso=False, enable_full_redi=True,
+        )
+        s2_c_gpu = dispatch_scvt_weighted_edge_sum_metal(mesh_g, s2_w_gpu, active_w_c)
+        kv_gpu = (KAPPA_REDI_HORIZ * s2_c_gpu) * wet_int_cf.to(dev)
+        assert float((sx_gpu.cpu() - sx_mod).abs().max().item()) < 1.0e-6
+        assert float((kv_gpu.cpu() - kv_mod).abs().max().item()) < 1.0e-6
+
+
+def test_ogcm_s2_edge_cell_uniform_shear_exact() -> None:
+    """Verify SCVT edge-to-cell vertical shear^2 equals |du/dz|^2 (not 2x) on CPU and GPU."""
+    from aoba.kernels import dispatch_ogcm_s2_edge_cell_metal, get_active_gpu_backend
+
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    nzo, nc, ne = 4, mesh.n_cells, mesh.n_edges
+    # Uniform zonal vertical shear du/dz = 0.01 s^-1 -> |du/dz|^2 = 1.0e-4 s^-2
+    shear_0 = 0.01
+    dz_val = 50.0
+    u_z = torch.arange(nzo, dtype=torch.float32).unsqueeze(1) * (shear_0 * dz_val)
+    u = u_z * mesh.east_normal_edge.unsqueeze(0)
+    w_vor_edge = 0.5 * mesh.dc_edge * mesh.dv_edge
+    active_eoc = (mesh.edge_sign_on_cell != 0.0).float()
+    inv_area_c = 1.0 / torch.clamp(mesh.area_cell, min=1.0)
+    active_w_c = (active_eoc * inv_area_c.unsqueeze(-1)).contiguous()
+    dz_int_e = torch.full((nzo - 1, ne), dz_val)
+    wet_int_ef = torch.ones((nzo - 1, ne))
+    wet_int_cf = torch.ones((nzo - 1, nc))
+
+    du_int_e = (u[1:] - u[:-1]) / dz_int_e
+    wv_du2 = w_vor_edge.unsqueeze(0) * (du_int_e * du_int_e)
+    s2_cpu = ((wv_du2[:, mesh.edges_on_cell] * active_eoc.unsqueeze(0)).sum(dim=-1) * inv_area_c.unsqueeze(0)) * wet_int_cf
+    # Exclude pentagons if any have slight anisotropy; median over hexagons is 1.0e-4 to < 2%
+    target = shear_0 * shear_0
+    rel_err_med = abs(float(s2_cpu.median().item()) - target) / target
+    assert rel_err_med < 0.02, f"s2_edge_cell scaling mismatch: median={float(s2_cpu.median().item()):.4e} vs target={target:.4e}"
+
+    backend = get_active_gpu_backend("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if backend in ("mps", "cuda"):
+        dev = torch.device(backend)
+        s2_gpu = dispatch_ogcm_s2_edge_cell_metal(
+            u=u.to(dev),
+            eoc_i32=mesh.edges_on_cell.to(device=dev, dtype=torch.int32).contiguous(),
+            active_w_c=active_w_c.to(dev),
+            w_vor_edge=w_vor_edge.to(dev),
+            dz_int_e=dz_int_e.to(dev),
+            wet_int_ef=wet_int_ef.to(dev),
+            wet_int_cf=wet_int_cf.to(dev),
+        )
+        assert float((s2_gpu.cpu() - s2_cpu).abs().max().item()) < 1.0e-7
+
+
+def test_ogcm_bc_divergence_damping_active() -> None:
+    """Verify scale-aware divergence damping a_div is active in Ocean 'bc' mode on CPU and GPU."""
+    import copy
+    from aoba.kernels import get_active_gpu_backend
+    from aoba.ocean_bc_grid import reconstruct_vert_xyz_from_edges
+    from aoba.scvt_dynamics import compute_scvt_divergence
+
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    mesh.z_bed = torch.full((mesh.n_cells,), -4000.0)
+    sfc_c = init_surface_state(mesh.surf_type, t_init=288.0, h_ml_ocean=30.0)
+    og_c = init_ogcm_state(sfc_c, mesh, nz_ocn=4, grid_mode="bc")
+
+    # Seed purely divergent baroclinic perturbation (grad of checkerboard-like potential phi)
+    phi = torch.sin(4.0 * mesh.lat_cell) * torch.cos(4.0 * mesh.lon_cell)
+    c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
+    u_div = 0.25 * (phi[c1] - phi[c0]) * torch.tensor([1.0, -1.0, 1.0, -1.0]).unsqueeze(1)
+    og_c.u_edge = u_div * og_c.wet_e.float()
+    og_c.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, og_c.u_edge, og_c.wet_e.float())
+    div0 = float(compute_scvt_divergence(mesh, og_c.u_edge).abs().mean().item())
+    assert div0 > 0.0
+
+    # Compare a_div active in 'bc' vs 'c' mode (should both damp strongly with tight CPU<->GPU parity)
+    zeros = torch.zeros(mesh.n_cells)
+    og_cpu_run = copy.deepcopy(og_c)
+    sfc_cpu_run = copy.deepcopy(sfc_c)
+    step_ogcm_voronoi(
+        og_cpu_run, sfc_cpu_run, mesh, zeros, zeros, zeros, zeros, zeros, zeros, zeros,
+        dt=1800.0, enable_seaice_drift=False, step_bgc=False,
+    )
+    div1 = float(compute_scvt_divergence(mesh, og_cpu_run.u_edge).abs().mean().item())
+    assert div1 < div0, f"BC-grid did not damp divergent perturbation: {div0:.3e} -> {div1:.3e}"
+
+    backend = get_active_gpu_backend("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if backend in ("mps", "cuda"):
+        dev = torch.device(backend)
+        mesh_g = mesh.to(dev, dtype=torch.float32)
+        sfc_g = copy.deepcopy(sfc_c)
+        for k, v in vars(sfc_g).items():
+            if isinstance(v, torch.Tensor):
+                setattr(sfc_g, k, v.to(dev))
+        og_g = init_ogcm_state(sfc_g, mesh_g, nz_ocn=4, grid_mode="bc")
+        og_g.u_edge = og_c.u_edge.to(dev).clone()
+        og_g.u_vert_xyz = og_c.u_vert_xyz.to(dev).clone()
+        step_ogcm_voronoi(
+            og_g, sfc_g, mesh_g, zeros.to(dev), zeros.to(dev), zeros.to(dev),
+            zeros.to(dev), zeros.to(dev), zeros.to(dev), zeros.to(dev),
+            dt=1800.0, enable_seaice_drift=False, step_bgc=False,
+        )
+        assert float((og_g.u_edge.cpu() - og_cpu_run.u_edge).abs().max().item()) < 1.0e-4
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

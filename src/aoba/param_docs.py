@@ -1338,6 +1338,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "mp6_imm_freeze_slope": {"ja": "6 クラス 2 モーメント微物理の Bigg (1953) / DeMott et al. (2010) 浸漬凍結指数過冷却傾き [K⁻¹]（既定 0.34）。", "en": "Exponential supercooling slope [K⁻¹] (default 0.34) for Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing in 6-class 2-moment microphysics."},
     "cool_skin_max_k": {"ja": "海面分子クールスキン温度低下量の上限 [K]（0.60）。", "en": "Maximum ocean molecular cool-skin temperature depression [K] (0.60)."},
     "gm_slope_max": {"ja": "Gent–McWilliams 等密度面傾斜の上限キャップ [-]（0.01）。", "en": "Danabasoglu & McWilliams (1995) maximum isopycnal slope cap [-] (0.01)."},
+    "gm_slope_taper_c": {"ja": "Danabasoglu & McWilliams (1995, Eq. A.7) / Griffies (2004, Eq. 16.51) の Redi/GM 中立面傾斜テーパー遷移中心 S_c [-]（既定 0.004）。", "en": "Danabasoglu & McWilliams (1995, Eq. A.7) / Griffies (2004, Eq. 16.51) neutral-slope taper cutoff S_c [-] for Redi/GM (default 0.004)."},
+    "gm_slope_taper_d": {"ja": "Danabasoglu & McWilliams (1995, Eq. A.7) / Griffies (2004, Eq. 16.51) の Redi/GM 中立面傾斜テーパー遷移幅 S_d [-]（既定 0.001）。", "en": "Danabasoglu & McWilliams (1995, Eq. A.7) / Griffies (2004, Eq. 16.51) neutral-slope taper width S_d [-] for Redi/GM (default 0.001)."},
     "kpp_kv_max": {"ja": "KPP 境界層鉛直拡散係数の上限値 [m² s⁻¹]（0.10）。", "en": "Upper cap on KPP oceanic boundary-layer diffusivity [m² s⁻¹] (0.10)."},
     "shear_ri_0": {"ja": "海洋内部シアー混合の臨界勾配リチャードソン数 [-]（0.70）。", "en": "Critical gradient Richardson number [-] (0.70) for interior ocean shear mixing."},
     "tidal_zeta_m": {"ja": "海底潮汐混合の鉛直減衰スケール高さ [m]（500.0）。", "en": "Vertical e-folding decay height [m] (500.0) of abyssal tidal mixing."},

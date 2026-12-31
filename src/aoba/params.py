@@ -288,6 +288,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "kappa_v_abyss": (_ogcm, "KAPPA_V_ABYSS"),
         "seaice_h_ridge_m": (_ogcm, "SEAICE_H_RIDGE_M"),
         "gm_slope_max": (_ogcm, "GM_SLOPE_MAX"),
+        "gm_slope_taper_c": (_ogcm, "GM_SLOPE_TAPER_C"),
+        "gm_slope_taper_d": (_ogcm, "GM_SLOPE_TAPER_D"),
         "kpp_kv_max": (_ogcm, "KPP_KV_MAX"),
         "shear_ri_0": (_ogcm, "SHEAR_RI_0"),
         "tidal_zeta_m": (_ogcm, "TIDAL_ZETA_M"),
