@@ -186,3 +186,66 @@ def test_coupled_rad_distill_tica_six_class_2m_and_pool_warmup_frac() -> None:
         step_aoba_model(m2)
     assert m2.rad_distill is not None
     assert abs(m2.rad_distill.teacher_frac_last - 1.0) < 1.0e-6
+
+
+def test_rad_distill_teacher_only_crm_preserves_subcolumn_heterogeneity() -> None:
+    """When enable_crm_self_distill=False, enable_rad_self_distill=True, and n_crm > n_sub,
+    verify student radiation runs per native CRM subcolumn without pre-averaging to surface tiles.
+    """
+    dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    torch.manual_seed(17)
+    m = init_aoba_model(
+        AOBAConfig(
+            glevel=1,
+            nz=16,
+            z_top=36000.0,
+            z_sponge_base=28000.0,
+            crm_nx=4,
+            crm_ny=4,
+            crm_sfc_tiles=4,  # n_crm=16 > n_sub=4
+            dt_host=600.0,
+            n_host_dyn_substeps=1,
+            n_crm_dyn_substeps=2,
+            rad_stride=1,
+            rad_scheme="four_band",
+            microphysics_scheme="two_moment",
+            enable_crm_self_distill=False,
+            enable_rad_self_distill=True,
+            crm_distill_stride=8,
+            crm_distill_warmup_steps=2,
+            crm_distill_hidden_dim=32,
+            crm_distill_replay_size=1024,
+            ocean_mode="ekman_sw",
+            use_earth2014=False,
+            enable_dust=False,
+            enable_natural_aerosols=False,
+            enable_land_carbon=False,
+            enable_ocean_bgc=False,
+            enable_river_routing=False,
+        ),
+        device=dev,
+    )
+    # Warm up and force active rad_distill student path on non-teacher cells
+    for _ in range(3):
+        step_aoba_model(m)
+    assert m.rad_distill is not None
+    m.rad_distill.steps_seen = max(m.rad_distill.warmup_steps + 5, 10)
+    m.rad_distill.ema_val_rmse_olr = 5.0
+    m.rad_distill.ema_val_rmse_asr = 5.0
+
+    # Inject strong intra-tile cloud heterogeneity (half clear, half thick cloud inside every 2x2 tile)
+    with torch.no_grad():
+        m.crm.q_c.zero_()
+        m.crm.q_c[4:7, :, 0::2, 0::2] = 1.5e-3
+        m.crm.q_n.copy_(torch.maximum(m.crm.q_n, m.crm.q_c + m.crm.q_i))
+
+    step_aoba_model(m)
+    q_rad = m.rad_cache["q_rad_sub"]  # [nz, nc * 16]
+    nc = int(m.mesh.n_cells)
+    qr_tile = q_rad[4:7].reshape(3, nc, 2, 2, 2, 2)  # [3, nc, tile_y=2, sub_y=2, tile_x=2, sub_x=2]
+    # Intra-tile spread across the 4 CRM subcolumns sharing one coarse surface tile
+    intra_std = qr_tile.permute(0, 1, 2, 4, 3, 5).reshape(3, nc, 4, 4).std(dim=-1)
+    assert float(intra_std.max()) > 1.0e-7, (
+        "Expected native n_crm subcolumn radiation heating spread inside coarse surface tiles"
+    )
+    assert torch.isfinite(q_rad).all()
