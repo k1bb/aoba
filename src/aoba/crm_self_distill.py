@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 73  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 74  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -821,9 +821,7 @@ def apply_exact_conservation_closure(
         )
         the_lin = (t_li0 + (l_eff_pre * q_tot) / C.CP_D) / ex_safe
         the_ceil = torch.maximum(the_exp, the_lin)
-        the_cmax = torch.cummax(the_ceil, dim=0).values
-        the_lin_cmax = torch.cummax(the_lin, dim=0).values
-        can_ascend = the_cmax[:-1] > th_l0[1:]
+        can_ascend = torch.cummax(the_ceil, dim=0).values[:-1] > th_l0[1:]
         m_up = torch.where(can_ascend, m_max * torch.sigmoid(rp[1, :-1]), torch.zeros_like(m_max))
         m_rem = torch.where(can_ascend, torch.clamp(m_max - m_up, min=0.0), torch.zeros_like(m_max))
         f_out_u = torch.sigmoid(rp[9, 1:])
@@ -910,12 +908,8 @@ def apply_exact_conservation_closure(
         dqn_flux = torch.cat([-fq_dn / dm[:-1], z_row], dim=0) + torch.cat([z_row, fq_up / dm[1:]], dim=0)
         qn_trans = torch.clamp(q_tot + dqn_flux, min=0.0)
 
-        # Conservation-only, parameter-free moist-static-energy-bounded upward thermal enthalpy flux
-        # (uses conserved T_li/q_tot form the_lin so phase swapping at fixed T_li, q_n is invariant;
-        # vanishes identically where can_ascend is False, avoids sign lock when th_l0[0] <= th_l0[1] post-MYNN).
-        dth_eddy = torch.clamp(the_lin_cmax[:-1] - th_l0[1:], min=0.0)
-        sig_h = torch.sigmoid(rp[0, :-1])
-        h_eddy = m_rem * (sig_h * sig_h) * C.CP_D * dth_eddy * ex_int
+        # Galilean-invariant convex down-gradient eddy exchange strictly on statically unstable interfaces
+        h_eddy = m_rem * torch.sigmoid(rp[0, :-1]) * C.CP_D * torch.clamp(th_l0[:-1] - th_l0[1:], min=0.0) * ex_int
         h_int = h_pl + h_eddy
         d_temp_sfc = torch.cat([((shf * dt) / (C.CP_D * dm[0])).unsqueeze(0), torch.zeros((nz_c - 1, b_out), device=dm.device, dtype=dm.dtype)], dim=0)
         d_temp_trans = d_temp_sfc + torch.cat([-h_int / (C.CP_D * dm[:-1]), z_row], dim=0) + torch.cat([z_row, h_int / (C.CP_D * dm[1:])], dim=0)
@@ -1598,7 +1592,7 @@ class CRMSelfDistillNet(nn.Module):
             nn.init.normal_(head.weight, mean=0.0, std=0.001)
             nn.init.zeros_(head.bias)
             with torch.no_grad():
-                head.bias[0 * self.nz : 1 * self.nz].fill_(-3.0)
+                head.bias[0 * self.nz : 1 * self.nz].fill_(-2.5)
                 head.bias[1 * self.nz : 2 * self.nz].fill_(-3.0)
                 head.bias[3 * self.nz : 4 * self.nz].fill_(-1.5)
                 head.bias[5 * self.nz : 7 * self.nz].fill_(-5.0)

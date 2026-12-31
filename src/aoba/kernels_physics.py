@@ -9000,7 +9000,6 @@ kernel void crm_distill_closure_col(
     float q_ice_pl_cur = 0.0f;
     float dq_det_pl_cur = 0.0f;
     float the_cmax = 0.0f;
-    float the_lin_cmax = 0.0f;
 
     for (uint k = 0u; k < kl; ++k) {
         ulong idx = ulong(k) * N_u + c_u;
@@ -9030,7 +9029,6 @@ kernel void crm_distill_closure_col(
         float the_lin_k = (t_li0 + (l_eff_pre * q_tot_k) / cp_d) / ex_k;
         float the_k = max(the_exp_k, the_lin_k);
         the_cmax = max(the_cmax, the_k);
-        the_lin_cmax = max(the_lin_cmax, the_lin_k);
 
         float fq_dn_k = 0.0f;
         float fq_up_k = 0.0f;
@@ -9095,9 +9093,7 @@ kernel void crm_distill_closure_col(
             fq_dn_k = m_up_k * (q_u_mix - qn1);
             fq_up_k = m_up_k * (q_u_next - qn1);
             float h_pl_k = m_up_k * cp_d * (th_u_mix - th_l1) * ex_int_k;
-            float dth_eddy_k = max(the_lin_cmax - th_l1, 0.0f);
-            float sig_h_k = aoba_sigmoid(RP_LOAD(0u, k));
-            float h_eddy_k = m_rem_k * (sig_h_k * sig_h_k) * cp_d * dth_eddy_k * ex_int_k;
+            float h_eddy_k = m_rem_k * aoba_sigmoid(RP_LOAD(0u, k)) * cp_d * max(th_l0 - th_l1, 0.0f) * ex_int_k;
             h_int_k = h_pl_k + h_eddy_k;
             fu_int_k = m_up_k * (u_u_mix - u_pre[idx1]);
             fv_int_k = m_up_k * (v_u_mix - v_pre[idx1]);

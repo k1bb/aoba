@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 73
+    assert CRM_DISTILL_CLOSURE_VERSION == 74
     assert _N_PROF_OUT == 12
 
     dt = 720.0
@@ -363,26 +363,32 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
     assert lwp_end < 500.0, f"LWP runaway detected: {lwp_end:.1f} g/m^2"
 
 
-def test_closure_v73_mbl_thermal_flux_per_level_evap_and_fsed() -> None:
-    """Verify v73 12-channel conservation, MBL thermal cooling when th_l0[0] < th_l0[1], per-level eta_evap, and per-level f_sed."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 73
+def test_closure_v74_per_level_evap_fsed_and_second_law_eddy() -> None:
+    """Verify v74 Second-Law down-gradient h_eddy (zero up-gradient heat pump), per-level eta_evap, per-level f_sed, and 12-ch conservation."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 74
     assert _N_PROF_OUT == 12
     dt = 720.0
     nz, nc = 6, 2
     rho = torch.tensor([[1.15], [1.05], [0.95], [0.85], [0.75], [0.65]]).expand(nz, nc).contiguous()
     dz = torch.full((nz, nc), 500.0)
-    # Slightly stable dry lapse rate (th_l0[0] < th_l0[1]) with moist tropical MBL at k=0 (q_v = 0.018)
     ex = torch.tensor([[0.99], [0.96], [0.93], [0.90], [0.87], [0.84]]).expand(nz, nc).contiguous()
-    th_l = torch.tensor([[299.0], [300.0], [303.0], [306.0], [310.0], [315.0]]).expand(nz, nc).contiguous()
+    # Column 0: strictly increasing theta_l (Second-Law stable despite moist q_v=0.018); Column 1: superadiabatic th_l[0] > th_l[1]
+    th_l = torch.tensor([
+        [299.0, 302.0],
+        [300.0, 299.0],
+        [303.0, 303.0],
+        [306.0, 306.0],
+        [310.0, 310.0],
+        [315.0, 315.0],
+    ])
     t_env = th_l * ex
-    # Column 0: moist tropical MBL (conditionally unstable); Column 1: dry inversion (can_ascend == False)
     qv0 = torch.tensor([
-        [0.018, 0.0001],
-        [0.010, 0.0001],
-        [0.006, 0.0001],
-        [0.004, 0.0001],
-        [0.002, 0.0001],
-        [0.001, 0.0001],
+        [0.018, 0.002],
+        [0.010, 0.002],
+        [0.006, 0.001],
+        [0.004, 0.001],
+        [0.002, 0.0005],
+        [0.001, 0.0005],
     ])
     qc0 = torch.zeros_like(qv0)
     qi0 = torch.zeros_like(qv0)
@@ -394,7 +400,8 @@ def test_closure_v73_mbl_thermal_flux_per_level_evap_and_fsed() -> None:
     z1 = torch.zeros((nc,))
     dm = rho * dz
 
-    # 1. Moist-buoyancy-bounded thermal flux cools k=0 and warms k=1 on moist column while staying identically zero on dry column
+    # 1. Second-Law invariant: zero up-gradient sensible heat pump when th_l0[0] < th_l0[1] (even with can_ascend==True),
+    #    while superadiabatic th_l0[0] > th_l0[1] activates down-gradient h_eddy conserving enthalpy.
     rp_lo = torch.full((nc, 12, nz), -10.0)
     rp_lo[:, 11, :] = 0.0
     rp_hi = rp_lo.clone()
@@ -405,9 +412,9 @@ def test_closure_v73_mbl_thermal_flux_per_level_evap_and_fsed() -> None:
     out_hi = apply_exact_conservation_closure(rp_hi, rs, rho, dz, ex, tsfc, thm0, qv0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
     t_lo = (out_lo["theta_m"] * ex) / (1.0 + C.RV_OVER_RD * out_lo["q_v"])
     t_hi = (out_hi["theta_m"] * ex) / (1.0 + C.RV_OVER_RD * out_hi["q_v"])
-    assert float(t_hi[0, 0] - t_lo[0, 0]) < -0.5, f"Expected MBL cooling at k=0, got {float(t_hi[0, 0] - t_lo[0, 0])}"
-    assert float(t_hi[1, 0] - t_lo[1, 0]) > 0.5, f"Expected warming at k=1, got {float(t_hi[1, 0] - t_lo[1, 0])}"
-    assert torch.allclose(t_hi[:, 1], t_lo[:, 1], atol=1.0e-5), "Dry stable column must keep h_eddy == 0"
+    assert torch.allclose(t_hi[:, 0], t_lo[:, 0], atol=1.0e-5), "Moist but th_l-increasing column must have h_eddy == 0"
+    assert float(t_hi[0, 1] - t_lo[0, 1]) < -0.5, f"Expected superadiabatic cooling at k=0, got {float(t_hi[0, 1] - t_lo[0, 1])}"
+    assert float(t_hi[1, 1] - t_lo[1, 1]) > 0.5, f"Expected superadiabatic warming at k=1, got {float(t_hi[1, 1] - t_lo[1, 1])}"
     _, h_lo, _, _ = _total_water_enthalpy_momentum(out_lo, rho, dz, ex, dt)
     _, h_hi, _, _ = _total_water_enthalpy_momentum(out_hi, rho, dz, ex, dt)
     assert torch.allclose(h_hi, h_lo, rtol=1.0e-4, atol=5.0e1)
