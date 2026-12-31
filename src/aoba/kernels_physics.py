@@ -9230,7 +9230,8 @@ kernel void crm_distill_closure_col(
                     ulong idx_n = ulong(k + 1u) * N_u + c_u;
                     dm_nxt = max(rho_d[idx_n] * dz_c[idx_n], 1.0e-6f);
                     u_nxt = out_prof[plane_uv * plane + idx_n];
-                    g_next = min(dm_cur, dm_nxt) * aoba_softplus(RP_LOAD(rp_ch, k));
+                    float sp_g = aoba_softplus(RP_LOAD(rp_ch, k));
+                    g_next = min(dm_cur, dm_nxt) * (sp_g * sp_g);
                 }
                 float inv_dm_k = 1.0f / dm_cur;
                 float a_k = (k > 0u) ? (-g_prev * inv_dm_k) : 0.0f;
@@ -9254,27 +9255,32 @@ kernel void crm_distill_closure_col(
                 u_cur = u_nxt;
             }
             float du_sol = d_tri[kl - 1u];
-            u_tmp_m[kl - 1u] = out_prof[plane_uv * plane + ulong(kl - 1u) * N_u + c_u] + du_sol;
+            u_tmp_m[kl - 1u] = du_sol;
             for (int ki = int(kl) - 2; ki >= 0; --ki) {
                 uint k = uint(ki);
                 du_sol = d_tri[k] - c_tri[k] * du_sol;
-                u_tmp_m[k] = out_prof[plane_uv * plane + ulong(k) * N_u + c_u] + du_sol;
+                u_tmp_m[k] = du_sol;
             }
             float f_tel_prev = 0.0f;
             float dm_t_cur = max(rho_d[c_u] * dz_c[c_u], 1.0e-6f);
+            float u_orig_cur = out_prof[plane_uv * plane + c_u];
             for (uint k = 0u; k < kl; ++k) {
                 ulong idx_k = ulong(k) * N_u + c_u;
                 float dm_t_nxt = 0.0f;
+                float u_orig_nxt = u_orig_cur;
                 float f_tel_cur = 0.0f;
                 if (k + 1u < kl) {
                     ulong idx_n = ulong(k + 1u) * N_u + c_u;
                     dm_t_nxt = max(rho_d[idx_n] * dz_c[idx_n], 1.0e-6f);
-                    float g_k = min(dm_t_cur, dm_t_nxt) * aoba_softplus(RP_LOAD(rp_ch, k));
-                    f_tel_cur = g_k * (u_tmp_m[k] - u_tmp_m[k + 1u]);
+                    u_orig_nxt = out_prof[plane_uv * plane + idx_n];
+                    float sp_gk = aoba_softplus(RP_LOAD(rp_ch, k));
+                    float g_k = min(dm_t_cur, dm_t_nxt) * (sp_gk * sp_gk);
+                    f_tel_cur = g_k * ((u_orig_cur - u_orig_nxt) + (u_tmp_m[k] - u_tmp_m[k + 1u]));
                 }
-                out_prof[plane_uv * plane + idx_k] += (f_tel_prev - f_tel_cur) / dm_t_cur;
+                out_prof[plane_uv * plane + idx_k] = u_orig_cur + (f_tel_prev - f_tel_cur) / dm_t_cur;
                 f_tel_prev = f_tel_cur;
                 dm_t_cur = dm_t_nxt;
+                u_orig_cur = u_orig_nxt;
             }
         }
     }

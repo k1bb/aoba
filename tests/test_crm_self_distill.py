@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1469,7 +1469,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1542,7 +1542,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1694,7 +1694,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1955,7 +1955,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
 
     # 1. Channel 8 unused (o_ret == o_noret) and exact invariance to swapping (q_v, q_c) at fixed (T_li, q_n)
     rho_1 = torch.full((4, 1), 0.9)
@@ -2073,7 +2073,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
 
     # (a) Subsaturated low cloud (RH = 96%, rp[3] = -2.0) grows monotonically with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
@@ -2888,7 +2888,7 @@ def test_v67_sc_subgrid_condensation_no_gradient_death() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 71
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
     nz, b = 8, 2
     dt = 720.0
     p_val = 97500.0
@@ -3674,7 +3674,115 @@ def test_implicit_momentum_mixing_conservation_inversion_and_gpu_parity() -> Non
         assert dv_diff < 1.0e-5, f"MPS vs CPU v mismatch: {dv_diff}"
 
 
+def test_utls_wind_shear_preserved_at_init_and_zero_mixing_training() -> None:
+    """Verify softplus^2 conductance and -5 bias preserve UT/LS shear offline and learn zero mixing aloft."""
+    from aoba.crm_self_distill import (
+        CRMSelfDistillNet,
+        CRM_DISTILL_CLOSURE_VERSION,
+        apply_exact_conservation_closure,
+    )
+    import torch.nn.functional as F
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 72
+    nz, b = 32, 4
+    dt = 720.0
+    net = CRMSelfDistillNet(nz=nz, hidden_dim=64)
+    # Initial bias check: raw ~ -5.0 -> softplus(-5)^2 ~ 4.5e-5
+    with torch.no_grad():
+        b_u = net.head_a.bias[5 * nz : 6 * nz]
+        b_v = net.head_a.bias[6 * nz : 7 * nz]
+        assert abs(float(b_u.mean()) - (-5.0)) < 1e-5
+        assert abs(float(b_v.mean()) - (-5.0)) < 1e-5
+        g_init_frac = float((F.softplus(b_u) ** 2).mean())
+        assert g_init_frac < 1.0e-4, f"Expected g_init < 1e-4 * dm_min, got {g_init_frac:.3e}"
+
+    # 1. 240-step offline UT/LS shear retention test (matching Issue #20: 4.33 m/s adjacent-level shear)
+    rho_d = torch.linspace(1.18, 0.04, nz).unsqueeze(1).expand(nz, b).clone()
+    dz_c = torch.linspace(60.0, 900.0, nz).unsqueeze(1).expand(nz, b).clone()
+    exner = torch.linspace(1.0, 0.42, nz).unsqueeze(1).expand(nz, b).clone()
+    temp_sfc = torch.full((b,), 290.0)
+    thm_post_ls = torch.linspace(290.0, 520.0, nz).unsqueeze(1).expand(nz, b).clone()
+    qn_post_ls = torch.full((nz, b), 1.0e-5)
+    z_2d = torch.zeros((nz, b))
+    z_1d = torch.zeros(b)
+    # Construct sawtooth/alternating-shear UT/LS profile with 4.33 m/s step between adjacent levels aloft
+    u0 = torch.zeros((nz, b))
+    v0 = torch.zeros((nz, b))
+    for k in range(nz):
+        u0[k] = 20.0 + (4.33 if (k % 2 == 1) else 0.0)
+        v0[k] = 5.0 + (2.0 if (k % 2 == 1) else 0.0)
+    shear_in = float((u0[16:28].diff(dim=0)).abs().mean())
+    assert abs(shear_in - 4.33) < 1e-4
+
+    u_cur = u0.clone()
+    v_cur = v0.clone()
+    raw_prof_init = torch.zeros((b, 10, nz))
+    raw_prof_init[:, 1, :] = -10.0
+    raw_prof_init[:, 5, :] = -5.0
+    raw_prof_init[:, 6, :] = -5.0
+    raw_scal = torch.zeros((b, 3))
+    with torch.no_grad():
+        for _ in range(240):
+            out = apply_exact_conservation_closure(
+                raw_prof_init, raw_scal, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls,
+                z_2d, z_2d, z_2d, u_cur, v_cur, z_1d, z_1d, z_1d, z_1d, dt,
+            )
+            u_cur = out["u"]
+            v_cur = out["v"]
+    shear_out = float((u_cur[16:28].diff(dim=0)).abs().mean())
+    assert shear_out > 0.95 * shear_in, (
+        f"Expected >95% UT/LS Nyquist-sawtooth shear retention over 240 steps, got {shear_in:.3f} -> {shear_out:.3f} m/s"
+    )
+    dm = rho_d * dz_c
+    mom_err_u = float(((dm * (u_cur - u0)).sum(dim=0).abs() / torch.clamp((dm * u0.abs()).sum(dim=0), min=1e4)).max())
+    assert mom_err_u < 1.0e-5, f"Momentum drift over 240 steps too large: {mom_err_u:.3e}"
+
+    # 2. Training 120 steps on mixed PBL (strong mixing) + UT/LS (zero mixing) keeps g_UTLS < 1e-3 * dm_min
+    u_tr = u0.clone()
+    u_tr[0:4] = torch.tensor([-12.0, -4.0, 0.0, 2.0]).unsqueeze(1).expand(4, b)
+    u_tgt = u_tr.clone()
+    # Apply strong mixing strictly in lowest 4 levels (k=0..3) while keeping k>=12 completely unmixed
+    dm_lo = dm[0:4]
+    u_mix = (dm_lo * u_tr[0:4]).sum(dim=0, keepdim=True) / dm_lo.sum(dim=0, keepdim=True)
+    u_tgt[0:4] = 0.25 * u_tr[0:4] + 0.75 * u_mix
+    rp_p = raw_prof_init.clone().requires_grad_(True)
+    opt = torch.optim.Adam([rp_p], lr=0.25)
+    for _ in range(120):
+        opt.zero_grad()
+        out = apply_exact_conservation_closure(
+            rp_p, raw_scal, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls,
+            z_2d, z_2d, z_2d, u_tr, v0, z_1d, z_1d, z_1d, z_1d, dt,
+        )
+        l_u = (out["u"] - u_tgt).square().mean()
+        l_s = ((out["u"][1:] - out["u"][:-1]) - (u_tgt[1:] - u_tgt[:-1])).square().mean()
+        (l_u + 4.0 * l_s).backward()
+        opt.step()
+    with torch.no_grad():
+        g_frac = F.softplus(rp_p[:, 5, :-1]) ** 2
+        g_utls = float(g_frac[:, 12:].mean())
+        g_pbl = float(g_frac[:, :3].mean())
+        assert g_utls < 1.0e-3, f"Expected UT/LS conductance < 1e-3 * dm_min, got {g_utls:.3e}"
+        assert g_pbl > 1.0, f"Expected strong PBL conductance > 1.0 * dm_min, got {g_pbl:.3e}"
+
+    # 3. CPU <-> MPS parity on softplus^2 closure with mixed -5 (UT/LS) and +5 (PBL) logits
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_c = apply_exact_conservation_closure(
+            rp_p.detach(), raw_scal, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls,
+            z_2d, z_2d, z_2d, u_tr, v0, z_1d, z_1d, z_1d, z_1d, dt,
+        )
+        out_m = apply_exact_conservation_closure(
+            rp_p.detach().to(dev), raw_scal.to(dev), rho_d.to(dev), dz_c.to(dev), exner.to(dev),
+            temp_sfc.to(dev), thm_post_ls.to(dev), qn_post_ls.to(dev),
+            z_2d.to(dev), z_2d.to(dev), z_2d.to(dev), u_tr.to(dev), v0.to(dev),
+            z_1d.to(dev), z_1d.to(dev), z_1d.to(dev), z_1d.to(dev), dt,
+        )
+        assert float((out_c["u"] - out_m["u"].cpu()).abs().max()) < 1.0e-5
+        assert float((out_c["v"] - out_m["v"].cpu()).abs().max()) < 1.0e-5
+
+
 if __name__ == "__main__":
+    test_utls_wind_shear_preserved_at_init_and_zero_mixing_training()
     test_implicit_momentum_mixing_conservation_inversion_and_gpu_parity()
     test_async_teacher_coldstart_stride_gating()
     test_cohort_id_stride_mismatch_self_heals_crm_and_rad()

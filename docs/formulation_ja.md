@@ -2699,7 +2699,7 @@ $$
 
 ### 8.7 オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP; `src/aoba/crm_self_distill.py`, `src/aoba/lightning_explicit.py`)
 
-`enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、デタッチ滞在型 `SparseCRMPool` 内の空間層化ローテーションおよび高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`、既定ストライド `1280`、滞在 `dwell_steps = 60`）のみで本物の 2D/3D CRM、厳密 ICA / 3D-TICA 放射伝達、および陽的・診断的発雷を実行し、全親格子カラムを GPU リング・リザーバ再生バッファ（`[-100, 100]` にクランプした `float16` 格納および対応環境での `bfloat16` AMP）付きオンライン学習 2 ヘッド残差 MLP（`CRMSelfDistillNet`, `RadSelfDistillNet`, `LightningSelfDistillNet`）で均質に前進させる。全 OSSP 代理モデルは 4 つの設計不変条件を満たす：（1）事後的な乗算・加算バイアス／ゲイン補正係数の排除、（2）新規気候・強制力変化に対する 2–4 週間での適応とリスタートを跨ぐ持続的な長期記憶（層化・リザーバ再生）、（3）厳密保存則と熱力学実行可能条件のみに限定したクロージャ、（4）クロージャ内の恣意的パラメタリゼーション閾値・調整指数の排除。`[ossp]` セクションは `enable_async_teacher_crm`, `async_teacher_stride = 1`, `crm_distill_closure_version = 71` を管理し、チェックポイントは強制力シグネチャ（`forcing_sig`：$\mathrm{CO}_2$, $\mathrm{CH}_4$, エアロゾル変化時にリザーバと重みを保持したまま直近リングのみを消去し RMSE トリガを上げる）および `ck_ver >= 59` からのウォーム転送に対応する。教師セル選定は晴天マスクで CRM を停止する仕組みではなく、晴天セルも空間層化ローテーションに含まれて乾燥境界層サーマルおよび雲発生過程をカバーし（`enable_crm_self_distill = false` の標準 SP では全セルで CRM を実行）、OOD 不確実性枠が対流活発域へ追加の CRM 計算を集中させる。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
+`enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、デタッチ滞在型 `SparseCRMPool` 内の空間層化ローテーションおよび高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`、既定ストライド `1280`、滞在 `dwell_steps = 60`）のみで本物の 2D/3D CRM、厳密 ICA / 3D-TICA 放射伝達、および陽的・診断的発雷を実行し、全親格子カラムを GPU リング・リザーバ再生バッファ（`[-100, 100]` にクランプした `float16` 格納および対応環境での `bfloat16` AMP）付きオンライン学習 2 ヘッド残差 MLP（`CRMSelfDistillNet`, `RadSelfDistillNet`, `LightningSelfDistillNet`）で均質に前進させる。全 OSSP 代理モデルは 4 つの設計不変条件を満たす：（1）事後的な乗算・加算バイアス／ゲイン補正係数の排除、（2）新規気候・強制力変化に対する 2–4 週間での適応とリスタートを跨ぐ持続的な長期記憶（層化・リザーバ再生）、（3）厳密保存則と熱力学実行可能条件のみに限定したクロージャ、（4）クロージャ内の恣意的パラメタリゼーション閾値・調整指数の排除。`[ossp]` セクションは `enable_async_teacher_crm`, `async_teacher_stride = 1`, `crm_distill_closure_version = 72` を管理し、チェックポイントは強制力シグネチャ（`forcing_sig`：$\mathrm{CO}_2$, $\mathrm{CH}_4$, エアロゾル変化時にリザーバと重みを保持したまま直近リングのみを消去し RMSE トリガを上げる）および `ck_ver >= 59` からのウォーム転送に対応する。教師セル選定は晴天マスクで CRM を停止する仕組みではなく、晴天セルも空間層化ローテーションに含まれて乾燥境界層サーマルおよび雲発生過程をカバーし（`enable_crm_self_distill = false` の標準 SP では全セルで CRM を実行）、OOD 不確実性枠が対流活発域へ追加の CRM 計算を集中させる。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
 
 #### 8.7.1 ニューラルネットワーク構造・特徴量正規化・MAML 空間ヘッド
 
@@ -2739,7 +2739,7 @@ w_{\mathrm{keep},k} &= \operatorname{clamp}\!\left(\frac{\min(m_{\mathrm{up},k-1
 F_{q,\mathrm{dn},k+1/2} &= m_{\mathrm{up},k+1/2}(q_{u,\mathrm{mix},k} - q_{\mathrm{tot},k+1}), \qquad F_{q,\mathrm{up},k+1/2} = m_{\mathrm{up},k+1/2}(q_{u,\mathrm{next},k} - q_{\mathrm{tot},k+1}), \\
 H_{\mathrm{eddy},k+1/2} &= m_{\mathrm{rem},k+1/2}\,\sigma(r_{0,k})\,c_{pd}\max(\theta_{l,k}^0 - \theta_{l,k+1}^0,\ 0)\,\Pi_{k+1/2}, \\
 F_{u,\mathrm{pl},k+1/2} &= m_{\mathrm{up},k+1/2}(u_{u,\mathrm{mix},k} - u_{k+1}^0), \qquad F_{v,\mathrm{pl},k+1/2} = m_{\mathrm{up},k+1/2}(v_{u,\mathrm{mix},k} - v_{k+1}^0), \\
-g_{u,k+1/2} &= \min(\Delta m_k, \Delta m_{k+1})\operatorname{softplus}(r_{5,k}), \qquad g_{v,k+1/2} = \min(\Delta m_k, \Delta m_{k+1})\operatorname{softplus}(r_{6,k})
+g_{u,k+1/2} &= \min(\Delta m_k, \Delta m_{k+1})\operatorname{softplus}(r_{5,k})^2, \qquad g_{v,k+1/2} = \min(\Delta m_k, \Delta m_{k+1})\operatorname{softplus}(r_{6,k})^2
 \end{aligned} \tag{8.14}
 $$
 

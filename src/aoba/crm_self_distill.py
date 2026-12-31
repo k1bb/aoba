@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 71  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 72  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -916,8 +916,10 @@ def apply_exact_conservation_closure(
         dv_sfc = torch.cat([((tau_y * dt) / dm[0]).unsqueeze(0), torch.zeros((nz_c - 1, b_out), device=dm.device, dtype=dm.dtype)], dim=0)
         u_star_mom = u_pre + du_sfc + torch.cat([-fu_pl / dm[:-1], z_row], dim=0) + torch.cat([z_row, fu_pl / dm[1:]], dim=0)
         v_star_mom = v_pre + dv_sfc + torch.cat([-fv_pl / dm[:-1], z_row], dim=0) + torch.cat([z_row, fv_pl / dm[1:]], dim=0)
-        g_u = dm_min * F.softplus(rp[5, :-1])
-        g_v = dm_min * F.softplus(rp[6, :-1])
+        sp_u = F.softplus(rp[5, :-1])
+        sp_v = F.softplus(rp[6, :-1])
+        g_u = dm_min * (sp_u * sp_u)
+        g_v = dm_min * (sp_v * sp_v)
 
         from aoba.kernels import solve_tridiagonal_pytorch
 
@@ -932,8 +934,7 @@ def apply_exact_conservation_closure(
             du_up = torch.cat([z_row, u_s[1:] - u_s[:-1]], dim=0)
             rhs_t = (g_hi * du_dn - g_lo * du_up) * inv_dm_l
             du_inc = solve_tridiagonal_pytorch(dl_t, d_t, du_t, rhs_t)
-            u_tmp = u_s + du_inc
-            f_tel = g_int * (u_tmp[:-1] - u_tmp[1:])
+            f_tel = g_int * ((u_s[:-1] - u_s[1:]) + (du_inc[:-1] - du_inc[1:]))
             return u_s + torch.cat([-f_tel / dm[:-1], z_row], dim=0) + torch.cat([z_row, f_tel / dm[1:]], dim=0)
 
         u_new = _implicit_momentum_mix(u_star_mom, g_u)
@@ -1586,7 +1587,7 @@ class CRMSelfDistillNet(nn.Module):
                 head.bias[0 * self.nz : 1 * self.nz].fill_(-2.5)
                 head.bias[1 * self.nz : 2 * self.nz].fill_(-3.0)
                 head.bias[3 * self.nz : 4 * self.nz].fill_(-1.5)
-                head.bias[5 * self.nz : 7 * self.nz].fill_(-3.0)
+                head.bias[5 * self.nz : 7 * self.nz].fill_(-5.0)
                 head.bias[7 * self.nz : 8 * self.nz].fill_(-1.0)
                 head.bias[8 * self.nz : 9 * self.nz].fill_(-2.0)
 
@@ -2843,7 +2844,7 @@ def _compute_distill_loss(
             (
                 ((pb_loc["u"][1:] - pb_loc["u"][:-1]) - (u_t2[1:] - u_t2[:-1])).square()
                 + ((pb_loc["v"][1:] - pb_loc["v"][:-1]) - (v_t2[1:] - v_t2[:-1])).square()
-            ) * 0.04
+            ) * 0.16
         )
         if nz_loc >= 2
         else z_sc
