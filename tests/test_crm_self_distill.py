@@ -3604,7 +3604,78 @@ def test_async_teacher_coldstart_stride_gating() -> None:
     ) == 1
 
 
+def test_implicit_momentum_mixing_conservation_inversion_and_gpu_parity() -> None:
+    """Verify unconstrained implicit momentum mixing across stable inversions, conservation, and CPU/MPS parity."""
+    nz, n_col = 24, 8
+    dt = 720.0
+    # Strongly stable column (increasing theta_l with height -> can_ascend == False across inversion)
+    rho_d = torch.linspace(1.18, 0.25, nz).unsqueeze(1).expand(nz, n_col).clone()
+    dz_c = torch.full((nz, n_col), 60.0)
+    exner = torch.linspace(1.0, 0.72, nz).unsqueeze(1).expand(nz, n_col).clone()
+    temp_sfc = torch.full((n_col,), 295.0)
+    thm_post_ls = torch.linspace(296.0, 345.0, nz).unsqueeze(1).expand(nz, n_col).clone()
+    qn_post_ls = torch.full((nz, n_col), 1.0e-4)  # Very dry so theta_e_ceil never crosses inversion
+    qp_pre = torch.zeros((nz, n_col))
+    qc_pre = torch.zeros((nz, n_col))
+    qi_pre = torch.zeros((nz, n_col))
+    # Strong vertical wind shear (trade wind jet aloft vs surface)
+    u_pre = torch.linspace(-2.0, -14.0, nz).unsqueeze(1).expand(nz, n_col).clone()
+    v_pre = torch.linspace(1.0, 7.0, nz).unsqueeze(1).expand(nz, n_col).clone()
+    shf = torch.zeros(n_col)
+    evap = torch.zeros(n_col)
+    tau_x = torch.linspace(-0.08, 0.08, n_col)
+    tau_y = torch.linspace(0.05, -0.05, n_col)
+
+    raw_prof = torch.zeros((n_col, 10, nz))
+    raw_prof[:, 1, :] = -10.0  # suppress plume so mixing is purely implicit down-gradient
+    raw_prof[:, 5, :] = 5.0    # softplus(5) ~ 5.0 >> 0.49 explicit CFL limit
+    raw_prof[:, 6, :] = 5.0
+    raw_scal = torch.zeros((n_col, 3))
+
+    out_cpu = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls,
+        qp_pre, qc_pre, qi_pre, u_pre, v_pre, shf, evap, tau_x, tau_y, dt,
+    )
+    dm = rho_d * dz_c
+    # 1. Active mixing across stable inversion (shear reduces far beyond explicit 0.49 cap)
+    shear_pre = (u_pre[-1] - u_pre[0]).abs().mean()
+    shear_post = (out_cpu["u"][-1] - out_cpu["u"][0]).abs().mean()
+    assert float(shear_post) < 0.85 * float(shear_pre), (
+        f"Expected strong implicit momentum mixing across stable inversion, shear {shear_pre:.2f} -> {shear_post:.2f}"
+    )
+    # Also confirm strict monotonicity against interior overshoot (zero-stress test on col with tau=0)
+    u_zero = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls,
+        qp_pre, qc_pre, qi_pre, u_pre, v_pre, shf, evap, torch.zeros_like(tau_x), torch.zeros_like(tau_y), dt,
+    )["u"]
+    assert float(u_zero.min()) >= float(u_pre.min()) - 1.0e-5
+    assert float(u_zero.max()) <= float(u_pre.max()) + 1.0e-5
+
+    # 2. Exact column horizontal momentum conservation
+    du_imp = (dm * (out_cpu["u"] - u_pre)).sum(dim=0)
+    dv_imp = (dm * (out_cpu["v"] - v_pre)).sum(dim=0)
+    u_scale = torch.clamp((dm * u_pre.abs()).sum(dim=0), min=1.0e4)
+    v_scale = torch.clamp((dm * v_pre.abs()).sum(dim=0), min=1.0e4)
+    assert float(((du_imp - tau_x * dt).abs() / u_scale).max()) < 1.0e-6
+    assert float(((dv_imp - tau_y * dt).abs() / v_scale).max()) < 1.0e-6
+
+    # 3. CPU vs MPS/Metal kernel parity
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_gpu = apply_exact_conservation_closure(
+            raw_prof.to(dev), raw_scal.to(dev), rho_d.to(dev), dz_c.to(dev), exner.to(dev),
+            temp_sfc.to(dev), thm_post_ls.to(dev), qn_post_ls.to(dev), qp_pre.to(dev),
+            qc_pre.to(dev), qi_pre.to(dev), u_pre.to(dev), v_pre.to(dev),
+            shf.to(dev), evap.to(dev), tau_x.to(dev), tau_y.to(dev), dt,
+        )
+        du_diff = float((out_gpu["u"].cpu() - out_cpu["u"]).abs().max())
+        dv_diff = float((out_gpu["v"].cpu() - out_cpu["v"]).abs().max())
+        assert du_diff < 1.0e-5, f"MPS vs CPU u mismatch: {du_diff}"
+        assert dv_diff < 1.0e-5, f"MPS vs CPU v mismatch: {dv_diff}"
+
+
 if __name__ == "__main__":
+    test_implicit_momentum_mixing_conservation_inversion_and_gpu_parity()
     test_async_teacher_coldstart_stride_gating()
     test_cohort_id_stride_mismatch_self_heals_crm_and_rad()
     test_ossp_learnable_closure_prior_grads_and_mps_parity()

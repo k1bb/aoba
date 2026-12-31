@@ -6683,10 +6683,11 @@ def step_aoba_model(
             else:
                 drag_c = drag_cached
         langmuir_ocn = model.ocean_waves.langmuir_fac
-        # Apply wave-age sea-surface drag modulation onto open-ocean subcolumns
+        # Apply wave-age sea-surface drag modulation onto open-ocean subcolumns (stress & friction velocity)
         drag_sub = 1.0 + open_ocn_sub * (_cell_to_sub(drag_c, nc, n_sub) - 1.0)
         sfc_diag_sub.tau_x = sfc_diag_sub.tau_x * drag_sub
         sfc_diag_sub.tau_y = sfc_diag_sub.tau_y * drag_sub
+        sfc_diag_sub.u_star = sfc_diag_sub.u_star * torch.sqrt(drag_sub)
 
     is_ocn_sub = sfc_sub.surf_type == SURF_OCEAN
     if str(cfg.ocean_mode).strip().lower() != "ogcm_3d":
@@ -9718,6 +9719,8 @@ def step_aoba_model(
                                 if (int(ny_full) == 1 and int(nx_full) > 1)
                                 else None
                             )
+                            _u_crm_pre_m = mean_2d(sub_c.u)
+                            _v_crm_pre_m = mean_2d(sub_c.v)
                             sp_t_cg = step_crm_physics_and_dynamics(
                                 crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=n_crm_dyn_eff,
                                 u_host_target=uhn_t, v_host_target=vhn_t, tau_sp_mom=dt,
@@ -9740,6 +9743,14 @@ def step_aoba_model(
                                 rho_fb=arho_t, gw_tx=gw_tx_t_cg, gw_ty=gw_ty_t_cg,
                             )
                             rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t = _post_m_cg
+                            # Remove CRM host-velocity relaxation residual (tau_sp_mom = dt) for exact Teacher-Student parity
+                            _alpha_m_rel = -math.expm1(-1.0)
+                            _u_after_rel = (1.0 - _alpha_m_rel) * _u_crm_pre_m + _alpha_m_rel * uhn_t
+                            _v_after_rel = (1.0 - _alpha_m_rel) * _v_crm_pre_m + _alpha_m_rel * vhn_t
+                            _u_po_adj = uhn_t + (u_po - _u_after_rel)
+                            _v_po_adj = vhn_t + (v_po - _v_after_rel)
+                            u_po = torch.where(ok_t_cg.unsqueeze(0), _u_po_adj, u_mt) if ok_t_cg is not None else _u_po_adj
+                            v_po = torch.where(ok_t_cg.unsqueeze(0), _v_po_adj, v_mt) if ok_t_cg is not None else _v_po_adj
                             if pr_rs_cg is not None and pr_ss_cg is not None:
                                 rn_tl = _crm3d_to_tile3d(pr_rs_cg, from_full=True)
                                 sn_tl = _crm3d_to_tile3d(pr_ss_cg, from_full=True)
@@ -10298,9 +10309,13 @@ def step_aoba_model(
                         if (int(ny_full) == 1 and int(nx_full) > 1)
                         else None
                     )
+                    _u_h_cg = uhn_i[:, t_idx_i]
+                    _v_h_cg = vhn_i[:, t_idx_i]
+                    _u_crm_pre_m = mean_2d(sub_c.u)
+                    _v_crm_pre_m = mean_2d(sub_c.v)
                     sp_t_cg = step_crm_physics_and_dynamics(
                         crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=n_crm_dyn_eff,
-                        u_host_target=uhn_i[:, t_idx_i], v_host_target=vhn_i[:, t_idx_i], tau_sp_mom=dt,
+                        u_host_target=_u_h_cg, v_host_target=_v_h_cg, tau_sp_mom=dt,
                         dtheta_m_ls_dt=dthm_t_ls, dq_n_ls_dt=dqn_t_ls,
                         sfc_fluxes=sub_sfc_t_cg, rad_heating_k_s=qrad_pool_i,
                         z_c_col=atmos.z_c[:, t_idx_i], z_w_col=atmos.z_w[:, t_idx_i], dz_c_col=atmos.dz_c[:, t_idx_i],
@@ -10317,7 +10332,7 @@ def step_aoba_model(
                         sub_c,
                         athm_i[:, t_idx_i], aqn_i[:, t_idx_i], aqp_i[:, t_idx_i],
                         aqv_i[:, t_idx_i], aqc_i[:, t_idx_i], aqi_i[:, t_idx_i],
-                        uhn_i[:, t_idx_i], vhn_i[:, t_idx_i],
+                        _u_h_cg, _v_h_cg,
                         sp_t_cg.precip_rain, sp_t_cg.precip_snow,
                         sp_t_cg.precip_rain_sub, sp_t_cg.precip_snow_sub,
                         rho_fb=arho_i[:, t_idx_i],
@@ -10325,6 +10340,14 @@ def step_aoba_model(
                         gw_ty=gw_ty_t_cg,
                     )
                     rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t = _post_m_cg
+                    # Remove CRM host-velocity relaxation residual (tau_sp_mom = dt) for exact Teacher-Student parity
+                    _alpha_m_rel = -math.expm1(-1.0)
+                    _u_after_rel = (1.0 - _alpha_m_rel) * _u_crm_pre_m + _alpha_m_rel * _u_h_cg
+                    _v_after_rel = (1.0 - _alpha_m_rel) * _v_crm_pre_m + _alpha_m_rel * _v_h_cg
+                    _u_po_adj = _u_h_cg + (u_po - _u_after_rel)
+                    _v_po_adj = _v_h_cg + (v_po - _v_after_rel)
+                    u_po = torch.where(ok_t_cg.unsqueeze(0), _u_po_adj, u_mt) if ok_t_cg is not None else _u_po_adj
+                    v_po = torch.where(ok_t_cg.unsqueeze(0), _v_po_adj, v_mt) if ok_t_cg is not None else _v_po_adj
                     if pr_rs_cg is not None and pr_ss_cg is not None:
                         rn_tl = _crm3d_to_tile3d(pr_rs_cg, from_full=True)
                         sn_tl = _crm3d_to_tile3d(pr_ss_cg, from_full=True)
@@ -10868,6 +10891,8 @@ def step_aoba_model(
                         if (int(ny) == 1 and int(nx) > 1)
                         else None
                     )
+                    _u_crm_pre_m_e = mean_2d(sub_crm_t.u) if shadow_pool else None
+                    _v_crm_pre_m_e = mean_2d(sub_crm_t.v) if shadow_pool else None
                     sp_t = step_crm_physics_and_dynamics(
                         crm=sub_crm_t,
                         vgrid=vgrid,
@@ -10948,6 +10973,16 @@ def step_aoba_model(
                     rho_ctx_t, ex_ctx_t, t0_ctx_t = rho_t_pre, exner_mynn_t, temp_mynn_t[0]
                     thm_ctx_t, qn_ctx_t, qp_ctx_t = thm_mynn_t, qn_mynn_t, qp_t_pre
                     qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t = qc_mynn_t, qi_mynn_t, u_mynn_t, v_mynn_t
+                    if _u_crm_pre_m_e is not None and _v_crm_pre_m_e is not None:
+                        _alpha_m_rel = -math.expm1(-1.0)
+                        _uh_e = u_host_new[:, t_idx]
+                        _vh_e = v_host_new[:, t_idx]
+                        _u_after_rel_e = (1.0 - _alpha_m_rel) * _u_crm_pre_m_e + _alpha_m_rel * _uh_e
+                        _v_after_rel_e = (1.0 - _alpha_m_rel) * _v_crm_pre_m_e + _alpha_m_rel * _vh_e
+                        _u_adj_e = _uh_e + (u_t_post - _u_after_rel_e)
+                        _v_adj_e = _vh_e + (v_t_post - _v_after_rel_e)
+                        u_t_post = torch.where(ok_t_post.unsqueeze(0), _u_adj_e, u_ctx_t) if ok_t_post is not None else _u_adj_e
+                        v_t_post = torch.where(ok_t_post.unsqueeze(0), _v_adj_e, v_ctx_t) if ok_t_post is not None else _v_adj_e
                 else:
                     x_train_t = x_all_sd[t_idx]
                     rho_ctx_t, ex_ctx_t, t0_ctx_t = rho_pre_sd[:, t_idx], exner_mynn_sd[:, t_idx], temp_mynn_sd[0, t_idx]

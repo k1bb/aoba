@@ -9095,8 +9095,8 @@ kernel void crm_distill_closure_col(
             float h_pl_k = m_up_k * cp_d * (th_u_mix - th_l1) * ex_int_k;
             float h_eddy_k = m_rem_k * aoba_sigmoid(RP_LOAD(0u, k)) * cp_d * max(th_l0 - th_l1, 0.0f) * ex_int_k;
             h_int_k = h_pl_k + h_eddy_k;
-            fu_int_k = m_up_k * (u_u_mix - u_pre[idx1]) + m_rem_k * aoba_sigmoid(RP_LOAD(5u, k)) * (u_pre[idx] - u_pre[idx1]);
-            fv_int_k = m_up_k * (v_u_mix - v_pre[idx1]) + m_rem_k * aoba_sigmoid(RP_LOAD(6u, k)) * (v_pre[idx] - v_pre[idx1]);
+            fu_int_k = m_up_k * (u_u_mix - u_pre[idx1]);
+            fv_int_k = m_up_k * (v_u_mix - v_pre[idx1]);
 
             float inv_dm1 = 1.0f / dm_k1;
             q_out_pl_next = (m_up_k * dq_out_u) * inv_dm1;
@@ -9203,6 +9203,80 @@ kernel void crm_distill_closure_col(
         q_out_pl_cur = q_out_pl_next;
         q_ice_pl_cur = q_ice_pl_next;
         dq_det_pl_cur = dq_det_pl_next;
+    }
+
+    // Pass 1b: Unconstrained implicit down-gradient momentum diffusion (conservation-only,
+    // zero can_ascend gate, zero 0.49 CFL cap) using increment-form Thomas solve + exact
+    // telescoping flux reconstruction for float32 horizontal-momentum conservation.
+    if (kl >= 2u && kl <= 128u) {
+        float c_tri[128];
+        float d_tri[128];
+        float u_tmp_m[128];
+        for (uint comp = 0u; comp < 2u; ++comp) {
+            uint plane_uv = (comp == 0u) ? 6u : 7u;
+            uint rp_ch = (comp == 0u) ? 5u : 6u;
+            float dm_cur = max(rho_d[c_u] * dz_c[c_u], 1.0e-6f);
+            float u_cur = out_prof[plane_uv * plane + c_u];
+            float g_prev = 0.0f;
+            float u_prev_m = u_cur;
+            float c_prev = 0.0f;
+            float d_prev = 0.0f;
+            for (uint k = 0u; k < kl; ++k) {
+                ulong idx_k = ulong(k) * N_u + c_u;
+                float dm_nxt = 0.0f;
+                float u_nxt = u_cur;
+                float g_next = 0.0f;
+                if (k + 1u < kl) {
+                    ulong idx_n = ulong(k + 1u) * N_u + c_u;
+                    dm_nxt = max(rho_d[idx_n] * dz_c[idx_n], 1.0e-6f);
+                    u_nxt = out_prof[plane_uv * plane + idx_n];
+                    g_next = min(dm_cur, dm_nxt) * aoba_softplus(RP_LOAD(rp_ch, k));
+                }
+                float inv_dm_k = 1.0f / dm_cur;
+                float a_k = (k > 0u) ? (-g_prev * inv_dm_k) : 0.0f;
+                float c_k = (k + 1u < kl) ? (-g_next * inv_dm_k) : 0.0f;
+                float b_k = 1.0f - a_k - c_k;
+                float rhs_k = (g_next * (u_nxt - u_cur) - g_prev * (u_cur - u_prev_m)) * inv_dm_k;
+                if (k == 0u) {
+                    float inv_b = 1.0f / b_k;
+                    c_prev = c_k * inv_b;
+                    d_prev = rhs_k * inv_b;
+                } else {
+                    float inv_den = 1.0f / (b_k - a_k * c_prev);
+                    c_prev = (k + 1u < kl) ? (c_k * inv_den) : 0.0f;
+                    d_prev = (rhs_k - a_k * d_prev) * inv_den;
+                }
+                c_tri[k] = c_prev;
+                d_tri[k] = d_prev;
+                g_prev = g_next;
+                u_prev_m = u_cur;
+                dm_cur = dm_nxt;
+                u_cur = u_nxt;
+            }
+            float du_sol = d_tri[kl - 1u];
+            u_tmp_m[kl - 1u] = out_prof[plane_uv * plane + ulong(kl - 1u) * N_u + c_u] + du_sol;
+            for (int ki = int(kl) - 2; ki >= 0; --ki) {
+                uint k = uint(ki);
+                du_sol = d_tri[k] - c_tri[k] * du_sol;
+                u_tmp_m[k] = out_prof[plane_uv * plane + ulong(k) * N_u + c_u] + du_sol;
+            }
+            float f_tel_prev = 0.0f;
+            float dm_t_cur = max(rho_d[c_u] * dz_c[c_u], 1.0e-6f);
+            for (uint k = 0u; k < kl; ++k) {
+                ulong idx_k = ulong(k) * N_u + c_u;
+                float dm_t_nxt = 0.0f;
+                float f_tel_cur = 0.0f;
+                if (k + 1u < kl) {
+                    ulong idx_n = ulong(k + 1u) * N_u + c_u;
+                    dm_t_nxt = max(rho_d[idx_n] * dz_c[idx_n], 1.0e-6f);
+                    float g_k = min(dm_t_cur, dm_t_nxt) * aoba_softplus(RP_LOAD(rp_ch, k));
+                    f_tel_cur = g_k * (u_tmp_m[k] - u_tmp_m[k + 1u]);
+                }
+                out_prof[plane_uv * plane + idx_k] += (f_tel_prev - f_tel_cur) / dm_t_cur;
+                f_tel_prev = f_tel_cur;
+                dm_t_cur = dm_t_nxt;
+            }
+        }
     }
 
     // Pass 2 (top-down over 0..kl-1): implicit cloud-ice sedimentation + clear-sky sublimation + Stefan melting,

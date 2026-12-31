@@ -910,14 +910,34 @@ def apply_exact_conservation_closure(
         d_temp_sfc = torch.cat([((shf * dt) / (C.CP_D * dm[0])).unsqueeze(0), torch.zeros((nz_c - 1, b_out), device=dm.device, dtype=dm.dtype)], dim=0)
         d_temp_trans = d_temp_sfc + torch.cat([-h_int / (C.CP_D * dm[:-1]), z_row], dim=0) + torch.cat([z_row, h_int / (C.CP_D * dm[1:])], dim=0)
 
-        fu_int = fu_pl + m_rem * torch.sigmoid(rp[5, :-1]) * (u_pre[:-1] - u_pre[1:])
-        fv_int = fv_pl + m_rem * torch.sigmoid(rp[6, :-1]) * (v_pre[:-1] - v_pre[1:])
+        # Unconstrained implicit down-gradient momentum diffusion (conservation-only, zero can_ascend gate,
+        # zero 0.49 CFL cap) using increment-form tridiagonal solve + exact telescoping flux reconstruction.
         du_sfc = torch.cat([((tau_x * dt) / dm[0]).unsqueeze(0), torch.zeros((nz_c - 1, b_out), device=dm.device, dtype=dm.dtype)], dim=0)
         dv_sfc = torch.cat([((tau_y * dt) / dm[0]).unsqueeze(0), torch.zeros((nz_c - 1, b_out), device=dm.device, dtype=dm.dtype)], dim=0)
-        du_cons = du_sfc + torch.cat([-fu_int / dm[:-1], z_row], dim=0) + torch.cat([z_row, fu_int / dm[1:]], dim=0)
-        dv_cons = dv_sfc + torch.cat([-fv_int / dm[:-1], z_row], dim=0) + torch.cat([z_row, fv_int / dm[1:]], dim=0)
-        u_new = u_pre + du_cons
-        v_new = v_pre + dv_cons
+        u_star_mom = u_pre + du_sfc + torch.cat([-fu_pl / dm[:-1], z_row], dim=0) + torch.cat([z_row, fu_pl / dm[1:]], dim=0)
+        v_star_mom = v_pre + dv_sfc + torch.cat([-fv_pl / dm[:-1], z_row], dim=0) + torch.cat([z_row, fv_pl / dm[1:]], dim=0)
+        g_u = dm_min * F.softplus(rp[5, :-1])
+        g_v = dm_min * F.softplus(rp[6, :-1])
+
+        from aoba.kernels import solve_tridiagonal_pytorch
+
+        def _implicit_momentum_mix(u_s: torch.Tensor, g_int: torch.Tensor) -> torch.Tensor:
+            g_lo = torch.cat([z_row, g_int], dim=0)
+            g_hi = torch.cat([g_int, z_row], dim=0)
+            inv_dm_l = 1.0 / dm
+            dl_t = -g_lo * inv_dm_l
+            du_t = -g_hi * inv_dm_l
+            d_t = 1.0 - dl_t - du_t
+            du_dn = torch.cat([u_s[1:] - u_s[:-1], z_row], dim=0)
+            du_up = torch.cat([z_row, u_s[1:] - u_s[:-1]], dim=0)
+            rhs_t = (g_hi * du_dn - g_lo * du_up) * inv_dm_l
+            du_inc = solve_tridiagonal_pytorch(dl_t, d_t, du_t, rhs_t)
+            u_tmp = u_s + du_inc
+            f_tel = g_int * (u_tmp[:-1] - u_tmp[1:])
+            return u_s + torch.cat([-f_tel / dm[:-1], z_row], dim=0) + torch.cat([z_row, f_tel / dm[1:]], dim=0)
+
+        u_new = _implicit_momentum_mix(u_star_mom, g_u)
+        v_new = _implicit_momentum_mix(v_star_mom, g_v)
     else:
         qn_trans = q_tot
         d_temp_trans = ((shf * dt) / (C.CP_D * dm[0])).unsqueeze(0)
@@ -2806,7 +2826,7 @@ def _compute_distill_loss(
             return v.mean(dim=(1, 2))
 
     w_prof = _cached_loss_weights(
-        "crm_prof", (2.0, 2.5, 0.8, 1.5, 1.5, 0.5, 0.5, 1.8), (8, 1, 1), tp.device, tp.dtype
+        "crm_prof", (2.0, 2.5, 0.8, 1.5, 1.5, 2.0, 2.0, 1.8), (8, 1, 1), tp.device, tp.dtype
     )
     l_prof = (_ptmean_3d((prof_p2 - prof_t2).square()) * w_prof.view(8)).sum()
 
@@ -2815,6 +2835,23 @@ def _compute_distill_loss(
     w_pbl = _cached_loss_weights(f"crm_pbl_{nz_loc}", pbl_vals, (nz_loc, 1), tp.device, tp.dtype)
     l_t_pbl = _ptmean_2d(w_pbl * (t_p2 - t_t2).square())
     z_sc = torch.zeros((), device=t_p2.device, dtype=t_p2.dtype)
+    u_t2 = torch.cat([tp[5], tp[5]], dim=1)
+    v_t2 = torch.cat([tp[6], tp[6]], dim=1)
+    l_uv_pbl = _ptmean_2d(w_pbl * ((pb_loc["u"] - u_t2).square() + (pb_loc["v"] - v_t2).square()) * 0.04)
+    l_uv_grad = (
+        _ptmean_2d(
+            (
+                ((pb_loc["u"][1:] - pb_loc["u"][:-1]) - (u_t2[1:] - u_t2[:-1])).square()
+                + ((pb_loc["v"][1:] - pb_loc["v"][:-1]) - (v_t2[1:] - v_t2[:-1])).square()
+            ) * 0.04
+        )
+        if nz_loc >= 2
+        else z_sc
+    )
+    l_uv_mean = (
+        _smean_2d_sq(pb_loc["u"] - u_t2, 0.2).mean()
+        + _smean_2d_sq(pb_loc["v"] - v_t2, 0.2).mean()
+    ) * 4.0
     l_t_grad = _ptmean_2d(((t_p2[1:] - t_p2[:-1]) - (t_t2[1:] - t_t2[:-1])).square()) if nz_loc >= 2 else z_sc
     l_q_grad = (
         1.0 * _ptmean_2d((((qn_p2[1:] - qn_p2[:-1]) - (qn_t2[1:] - qn_t2[:-1])) * 1.0e3).square())
@@ -2846,7 +2883,7 @@ def _compute_distill_loss(
         + w_scal[1, 0] * _ptmean_1d((scal_p2[1] - scal_t2[1]).square())
         + w_scal[2, 0] * _ptmean_1d((scal_p2[2] - scal_t2[2]).square())
     )
-    loss = l_prof + l_scal + 2.0 * l_t_pbl + 1.2 * l_t_grad + l_q_grad
+    loss = l_prof + l_scal + 2.0 * l_t_pbl + 1.2 * l_t_grad + l_q_grad + 1.5 * l_uv_pbl + 1.5 * l_uv_grad + l_uv_mean
 
     p_tot_t_mmd = torch.clamp((tgt_s[:, 0] + tgt_s[:, 1]) * 86400.0, min=0.0)
     p_tot_t2 = torch.cat([p_tot_t_mmd, p_tot_t_mmd], dim=0)
