@@ -3751,15 +3751,16 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
         and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
     ):
         _min_mature = min(16, max(n_pool_act // 2, 1))
+        _strat_min_age = 4 if int(model.crm_distill.dwell_steps) >= 12 else 2
         _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
         if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
             _m_list = [
                 i for i in range(n_pool_act)
-                if (pool.slot_age_cpu[i] >= 2 if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
+                if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
             ]
             _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
         else:
-            _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 2]
+            _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= _strat_min_age]
             _sh_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
         _dev_loc = t_idx.device
         if len(_m_list) < _min_mature:
@@ -11159,15 +11160,16 @@ def step_aoba_model(
                     and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
                 ):
                     _min_mature = min(16, max(n_pool_act // 2, 1))
+                    _strat_min_age = 4 if int(model.crm_distill.dwell_steps) >= 12 else 2
                     _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
                     if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
                         _m_list = [
                             i for i in range(n_pool_act)
-                            if (pool.slot_age_cpu[i] >= 2 if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
+                            if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
                         ]
                         _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
                     else:
-                        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 2]
+                        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= _strat_min_age]
                         _sh_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
                     _dev_loc = t_idx.device
                     if len(_m_list) < _min_mature:
