@@ -3829,6 +3829,17 @@ $$
 
 $\mathcal{T}$ is the transport of the aerosols (SCVT FCT, Eq. 10.4g mixing and, when enabled, the convective plume, where $R_u = 0$ for $^{222}\mathrm{Rn}$ and $0.99$ for $^{210}\mathrm{Pb}$), $\mathcal{D}_{\mathrm{SO_4}}$ the settling, dry deposition, and wet removal of sulfate, and the half-lives are $3.8235\ \mathrm{d}$ and $22.2\ \mathrm{yr}$. $F_{\mathrm{Rn}}$ is $10^4\ \mathrm{atoms\ m^{-2}\ s^{-1}}$ on land within $60^\circ$ of the equator, $50$ on land at $60$–$70^\circ$ and over open ocean within $70^\circ$, and zero poleward and over ice sheets; below $0\ {}^\circ\mathrm{C}$ land emits one third.
 
+When `enable_so2_tracer = true` (default `false`), sulfur enters as $\mathrm{SO_2}$ and becomes sulfate on the way (`src/aoba/so2_chemistry.py`):
+
+$$
+\begin{aligned}
+\frac{\partial q_{\mathrm{SO_2}}}{\partial t} &= \mathcal{T}(q_{\mathrm{SO_2}}) + \frac{\delta_{k,0}\,(E_{\mathrm{SO_2}} - \rho v_d q_{\mathrm{SO_2}})}{\Delta m_0} - \left(k_{\mathrm{OH}}[\mathrm{OH}] + f_c\,(k_{\mathrm{O_3}} + k_{\mathrm{H_2O_2}} x_{\mathrm{H_2O_2}})\right) q_{\mathrm{SO_2}} - \mathcal{W}, \\
+\frac{\partial q_{\mathrm{SO_4}}}{\partial t} &= \cdots + \frac{M_{\mathrm{SO_4}}}{M_{\mathrm{SO_2}}}\left(k_{\mathrm{OH}}[\mathrm{OH}] + f_c\,(k_{\mathrm{O_3}} + k_{\mathrm{H_2O_2}} x_{\mathrm{H_2O_2}})\right) q_{\mathrm{SO_2}}, \qquad [\mathrm{OH}] = 4.35\times 10^{6}\,\mu_0\ \mathrm{cm^{-3}}
+\end{aligned} \tag{10.4j}
+$$
+
+Anthropogenic emissions are taken in full, 2.5% of them as sulfate (Stier et al., 2005); the fixed 35% loss that the direct sulfate source assumes is replaced by explicit dry deposition. DMS sulfur enters as $\mathrm{SO_2}$. $k_{\mathrm{OH}}$ follows Sun et al. (2022), and $[\mathrm{OH}]$, zero above 200 hPa, has the global tropospheric mean of Lelieveld et al. (2016). The in-cloud rates use Henry's law, the dissociation of $\mathrm{S(IV)}$ at pH 4.5, and the constants tabulated in Jaruga and Pawlowska (2018), in the liquid water of the cloudy share $f_c$ of a layer (`enable_aerosol_rainout`); clouds inside the convective plume do not react. $x_{\mathrm{H_2O_2}}$ is a transported tracer: in-cloud oxidation uses it mole by mole, and it returns to an observed profile (Hamryszczak et al., 2023), scaled by $\mu_0$, at its photochemical loss rate. $v_d$ combines the resistances of Zhang et al. (2003) for water, snow and ice, soil, and vegetation. $\mathcal{W}$ is the removal of the dissolved share (about 3%) by the plume and by rainout. All sulfur that leaves $\mathrm{SO_2}$ is deposited or becomes sulfate. With `enable_aerosol_budget`, `monthly.zarr` also holds `emis_so2`, `drydep_so2`, `wetdep_so2`, `oxgas_so2`, and `oxaq_so2`.
+
 When `enable_aerosol_budget = true`, the emission, dry deposition, and wet deposition of the four species, dust, and $^{210}\mathrm{Pb}$ are integrated every step, and `monthly.zarr` holds their exact time means (`emis_*`, `drydep_*`, `wetdep_*`) and the column loads (`load_*`). Dry deposition is the implicit surface flux; wet deposition is the rest of the column loss, layer by layer, plus what Eq. (10.4h) and the plume deposit.
 
 Wildfire BC and OC emissions are lofted uniformly across $[0, z_{\mathrm{plume}}]$ according to Byram fireline intensity $I_B\ [\mathrm{kW\ m^{-1}}]$ (Freitas et al., 2007; Val Martin et al., 2012), while biogenic SOA enters the lowest layer:
@@ -4248,7 +4259,7 @@ All 25 sections and 580 unique global parameters (581 total TOML section entries
 | TOML Section | Keys | Scope |
 | :--- | ---: | :--- |
 | `[grid]` | 29 | SCVT `glevel`, `domain_mode`, `atmos_grid_mode`, vertical `nz`/`z_top`, CRM `(nx, ny, dx)`, time steps, chunking |
-| `[forcing]` | 162 | All selectable schemes (`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `ghg_mode`, `solar_mode`, `volcanic_mode`, `planet_preset`), two-GPU `ocean_device`, convective CMT, CMIP metadata, LULCC/anthropogenic forcing, OSSP distillation, orbit, calendar, ESM/HESM switches |
+| `[forcing]` | 164 | All selectable schemes (`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `ghg_mode`, `solar_mode`, `volcanic_mode`, `planet_preset`), two-GPU `ocean_device`, convective CMT, CMIP metadata, LULCC/anthropogenic forcing, OSSP distillation, orbit, calendar, ESM/HESM switches |
 | `[icesheet]` | 6 | Dynamic SIA ice-sheet switch, EMA timescale, acceleration factor, isostasy timescale |
 | `[socioecon]` | 16 | Endogenous nation partitioning, demographic/migration, economic, trade, and governance parameters |
 | `[output]` | 34 | Zarr v3 cadence/splitting, CSV, mid-run checkpoints, CMIP7/COSP2 output |

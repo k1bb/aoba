@@ -2413,8 +2413,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         for k, v in ckpt["aerosols"].items():
             if not hasattr(model.aerosols, k):
                 continue
-            # The active config decides on 222Rn/210Pb, and budget integrals start afresh
-            if k in ("budget_acc", "budget_acc_s") or (k in ("q_rn222", "q_pb210") and (v is None or getattr(model.aerosols, k) is None)):
+            # The active config decides on 222Rn/210Pb and SO2/H2O2, and budget integrals start afresh
+            if k in ("budget_acc", "budget_acc_s") or (k in ("q_rn222", "q_pb210", "q_so2", "q_h2o2") and (v is None or getattr(model.aerosols, k) is None)):
                 continue
             if not isinstance(v, torch.Tensor):
                 setattr(model.aerosols, k, v)
@@ -3559,6 +3559,8 @@ def _build_monthly_mean_xarray(
         "emis_ss_kgm2s": "kg m-2 s-1", "emis_so4_kgm2s": "kg m-2 s-1",
         **{f"{f}_{sp}_kgm2s": "kg m-2 s-1" for f in ("emis", "drydep", "wetdep") for sp in ("ss", "so4", "bc", "oc", "dust")},
         **{f"load_{sp}_kgm2": "kg m-2" for sp in ("ss", "so4", "bc", "oc")},
+        **{f"{f}_so2_kgm2s": "kg m-2 s-1" for f in ("emis", "drydep", "wetdep", "oxgas", "oxaq")},
+        "so2_sfc_kgkg": "kg kg-1", "load_so2_kgm2": "kg m-2", "load_h2o2_kgm2": "kg m-2",
         "emis_rn222_bq_m2s": "Bq m-2 s-1", "drydep_pb210_bq_m2s": "Bq m-2 s-1", "wetdep_pb210_bq_m2s": "Bq m-2 s-1",
         "rn222_sfc_bq_kg": "Bq kg-1", "pb210_sfc_mbq_kg": "mBq kg-1", "rn222_col_bq_m2": "Bq m-2", "pb210_col_bq_m2": "Bq m-2",
         "o3_sfc_ppbv": "ppbv", "o3_tropo_du": "DU", "o3_drydep": "kg m-2 s-1",
@@ -5918,6 +5920,8 @@ def main() -> None:
                         from aoba.aerosols import PB210_LAMBDA_S, RN222_LAMBDA_S, read_budget_means
 
                         for bk, bv in read_budget_means(ae_s).items():
+                            if bk.endswith("_so2") and ae_s.q_so2 is None:
+                                continue
                             if bk.endswith("rn222") or bk.endswith("pb210"):
                                 if ae_s.q_rn222 is None:
                                     continue
@@ -5928,6 +5932,10 @@ def main() -> None:
                         if ae_s.budget_acc is not None:
                             for sp_ae in ("ss", "so4", "bc", "oc"):
                                 sample[f"load_{sp_ae}_kgm2"] = (m_air_ae * getattr(ae_s, f"q_{sp_ae}")).sum(dim=0)
+                        if ae_s.q_so2 is not None and ae_s.q_h2o2 is not None:
+                            sample["so2_sfc_kgkg"] = ae_s.q_so2[0]
+                            sample["load_so2_kgm2"] = (m_air_ae * ae_s.q_so2).sum(dim=0)
+                            sample["load_h2o2_kgm2"] = (m_air_ae * ae_s.q_h2o2).sum(dim=0)
                         if ae_s.q_rn222 is not None and ae_s.q_pb210 is not None:
                             sample["rn222_sfc_bq_kg"] = RN222_LAMBDA_S * ae_s.q_rn222[0]
                             sample["pb210_sfc_mbq_kg"] = 1.0e3 * PB210_LAMBDA_S * ae_s.q_pb210[0]

@@ -209,6 +209,7 @@ class AOBAConfig:
     enable_aerosol_rainout: bool = True     # In-cloud and below-cloud scavenging by the closure's layer precipitation, instead of the bulk washout
     enable_aerosol_budget: bool = False      # Accumulate emission, dry and wet deposition of the bulk aerosols and dust each step for monthly budgets
     enable_radionuclide_tracers: bool = False  # Passive 222Rn and 210Pb (Jacob et al., 1997) to test transport and wet removal
+    enable_so2_tracer: bool = False          # Prognostic SO2 that is deposited or oxidized to sulfate (gas phase and in cloud)
     enable_prognostic_ch4_n2o: bool = False  # Prognostic natural CH4 (wetland/fire/OH) & N2O (soil/ocean/UV) cycles
     enable_silicate_weathering: bool = False # Carbonate-silicate weathering CO2 thermostat & riverine alkalinity
     enable_co2_3d_transport: bool = False    # 3D SCVT FCT CO2 transport (Keeling Curve) when co2_mode="prognostic"
@@ -2422,6 +2423,15 @@ def init_aoba_model(
                 init_aerosol_budget(model.aerosols)
             if bool(cfg.enable_radionuclide_tracers):
                 init_radionuclide_tracers(model.aerosols, mesh.lat_cell)
+    if model.aerosols is not None and bool(cfg.enable_so2_tracer):
+        if bool(getattr(cfg, "enable_mam4_aerosols", False)):
+            warnings.warn("enable_so2_tracer is not used with enable_mam4_aerosols", stacklevel=2)
+        else:
+            if not bool(cfg.enable_aerosol_rainout):
+                warnings.warn("enable_so2_tracer without enable_aerosol_rainout has no in-cloud oxidation", stacklevel=2)
+            from aoba.so2_chemistry import init_so2_tracers
+
+            init_so2_tracers(model.aerosols, diagnose_pressure_temperature_rh(model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v)[0])
     if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
         from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
 
@@ -8107,10 +8117,10 @@ def step_aoba_model(
         atmos.q_dust_fine = qd_base * DUST_LEGACY_RESTART_FINE_FRAC
         atmos.q_dust_coarse = qd_base * (1.0 - DUST_LEGACY_RESTART_FINE_FRAC)
     has_aero_adv = bool((bool(cfg.enable_natural_aerosols) or bool(cfg.enable_anthro_aerosols)) and model.aerosols is not None)
-    # Advected aerosol-state fields: the four species, then the optional 222Rn and 210Pb
+    # Advected aerosol-state fields: the four species, then the optional 222Rn, 210Pb, SO2 and H2O2
     _aero_adv_names: tuple[str, ...] = (
         ("q_ss", "q_so4", "q_bc", "q_oc")
-        + tuple(n for n in ("q_rn222", "q_pb210") if getattr(model.aerosols, n, None) is not None)
+        + tuple(n for n in ("q_rn222", "q_pb210", "q_so2", "q_h2o2") if getattr(model.aerosols, n, None) is not None)
         if has_aero_adv else ()
     )
     n_aero_adv = len(_aero_adv_names)
@@ -13380,6 +13390,8 @@ def step_aoba_model(
                     rainout_flux=(flux_iso_i if bool(cfg.enable_aerosol_rainout) else None),
                     use_ccn_loft=(not (bool(cfg.enable_aerosol_convective_transport) and flux_iso_i is not None)),
                     dust_budget_kgm2s=du_budget_o,
+                    mu0=mu0_i, lai=lai_h, f_snow=fsnow_c,
+                    o3_vmr=(oz_in[_oz_keys.index("o3_vmr")] if (_do_o3 and "o3_vmr" in _oz_keys) else None),
                 )
             if _do_snow_bc:
                 sfc_cp = copy.copy(sfc_sub)
@@ -14231,6 +14243,8 @@ def step_aoba_model(
                 rainout_flux=(flux_iso if bool(cfg.enable_aerosol_rainout) else None),
                 use_ccn_loft=(not (bool(cfg.enable_aerosol_convective_transport) and flux_iso is not None)),
                 dust_budget_kgm2s=dust_budget_cell,
+                mu0=mu0, lai=sfc.bio.lai, f_snow=f_snow_cell,
+                o3_vmr=(model.ozone.o3_vmr if model.ozone is not None else None),
             )
         # 8b-2. SNICAR Snow/Sea-Ice BC + Dust Albedo Darkening (Flanner et al., 2007, 2009)
         if bool(cfg.enable_snow_bc_darkening):

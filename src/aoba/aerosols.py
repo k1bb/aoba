@@ -121,11 +121,14 @@ RN222_FROZEN_FACTOR: float = 1.0 / 3.0  # Land emission is cut threefold below 0
 
 # Order of the rows of `budget_acc` [kg m^-2 for aerosols and dust; atoms m^-2 for 222Rn and 210Pb]
 AEROSOL_SPECIES: tuple[str, ...] = ("ss", "so4", "bc", "oc")
+# SO2 rows [kg SO2 m^-2]: source, deposition, and oxidation to sulfate by OH and in cloud (`enable_so2_tracer`)
+SO2_BUDGET_FIELDS: tuple[str, ...] = ("emis_so2", "drydep_so2", "wetdep_so2", "oxgas_so2", "oxaq_so2")
 BUDGET_FIELDS: tuple[str, ...] = (
     tuple(f"emis_{sp}" for sp in AEROSOL_SPECIES)
     + tuple(f"drydep_{sp}" for sp in AEROSOL_SPECIES)
     + tuple(f"wetdep_{sp}" for sp in AEROSOL_SPECIES)
     + ("emis_dust", "drydep_dust", "wetdep_dust", "emis_rn222", "drydep_pb210", "wetdep_pb210")
+    + SO2_BUDGET_FIELDS
 )
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
@@ -222,6 +225,8 @@ class NaturalAerosolState:
     budget_acc_s: torch.Tensor | None = None    # Time covered by `budget_acc` [s] (0-dim)
     q_rn222: torch.Tensor | None = None         # 222Rn [atoms kg^-1] [Nz, N_cells]
     q_pb210: torch.Tensor | None = None         # 210Pb [atoms kg^-1] [Nz, N_cells]
+    q_so2: torch.Tensor | None = None           # SO2 [kg kg^-1] [Nz, N_cells] (None when enable_so2_tracer=False)
+    q_h2o2: torch.Tensor | None = None          # H2O2 that limits in-cloud oxidation [kg kg^-1] [Nz, N_cells]
 
 
 def init_natural_aerosol_state(
@@ -1084,6 +1089,10 @@ def step_natural_aerosols_column(
     water_flux: torch.Tensor | None = None,
     rainout_flux: torch.Tensor | None = None,
     use_ccn_loft: bool = True,
+    mu0: torch.Tensor | None = None,
+    lai: torch.Tensor | None = None,
+    f_snow: torch.Tensor | None = None,
+    o3_vmr: torch.Tensor | None = None,
 ) -> None:
     """Advance natural + optional anthropogenic aerosol columns (emission, plume, PBL mixing, settling, washout) & AOD/CCN.
 
@@ -1092,6 +1101,8 @@ def step_natural_aerosols_column(
     species, 222Rn and 210Pb (`aerosol_plume_transport`); without it they see no convective transport.
     `rainout_flux` (`WATER_FLUX_PLANES`) replaces the bulk washout with separate in-cloud and below-cloud scavenging
     (`aerosol_rainout`). The modal scheme (`enable_mam4_aerosols`) uses neither.
+    With `aero.q_so2` (`enable_so2_tracer`) sulfur enters as SO2 and turns into sulfate (`so2_chemistry.step_so2_column`), which
+    needs `temp_3d`, `pres_3d`, `mu0`, `lai` and `f_snow`; without `o3_vmr` it assumes a fixed ozone.
     """
     if enable_mam4_aerosols:
         if enable_natural_sources:
@@ -1166,7 +1177,20 @@ def step_natural_aerosols_column(
     else:
         emis_ss = torch.zeros_like(u10_ms)
         emis_so4 = torch.zeros_like(u10_ms)
-    if anthro_so4_kg_m2s is not None:
+    use_so2 = aero.q_so2 is not None and aero.q_h2o2 is not None
+    emis_so2 = None
+    if use_so2:
+        from aoba.anthro_aerosols import SO2_TO_SO4_MASS_FACTOR
+        from aoba.so2_chemistry import F_PRIMARY_SO4, SO2_TO_SO4
+
+        # DMS sulfur enters as SO2. The anthropogenic flux is given as sulfate after an assumed SO2 deposition: undo that
+        emis_so2 = emis_so4 / SO2_TO_SO4
+        emis_so4 = torch.zeros_like(emis_so4)
+        if anthro_so4_kg_m2s is not None:
+            anthro_so2 = torch.clamp(anthro_so4_kg_m2s, min=0.0) / SO2_TO_SO4_MASS_FACTOR
+            emis_so2 = emis_so2 + (1.0 - F_PRIMARY_SO4) * anthro_so2
+            emis_so4 = F_PRIMARY_SO4 * SO2_TO_SO4 * anthro_so2
+    elif anthro_so4_kg_m2s is not None:
         emis_so4 = emis_so4 + torch.clamp(anthro_so4_kg_m2s, min=0.0)
     emis_bc_fire = (
         torch.clamp(fire_bc_kg_m2s, min=0.0)
@@ -1234,6 +1258,19 @@ def step_natural_aerosols_column(
     # `aerosol_rainout` takes over the wet removal: no bulk washout in the column step
     precip_bulk = precip_rate if rainout_flux is None else torch.zeros_like(precip_rate)
     want_budget = aero.budget_acc is not None and aero.budget_acc_s is not None
+    so2_rows = None
+    if use_so2:
+        # Before the sulfate step, so that sulfate made in cloud can rain out in the same step
+        from aoba.so2_chemistry import step_so2_column
+
+        assert emis_so2 is not None and temp_3d is not None and pres_3d is not None and mu0 is not None
+        zero_c = torch.zeros_like(emis_ss)
+        so2_rows = step_so2_column(
+            aero, rho_d, dz_c, temp_3d, pres_3d, emis_so2, surf_type, f_seaice,
+            f_snow if f_snow is not None else zero_c, lai if lai is not None else zero_c,
+            rh_3d[0] if rh_3d is not None else torch.full_like(emis_ss, 0.7),
+            mu0, precip_rate, u10_ms, u_st, dt, o3_vmr=o3_vmr, water_flux=water_flux, rainout_flux=rainout_flux,
+        )
     q_pre_4 = torch.stack([aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc], dim=0).clamp(min=0.0) if want_budget else None
     emis_4 = torch.stack([emis_ss, emis_so4, emis_bc, emis_oc], dim=0)
     if (
@@ -1344,6 +1381,7 @@ def step_natural_aerosols_column(
         rows = torch.cat([
             torch.clamp(emis_4, min=0.0), dry_4, wet_4,
             dust_budget_kgm2s if dust_budget_kgm2s is not None else zero_3, rn_pb if rn_pb is not None else zero_3,
+            so2_rows if so2_rows is not None else torch.zeros((len(SO2_BUDGET_FIELDS), int(emis_4.shape[1])), device=emis_4.device, dtype=emis_4.dtype),
         ], dim=0)
         aero.budget_acc = aero.budget_acc + float(dt) * rows.to(aero.budget_acc.dtype)
         aero.budget_acc_s = aero.budget_acc_s + float(dt)
