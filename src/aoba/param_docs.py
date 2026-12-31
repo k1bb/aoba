@@ -295,8 +295,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Initial warmup steps [-] for OSSP to populate the GPU replay buffer from the genuine CRM and pre-train the surrogate before activating full surrogate inference (default 24).",
     },
     "crm_distill_dwell_steps": {
-        "ja": "OSSP 教師ローテーション班の連続滞在ステップ数 [-]（既定 30）。48 以上（例：60〜240）にすると教師の 50% を全球層化永続アンカー列として固定し、RCE_large の対流自己組織化を長期連続発展させながら学習できる。",
-        "en": "Continuous teacher dwell steps [-] per rotating OSSP cohort (default 30). Values >= 48 (e.g., 60-240) activate a 50% globally stratified persistent anchor cohort so RCEMIP-class convective self-aggregation matures uninterrupted.",
+        "ja": "OSSP 教師ローテーション班の連続滞在ステップ数 [-]（既定 15）。48 以上（例：60〜240）にすると教師の 50% を全球層化永続アンカー列として固定し、RCE_large の対流自己組織化を長期連続発展させながら学習できる。",
+        "en": "Continuous teacher dwell steps [-] per rotating OSSP cohort (default 15). Values >= 48 (e.g., 60-240) activate a 50% globally stratified persistent anchor cohort so RCEMIP-class convective self-aggregation matures uninterrupted.",
     },
     "crm_distill_hidden_dim": {
         "ja": "OSSP CRM 代理ネットワーク（純粋密行列積 Residual Column MLP）の隠れ層幅 [-]（既定 256）。増やすと表現力が上がり、減らすと推論が高速化する。",
