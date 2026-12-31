@@ -2430,7 +2430,7 @@ def init_crm_self_distill_state(
         cell_ids = global_cell_ids.to(device=device, dtype=torch.int64).reshape(-1)
     else:
         cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
-    cohort_id = ((cell_ids * 2654435761) % st).to(torch.int64)
+    cohort_id = ((cell_ids * _pick_coprime_stride(st)) % st).to(torch.int64)
     return CRMSelfDistillState(
         net=net,
         optimizer=opt,
@@ -2455,13 +2455,30 @@ def _get_cohort_members(
     cache_owner: object | None = None,
 ) -> list[torch.Tensor]:
     """Return cached list of per-cohort cell-index tensors (eliminates repeated `torch.nonzero` GPU syncs)."""
+    st = max(int(stride), 1)
     cached = getattr(cache_owner, "_cohort_members_cache", None) if cache_owner is not None else None
-    if cached is not None and cached[0] is cohort_id and cached[1] == stride:
+    if cached is not None and cached[0] is cohort_id and cached[1] == st:
         return cached[2]
-    cid_cpu = cohort_id.detach().cpu()
+    cid_cpu = cohort_id.detach().cpu().to(dtype=torch.int64)
     dev = cohort_id.device
+    n_cells = int(cid_cpu.numel())
+    expected_unique = min(st, n_cells)
+    valid_cohorts = n_cells == 0 or (
+        int(cid_cpu.min().item()) >= 0
+        and int(cid_cpu.max().item()) < st
+        and int((torch.bincount(cid_cpu, minlength=st) > 0).sum().item()) == expected_unique
+    )
+    cache_key_tensor = cohort_id
+    if not valid_cohorts:
+        rebuilt_cpu = ((torch.arange(n_cells, dtype=torch.int64) * _pick_coprime_stride(st)) % st).to(torch.int64)
+        cid_cpu = rebuilt_cpu
+        rebuilt_dev = rebuilt_cpu.to(device=dev)
+        cache_key_tensor = rebuilt_dev
+        if cache_owner is not None and hasattr(cache_owner, "cohort_id"):
+            setattr(cache_owner, "cohort_id", rebuilt_dev)
+            setattr(cache_owner, "_sel_cache", None)
     members: list[torch.Tensor] = []
-    for c in range(stride):
+    for c in range(st):
         idx_c = torch.nonzero(cid_cpu == c, as_tuple=False).squeeze(-1)
         if int(idx_c.numel()) > 1:
             # Deterministic per-cohort shuffle so prefix slices (`anchor_all[:n_anchor]`)
@@ -2470,7 +2487,7 @@ def _get_cohort_members(
             idx_c = idx_c[torch.randperm(int(idx_c.numel()), generator=gen)]
         members.append(idx_c.to(dev))
     if cache_owner is not None:
-        setattr(cache_owner, "_cohort_members_cache", (cohort_id, stride, members))
+        setattr(cache_owner, "_cohort_members_cache", (cache_key_tensor, st, members))
     return members
 
 
@@ -5038,7 +5055,7 @@ def init_rad_self_distill_state(
         cell_ids = global_cell_ids.to(device=device, dtype=torch.int64).reshape(-1)
     else:
         cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
-    cohort_id = ((cell_ids * 2654435761) % st).to(torch.int64)
+    cohort_id = ((cell_ids * _pick_coprime_stride(st)) % st).to(torch.int64)
     return RadSelfDistillState(
         net=net,
         optimizer=opt,
@@ -5111,10 +5128,12 @@ def select_rad_teacher_indices(
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
         return cached[1]
+    members = _get_cohort_members(state.cohort_id, state.stride, state)
     res = _select_hybrid_teacher_indices(
         state.cohort_id, state.last_uncertainty,
         state.n_cells, state.stride, state.steps_seen, state.warmup_steps, state.dwell_steps,
         allow_sparse_warmup=allow_sparse_warmup,
+        cohort_members=members,
     )
     state._sel_cache = (bucket, res)  # type: ignore[attr-defined]
     return res

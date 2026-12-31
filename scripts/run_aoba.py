@@ -2966,7 +2966,29 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             if isinstance(_cv, torch.Tensor) and (_cur_v is None or tuple(_cv.shape) == tuple(_cur_v.shape)):
                                 if is_same_res_atm_perm and atm_h_idx is not None and int(_cv.shape[-1]) == nc_old:
                                     _cv = _remap_horizontal_tensor(_cv.cpu(), atm_h_idx, nc_old)
+                                if _ck_arr == "cohort_id":
+                                    _st_act = max(int(model.crm_distill.stride), 1)
+                                    _exp_u = min(_st_act, int(_cv.numel()))
+                                    _cv_i = _cv.detach().cpu().to(dtype=torch.int64)
+                                    _ok_cid = _exp_u == 0 or (
+                                        int(_cv_i.min().item()) == 0
+                                        and int(_cv_i.max().item()) == _exp_u - 1
+                                        and int(_cv_i.unique().numel()) == _exp_u
+                                    )
+                                    if not _ok_cid:
+                                        print(
+                                            f"  [OSSP Cohort Rebuild] CRM checkpoint cohort_id "
+                                            f"(unique={int(_cv_i.unique().numel())}, max={int(_cv_i.max().item())}) "
+                                            f"!= active stride={_st_act}; retaining fresh stratified cohort_id.",
+                                            flush=True,
+                                        )
+                                        model.crm_distill._cohort_members_cache = None  # type: ignore[attr-defined]
+                                        model.crm_distill._sel_cache = None  # type: ignore[attr-defined]
+                                        continue
                                 setattr(model.crm_distill, _ck_arr, _cv.to(device=device))
+                                if _ck_arr == "cohort_id":
+                                    model.crm_distill._cohort_members_cache = None  # type: ignore[attr-defined]
+                                    model.crm_distill._sel_cache = None  # type: ignore[attr-defined]
                         for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
                             _mv = ck_cd.get(_mk)
                             if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
@@ -3045,7 +3067,29 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             if isinstance(_rv, torch.Tensor) and (_cur_r is None or tuple(_rv.shape) == tuple(_cur_r.shape)):
                                 if is_same_res_atm_perm and atm_h_idx is not None and int(_rv.shape[-1]) == nc_old:
                                     _rv = _remap_horizontal_tensor(_rv.cpu(), atm_h_idx, nc_old)
+                                if _rk_arr == "cohort_id":
+                                    _st_act_r = max(int(model.rad_distill.stride), 1)
+                                    _exp_u_r = min(_st_act_r, int(_rv.numel()))
+                                    _rv_i = _rv.detach().cpu().to(dtype=torch.int64)
+                                    _ok_rid = _exp_u_r == 0 or (
+                                        int(_rv_i.min().item()) == 0
+                                        and int(_rv_i.max().item()) == _exp_u_r - 1
+                                        and int(_rv_i.unique().numel()) == _exp_u_r
+                                    )
+                                    if not _ok_rid:
+                                        print(
+                                            f"  [OSSP Cohort Rebuild] Rad checkpoint cohort_id "
+                                            f"(unique={int(_rv_i.unique().numel())}, max={int(_rv_i.max().item())}) "
+                                            f"!= active stride={_st_act_r}; retaining fresh stratified cohort_id.",
+                                            flush=True,
+                                        )
+                                        model.rad_distill._cohort_members_cache = None  # type: ignore[attr-defined]
+                                        model.rad_distill._sel_cache = None  # type: ignore[attr-defined]
+                                        continue
                                 setattr(model.rad_distill, _rk_arr, _rv.to(device=device))
+                                if _rk_arr == "cohort_id":
+                                    model.rad_distill._cohort_members_cache = None  # type: ignore[attr-defined]
+                                    model.rad_distill._sel_cache = None  # type: ignore[attr-defined]
                 except Exception:
                     pass
         # Self-heal OSSP schedule/metrics if an earlier same-resolution Hilbert remap reset `steps_seen`/`ema_val_rmse_*`

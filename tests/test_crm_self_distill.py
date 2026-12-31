@@ -3527,7 +3527,56 @@ def test_crm_steady_state_lr_decay_and_ood_recovery() -> None:
     assert abs(float(st._last_lr) - float(st.base_lr)) < 1.0e-9
 
 
+def test_cohort_id_stride_mismatch_self_heals_crm_and_rad() -> None:
+    """Stale checkpoint cohort_id (stride=1280) loaded into stride=3414 must self-heal with zero empty cohorts."""
+    from aoba.crm_self_distill import (
+        init_crm_self_distill_state,
+        init_rad_self_distill_state,
+        select_rad_teacher_indices,
+        select_teacher_indices,
+    )
+
+    dev = torch.device("cpu")
+    n_cells = 40962
+    old_stride = 1280
+    new_stride = 3414
+    stale_cid = ((torch.arange(n_cells, dtype=torch.int64) * 2654435761) % old_stride).to(device=dev)
+
+    crm_st = init_crm_self_distill_state(
+        n_cells=n_cells, nz=4, device=dev, stride=new_stride, warmup_steps=24, dwell_steps=15, replay_size=128,
+    )
+    crm_st.cohort_id = stale_cid.clone()
+    crm_st.steps_seen = 24 + 1280 * 45  # exact step where active_cohort hits 1280
+    crm_st.ema_val_rmse_thm = 0.20
+    res_c = select_teacher_indices(crm_st, teacher_stride=3)
+    assert res_c is not None
+    t_idx, s_idx = res_c
+    assert int(t_idx.numel()) == 12
+    assert int(s_idx.numel()) == n_cells - 12
+    assert int(crm_st.last_n_base) == 10  # type: ignore[attr-defined]
+    assert int(crm_st.cohort_id.min().item()) == 0
+    assert int(crm_st.cohort_id.max().item()) == new_stride - 1
+    assert int(crm_st.cohort_id.unique().numel()) == new_stride
+
+    rad_st = init_rad_self_distill_state(
+        n_cells=n_cells, nz=4, device=dev, stride=new_stride, warmup_steps=24, dwell_steps=15, replay_size=128,
+    )
+    rad_st.cohort_id = stale_cid.clone()
+    rad_st.steps_seen = 5000
+    rad_st.ema_val_rmse_asr = 5.0
+    rad_st.ema_val_rmse_olr = 3.0
+    res_r = select_rad_teacher_indices(rad_st)
+    assert res_r is not None
+    rt_idx, rs_idx = res_r
+    assert int(rt_idx.numel()) == 12
+    assert int(rs_idx.numel()) == n_cells - 12
+    assert int(rad_st.cohort_id.min().item()) == 0
+    assert int(rad_st.cohort_id.max().item()) == new_stride - 1
+    assert int(rad_st.cohort_id.unique().numel()) == new_stride
+
+
 if __name__ == "__main__":
+    test_cohort_id_stride_mismatch_self_heals_crm_and_rad()
     test_ossp_learnable_closure_prior_grads_and_mps_parity()
     test_ema_head_inplace_update_no_stale_cache()
     test_reconstruct_student_crm_w_non_divisible_mps_and_cpu()
