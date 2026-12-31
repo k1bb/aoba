@@ -10884,6 +10884,8 @@ def step_aoba_model(
                         if (int(ny_full) == 1 and int(nx_full) > 1)
                         else None
                     )
+                    _u_crm_pre_m_e = mean_2d(sub_crm_t.u) if shadow_pool else None
+                    _v_crm_pre_m_e = mean_2d(sub_crm_t.v) if shadow_pool else None
                     sp_t = step_crm_physics_and_dynamics(
                         crm=sub_crm_t,
                         vgrid=vgrid,
