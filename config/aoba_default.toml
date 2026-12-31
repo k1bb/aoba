@@ -132,6 +132,7 @@ enable_aerosol_convective_transport = true
 enable_aerosol_rainout = true
 enable_aerosol_budget = false
 enable_radionuclide_tracers = false
+enable_so2_tracer = false
 enable_prognostic_ch4_n2o = false
 enable_silicate_weathering = false
 enable_co2_3d_transport = false

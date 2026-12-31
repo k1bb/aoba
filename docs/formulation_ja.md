@@ -3827,6 +3827,17 @@ $$
 
 ここで $\mathcal{T}$ はエアロゾルと共通の輸送演算子（SCVT FCT、式 (10.4g) の境界層混合、および有効時は対流プルーム輸送；捕捉率は $^{222}\mathrm{Rn}$ で $R_u = 0$、$^{210}\mathrm{Pb}$ で $R_u = 0.99$）、$\mathcal{D}_{\mathrm{SO_4}}$ は硫酸塩と同一の重力沈降・乾性沈着・湿性除去であり、半減期はそれぞれ $3.8235\ \mathrm{d}$ および $22.2\ \mathrm{yr}$ である。放出フラックス $F_{\mathrm{Rn}}$ は緯度 $60^\circ$ 以内の陸域で $10^4\ \mathrm{atoms\ m^{-2}\ s^{-1}}$、$60$–$70^\circ$ の陸域および $70^\circ$ 以内の開氷海洋で $50\ \mathrm{atoms\ m^{-2}\ s^{-1}}$、それより高緯度および氷床上では $0$ とし、$0\ {}^\circ\mathrm{C}$ 未満の凍結陸域では $1/3$ 倍に減衰させる。
 
+`enable_so2_tracer = true`（既定 `false`）では、硫黄を $\mathrm{SO_2}$ として放出し、輸送中に硫酸塩へ変える（`src/aoba/so2_chemistry.py`）：
+
+$$
+\begin{aligned}
+\frac{\partial q_{\mathrm{SO_2}}}{\partial t} &= \mathcal{T}(q_{\mathrm{SO_2}}) + \frac{\delta_{k,0}\,(E_{\mathrm{SO_2}} - \rho v_d q_{\mathrm{SO_2}})}{\Delta m_0} - \left(k_{\mathrm{OH}}[\mathrm{OH}] + f_c\,(k_{\mathrm{O_3}} + k_{\mathrm{H_2O_2}} x_{\mathrm{H_2O_2}})\right) q_{\mathrm{SO_2}} - \mathcal{W}, \\
+\frac{\partial q_{\mathrm{SO_4}}}{\partial t} &= \cdots + \frac{M_{\mathrm{SO_4}}}{M_{\mathrm{SO_2}}}\left(k_{\mathrm{OH}}[\mathrm{OH}] + f_c\,(k_{\mathrm{O_3}} + k_{\mathrm{H_2O_2}} x_{\mathrm{H_2O_2}})\right) q_{\mathrm{SO_2}}, \qquad [\mathrm{OH}] = 4.35\times 10^{6}\,\mu_0\ \mathrm{cm^{-3}}
+\end{aligned} \tag{10.4j}
+$$
+
+人為起源の排出は全量を用い、その 2.5% を硫酸塩として放出する（Stier et al., 2005）。硫酸塩を直接放出する場合に仮定している一律 35% の損失は、陽に計算する乾性沈着で置き換える。DMS 起源の硫黄は $\mathrm{SO_2}$ として入る。$k_{\mathrm{OH}}$ は Sun et al. (2022) に従い、$[\mathrm{OH}]$ は 200 hPa より上で 0、対流圏の全球平均が Lelieveld et al. (2016) の値になる。雲内の反応速度は、ヘンリー則、pH 4.5 における $\mathrm{S(IV)}$ の解離、および Jaruga and Pawlowska (2018) の表の定数を用い、層の雲域 $f_c$ の液水中で計算する（`enable_aerosol_rainout` が必要）。対流プルーム内の雲では反応させない。$x_{\mathrm{H_2O_2}}$ は輸送されるトレーサであり、雲内酸化で同じモル数だけ消費され、観測された鉛直分布（Hamryszczak et al., 2023）に $\mu_0$ を掛けた値へ光化学的な消失速度で戻る。$v_d$ は、水面、雪氷、土壌、植生について Zhang et al. (2003) の抵抗を組み合わせる。$\mathcal{W}$ は溶解した割合（約 3%）のプルームとレインアウトによる除去である。$\mathrm{SO_2}$ から失われる硫黄は、すべて沈着するか硫酸塩になる。`enable_aerosol_budget` を有効にすると、`monthly.zarr` に `emis_so2`、`drydep_so2`、`wetdep_so2`、`oxgas_so2`、`oxaq_so2` も出力される。
+
 `enable_aerosol_budget = true` 時には、エアロゾル 4 種・ダスト・$^{210}\mathrm{Pb}$ の放出・乾性沈着・湿性沈着フラックスが毎ステップ積算され、月平均値（`emis_*`, `drydep_*`, `wetdep_*`）と気柱量（`load_*`）が `monthly.zarr` へ出力される。乾性沈着には最下層の陰的沈着フラックスを用い、湿性沈着には層別の気柱減少量残差に式 (10.4h) および対流プルーム除去量を加算する。
 
 山火事起源の BC および OC は Byram 火災線強度 $I_B\ [\mathrm{kW\ m^{-1}}]$ に応じた浮力煙プルーム高度 $[0, z_{\mathrm{plume}}]$ へ一様に鉛直注入し（Freitas et al., 2007; Val Martin et al., 2012）、生物起源 SOA は最下層へ注入する：
@@ -4246,7 +4257,7 @@ $$
 | TOML セクション | 項目数 | 管轄領域 |
 | :--- | ---: | :--- |
 | `[grid]` | 29 | SCVT `glevel`、`domain_mode`、`atmos_grid_mode`、鉛直層 `nz`/`z_top`、CRM `(nx, ny, dx)`、時間刻み、チャンク設定 |
-| `[forcing]` | 162 | 全選択制スキーム（`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `ghg_mode`, `solar_mode`, `volcanic_mode`, `planet_preset`）、2 GPU `ocean_device`、対流運動量輸送、CMIP メタデータ、LULCC/人為強制、OSSP 自己蒸留、軌道・暦法、ESM/HESM スイッチ |
+| `[forcing]` | 164 | 全選択制スキーム（`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `ghg_mode`, `solar_mode`, `volcanic_mode`, `planet_preset`）、2 GPU `ocean_device`、対流運動量輸送、CMIP メタデータ、LULCC/人為強制、OSSP 自己蒸留、軌道・暦法、ESM/HESM スイッチ |
 | `[icesheet]` | 6 | 動的 SIA 氷床有効化、EMA 時定数、加速倍率、アイソスタシー時定数 |
 | `[socioecon]` | 16 | 内生国家分割・人口/移住・経済・貿易・統治パラメータ |
 | `[output]` | 34 | Zarr v3 出力間隔・分割方式、CSV、月末リスタート、CMIP7/COSP2 出力 |
