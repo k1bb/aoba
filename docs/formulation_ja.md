@@ -3256,6 +3256,17 @@ $$
 
 ここで $\overline{\rho'_{\mathrm{thermo},0}}$ は初期状態の `float64` 全球体積平均密度偏差である。
 
+`enable_ogcm_ws3_vertical_momentum = true`（既定 false）のとき、`f_fixed` 内の 1 次風上鉛直運動量移流を停止し、伸長 $z^*$ 格子上の非一様 3 点風上バイアス 2 次再構成を Wicker and Skamarock (2002) の 3 段 RK3 各段で評価する（海面・海底・部分段差湿潤境界に接する界面では 2 点線形補間へ縮退する）。上側層厚 $h_m$ と下側層厚 $h_{m+1}$ を隔てる湿潤内点界面 $m + 1/2$ において上限付き上向き流速 $w_m = \operatorname{clamp}(\bar{w}_{m+1/2},\,-0.80\,\Delta z_m/\Delta t,\,0.80\,\Delta z_m/\Delta t)$ を定義し、風下セル $d$・風上セル $u$・第 2 風上セル $u_2$ の界面からの距離を $(d_1, d_2, d_3) = (h_d/2,\,h_u/2,\,h_u + h_{u_2}/2)$ とすると次式を得る：
+
+$$
+\begin{aligned}
+L_d &= \frac{d_2 d_3}{(d_1 + d_2)(d_1 + d_3)}, \qquad L_u = \frac{d_1 d_3}{(d_1 + d_2)(d_3 - d_2)}, \qquad L_{u_2} = 1 - L_d - L_u, \\
+u_{m+1/2} &= L_d\,u_d + L_u\,u_u + L_{u_2}\,u_{u_2}, \qquad \left(\frac{\partial u_k}{\partial t}\right)_{\mathrm{vadv}} = \frac{w_k(u_{k+1/2} - u_k) - w_{k-1}(u_{k-1/2} - u_k)}{h_k}
+\end{aligned} \tag{9.8b}
+$$
+
+`"bc"` および `"b"` モードの B 格子頂点速度でも同一のスカラ重み $(L_d, L_u, L_{u_2})$ を直交 3 成分へ適用したのち、球面接平面または海岸接線ベクトルへ射影する。
+
 #### 9.4.5 KPP 境界層・直接ボロノイ辺シアー・Bryan–Lewis 背景拡散・内部潮汐混合
 
 鉛直乱流混合は表層境界層、海洋内部のシアー不安定、背景等密度面横拡散、および海底地形由来の内部潮汐散逸を統合する。波浪結合時は KPP 評価前に海洋表面摩擦速度 $u_{*,o} = \sqrt{[(1 - A)\tau_a + \tau_{io}]/\rho_0}$ へ Langmuir 係数 $u_{*,o}^{\mathrm{KPP}} = \operatorname{clamp}(E_L, 1.0, 2.2)\,u_{*,o}$ を 1 回のみ乗じ（総拡散係数 $K_{v,\mathrm{tot}}$ へ二重乗算しない）、Large, McWilliams & Doney (1994, Eq. 24) に従いバルクリチャードソン数 $\mathrm{Ri}_{b,k}$ が臨界値 `kpp_ri_crit` $= \mathbf{0.45}$ を横切る深度を線形補間して境界層深さ $h_{\mathrm{BL}}$ を求める。安定成層 $B_0 > 0$ では $\max(0.7 u_{*,o}^{\mathrm{KPP}}/\max(|f_i|, 10^{-5}),\ h_{\mathrm{MLD},0.03})$ で上限を抑え、かつ第 1 亜表層界面 $N^2_{1+1/2}$ で減衰する風混合下限 $h_{\mathrm{wind,floor}}$ を設けることで浅い赤道水温躍層の過侵食を防ぐ。内部シアーには C 格子辺速度の Perot/Voronoi 恒等式に基づく直接辺シアー $S^2_{\mathrm{edge},c}$ と累積バルクシアー下限 $\Delta V^2_k$ を用いる：
@@ -3460,6 +3471,19 @@ m_{\mathrm{ice}}\frac{\partial\mathbf{u}_{\mathrm{ice}}}{\partial t} &= -m_{\mat
 $$
 
 `enable_seaice_evp_itd = false` の場合は、`step_seaice_drift_voronoi` が正則化 $f$–$r_{\mathrm{ice}}$（$r_{\mathrm{ice}} = 5.5\times 10^{-5}\ \mathrm{s^{-1}}$）自由漂流および塑性リジング減衰 $\operatorname{clamp}((1500 - m_{\mathrm{ice}})/600, 0, 1)$ を実行する。
+
+`enable_seaice_fct_advection = true`（既定 false）のとき、式 (9.25) の SSP-RK2 風上移流を湿潤海洋ボロノイ近傍のみ（$\mathrm{mask}_e = 1$）を用いた 2 次精度中点 Zalesak (1979) 流束補正輸送 (FCT) へ置き換える。低次風上＋拡散傾向 $t_L$、予測値 $q_{\mathrm{td}} = \max(q + \Delta t\,t_L, 0)$、および中点状態 $q_{1/2} = \max(q + 0.5\Delta t\,t_L, 0)$ から、反拡散外向き辺流束 $a_{c\to n}$ とセル制限比 $(R_c^+, R_c^-)$ は次式で与えられる：
+
+$$
+\begin{aligned}
+F_{L,c\to n} &= \max(u_{\mathrm{out}}, 0)\,q_c + \min(u_{\mathrm{out}}, 0)\,q_n - K_{\mathrm{ice}}\,d_{c,e}^{-1}(q_n - q_c), \\
+F_{H,c\to n} &= \tfrac{1}{2}u_{\mathrm{out}}\big(q_{1/2,c} + q_{1/2,n}\big) - K_{\mathrm{ice}}\,d_{c,e}^{-1}(q_{1/2,n} - q_{1/2,c}), \qquad a_{c\to n} = F_{H,c\to n} - F_{L,c\to n}, \\
+R_c^+ &= \operatorname{clamp}\!\left(\frac{q_c^{\max} - q_{\mathrm{td},c}}{\Delta t\sum_{n\in\mathcal{N}_{\mathrm{ocn}}(c)}\max(-w_e a_{c\to n}, 0) + \varepsilon},\ 0,\ 1\right), \qquad R_c^- = \operatorname{clamp}\!\left(\frac{q_{\mathrm{td},c} - q_c^{\min}}{\Delta t\sum_{n\in\mathcal{N}_{\mathrm{ocn}}(c)}\max(w_e a_{c\to n}, 0) + \varepsilon},\ 0,\ 1\right), \\
+\Delta q_{\mathrm{FCT},c} &= \Delta t\left(t_{L,c} - \sum_{n\in\mathcal{N}_{\mathrm{ocn}}(c)} w_e\,C_{c,n}\,a_{c\to n}\right)
+\end{aligned} \tag{9.12b}
+$$
+
+ここで $w_e = d_{v,e}/A_c$、$\varepsilon = 10^{-12}$、局所極値 $(q_c^{\min}, q_c^{\max})$ は陸地を除いたセル $c$ と湿潤海洋隣接セルの $q$ および $q_{\mathrm{td}}$ から算出し、$C_{c,n}$ は $a_{c\to n} \ge 0$ のとき $\min(R_c^-, R_n^+)$、$a_{c\to n} < 0$ のとき $\min(R_c^+, R_n^-)$ である。
 
 ### 9.8 10 変数 3D FlexPFT 海洋生物地球化学・OMIP/mocsy 2.0 炭酸系・$\mathrm{O}_2$ / OMZ / 堆積物脱窒 (`src/aoba/ocean_bgc.py`)
 

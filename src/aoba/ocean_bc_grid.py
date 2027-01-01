@@ -57,6 +57,7 @@ from aoba.kernels import (
     dispatch_ogcm_project_vert_metal,
     dispatch_ogcm_project_vert_tangent_metal,
     dispatch_ogcm_reconstruct_vert_metal,
+    dispatch_ogcm_vadv_ws3_vert_metal,
     get_active_gpu_backend,
     solve_tridiagonal_batched,
 )
@@ -647,6 +648,67 @@ def _solve_bgrid_vert_vdiff(
     return _clamp_vert_speed(project_vert_tangent_xyz(mesh, u_out, wet_ef))
 
 
+def _ogcm_vadv_ws3_vert_pytorch(
+    mesh: SCVTMesh,
+    f_base_v: torch.Tensor,
+    u_vert_s: torch.Tensor,
+    w_vel: torch.Tensor,
+    wet_ef: torch.Tensor,
+    bcs: dict[str, Any],
+    dt: float,
+) -> torch.Tensor:
+    """Add 3rd-order non-uniform upwind-biased vertical advection of vertex 3D velocity.
+
+    AOBA Formulation Eq. (9.8b); Leonard (1979); Wicker & Skamarock (2002).
+    """
+    nzo = int(u_vert_s.shape[1])
+    if nzo <= 1:
+        return f_base_v
+    h_v = torch.clamp(bcs["h_v_safe"], min=0.5)
+    wet_int_vf = bcs["wet_int_vf"]
+    cov = bcs["vc"]["cells_on_vert"]
+    dt_s = max(float(dt), 1.0)
+    w_int_raw = w_vel[1:-1, cov].mean(dim=-1)
+    w_cap = (0.80 / dt_s) * 0.5 * (h_v[:-1] + h_v[1:])
+    w_int = torch.clamp(w_int_raw, -w_cap, w_cap) * wet_int_vf
+
+    # Default 2nd-order linear interface interpolation on stretched z* grid
+    h_m = h_v[:-1].unsqueeze(0)
+    h_mp1 = h_v[1:].unsqueeze(0)
+    u_lin = (h_mp1 * u_vert_s[:, :-1] + h_m * u_vert_s[:, 1:]) / (h_m + h_mp1)
+    u_upw = u_lin
+    u_dnw = u_lin
+    if nzo >= 3:
+        # Upwelling (w_m >= 0): (d, u, u2) = (m, m+1, m+2)
+        d1 = 0.5 * h_v[:-2]
+        d2 = 0.5 * h_v[1:-1]
+        d3 = h_v[1:-1] + 0.5 * h_v[2:]
+        ld = ((d2 * d3) / ((d1 + d2) * (d1 + d3))).unsqueeze(0)
+        lu = ((d1 * d3) / ((d1 + d2) * (d3 - d2))).unsqueeze(0)
+        lu2 = 1.0 - ld - lu
+        u3_up = ld * u_vert_s[:, :-2] + lu * u_vert_s[:, 1:-1] + lu2 * u_vert_s[:, 2:]
+        ok_up = (wet_int_vf[1:] > 0.5).unsqueeze(0)
+        u_upw = torch.cat([torch.where(ok_up, u3_up, u_lin[:, :-1]), u_lin[:, -1:]], dim=1)
+
+        # Downwelling (w_m < 0): (d, u, u2) = (m+1, m, m-1)
+        d1 = 0.5 * h_v[2:]
+        d2 = 0.5 * h_v[1:-1]
+        d3 = h_v[1:-1] + 0.5 * h_v[:-2]
+        ld = ((d2 * d3) / ((d1 + d2) * (d1 + d3))).unsqueeze(0)
+        lu = ((d1 * d3) / ((d1 + d2) * (d3 - d2))).unsqueeze(0)
+        lu2 = 1.0 - ld - lu
+        u3_dn = ld * u_vert_s[:, 2:] + lu * u_vert_s[:, 1:-1] + lu2 * u_vert_s[:, :-2]
+        ok_dn = (wet_int_vf[:-1] > 0.5).unsqueeze(0)
+        u_dnw = torch.cat([u_lin[:, :1], torch.where(ok_dn, u3_dn, u_lin[:, 1:])], dim=1)
+
+    u_int = torch.where((w_int >= 0.0).unsqueeze(0), u_upw, u_dnw)
+    adv_v = torch.zeros_like(u_vert_s)
+    wi = (w_int * wet_int_vf).unsqueeze(0)
+    adv_v[:, :-1] = adv_v[:, :-1] + wi * ((u_int - u_vert_s[:, :-1]) / h_m)
+    adv_v[:, 1:] = adv_v[:, 1:] - wi * ((u_int - u_vert_s[:, 1:]) / h_mp1)
+    return f_base_v + project_vert_tangent_xyz(mesh, adv_v, wet_ef)
+
+
 def _compute_bgrid_fixed_forcing_pytorch(
     mesh: SCVTMesh,
     u_vert_0: torch.Tensor,
@@ -657,6 +719,7 @@ def _compute_bgrid_fixed_forcing_pytorch(
     wet_ef: torch.Tensor,
     bcs: dict[str, Any],
     dt: float,
+    include_vadv: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     c0 = mesh.cells_on_edge[:, 0]
     c1 = mesh.cells_on_edge[:, 1]
@@ -665,17 +728,19 @@ def _compute_bgrid_fixed_forcing_pytorch(
     force_e = pgf_e + (inv_rho * tau_n_e.unsqueeze(0) * bcs["tau_w_over_h_e"]) * wet_ef
     f_vert = reconstruct_vert_xyz_from_edges(mesh, force_e, wet_ef) + visc_v
 
-    cov = bcs["vc"]["cells_on_vert"]
-    w_int_v = w_vel[1:-1, cov].mean(dim=-1) * bcs["wet_int_vf"]
-    cfl_lim = 0.45 / max(float(dt), 1.0)
-    w_pos = torch.clamp(w_int_v, min=0.0)
-    w_neg = torch.clamp(w_int_v, max=0.0)
-    adv_v = torch.zeros_like(u_vert_0)
-    fac_up = torch.clamp(w_pos / bcs["h_v_safe"][:-1], max=cfl_lim).unsqueeze(0)
-    fac_dn = torch.clamp((-w_neg) / bcs["h_v_safe"][1:], max=cfl_lim).unsqueeze(0)
-    adv_v[:, :-1] = adv_v[:, :-1] - fac_up * (u_vert_0[:, :-1] - u_vert_0[:, 1:]) * bcs["wet_int_vf"].unsqueeze(0)
-    adv_v[:, 1:] = adv_v[:, 1:] + fac_dn * (u_vert_0[:, :-1] - u_vert_0[:, 1:]) * bcs["wet_int_vf"].unsqueeze(0)
-    f_vert = project_vert_tangent_xyz(mesh, f_vert + adv_v, wet_ef)
+    if include_vadv:
+        cov = bcs["vc"]["cells_on_vert"]
+        w_int_v = w_vel[1:-1, cov].mean(dim=-1) * bcs["wet_int_vf"]
+        cfl_lim = 0.45 / max(float(dt), 1.0)
+        w_pos = torch.clamp(w_int_v, min=0.0)
+        w_neg = torch.clamp(w_int_v, max=0.0)
+        adv_v = torch.zeros_like(u_vert_0)
+        fac_up = torch.clamp(w_pos / bcs["h_v_safe"][:-1], max=cfl_lim).unsqueeze(0)
+        fac_dn = torch.clamp((-w_neg) / bcs["h_v_safe"][1:], max=cfl_lim).unsqueeze(0)
+        adv_v[:, :-1] = adv_v[:, :-1] - fac_up * (u_vert_0[:, :-1] - u_vert_0[:, 1:]) * bcs["wet_int_vf"].unsqueeze(0)
+        adv_v[:, 1:] = adv_v[:, 1:] + fac_dn * (u_vert_0[:, :-1] - u_vert_0[:, 1:]) * bcs["wet_int_vf"].unsqueeze(0)
+        f_vert = f_vert + adv_v
+    f_vert = project_vert_tangent_xyz(mesh, f_vert, wet_ef)
     return f_vert, pgf_e
 
 
@@ -700,6 +765,7 @@ def step_ogcm_bgrid_baroclinic_momentum(
     c_drag_bot: float,
     r_rayleigh: float,
     dt: float,
+    enable_ws3_vertical_momentum: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance dual-vertex B-grid (`"b"`) 3D baroclinic velocity + Rhie-Chow edge stabilization."""
     bcs = _prepare_bgrid_static_cache(
@@ -729,6 +795,7 @@ def step_ogcm_bgrid_baroclinic_momentum(
     p_bern_b = (p_baroc + p_bt0 + C.RHO_SEAWATER * (ke_c - float(a_div) * div_u0)) * wet_cf
 
     use_gpu = _can_use_ogcm_vert_gpu(u_v0)
+    use_ws3 = bool(enable_ws3_vertical_momentum and ogcm.w_vel is not None and int(u_v0.shape[1]) > 1)
     if use_gpu:
         f_vert, pgf_e = dispatch_ogcm_bgrid_f_fixed_metal(
             mesh,
@@ -744,23 +811,44 @@ def step_ogcm_bgrid_baroclinic_momentum(
             wet_int_vf=bcs["wet_int_vf"],
             cells_on_vert=vc["cells_on_vert"],
             dt=dt,
+            include_vadv=not use_ws3,
         )
     else:
         f_vert, pgf_e = _compute_bgrid_fixed_forcing_pytorch(
-            mesh, u_v0, p_bern_b, visc_v, tau_n_e, ogcm.w_vel, wet_ef, bcs, dt
+            mesh, u_v0, p_bern_b, visc_v, tau_n_e, ogcm.w_vel, wet_ef, bcs, dt,
+            include_vadv=not use_ws3,
         )
 
     u_vs = u_v0
+    f_stage_v = torch.zeros_like(f_vert) if (use_gpu and use_ws3) else None
     is_coast_f = bcs["wet_vf_coast"]
     for rk_dt in (dt / 3.0, 0.5 * dt, dt):
         u_es = project_vert_xyz_to_edges(mesh, u_vs, wet_ef)
+        if use_ws3:
+            if use_gpu:
+                assert f_stage_v is not None
+                f_use_v = dispatch_ogcm_vadv_ws3_vert_metal(
+                    mesh,
+                    f_base_v=f_vert,
+                    u_vert_s=u_vs,
+                    w_vel=ogcm.w_vel,
+                    h_v_safe=bcs["h_v_safe"],
+                    wet_ef=wet_ef,
+                    wet_int_vf=bcs["wet_int_vf"],
+                    dt=dt,
+                    out=f_stage_v,
+                )
+            else:
+                f_use_v = _ogcm_vadv_ws3_vert_pytorch(mesh, f_vert, u_vs, ogcm.w_vel, wet_ef, bcs, dt)
+        else:
+            f_use_v = f_vert
         if use_gpu:
             u_vs, _ = dispatch_ogcm_bgrid_rk3_stage_metal(
                 mesh,
                 u_vert_0=u_v0,
                 u_vert_s=u_vs,
                 u_edge_s=u_es,
-                f_fixed_v=f_vert,
+                f_fixed_v=f_use_v,
                 is_bot_vf=bcs["is_bot_vf"],
                 wet_ef=wet_ef,
                 rk_dt=rk_dt,
@@ -781,7 +869,7 @@ def step_ogcm_bgrid_baroclinic_momentum(
             r_coast = is_coast_f * (2.5e-2 * inv_dx_v * torch.clamp(u_mag, min=0.10))
             r_tot = float(r_rayleigh) + r_coast + bcs["is_bot_vf"] * torch.clamp(u_mag, min=0.05)
             inv_d = (1.0 / (1.0 + float(rk_dt) * r_tot)).unsqueeze(0)
-            u_raw = (u_v0 + float(rk_dt) * (f_vert + lamb_v)) * inv_d
+            u_raw = (u_v0 + float(rk_dt) * (f_use_v + lamb_v)) * inv_d
             u_vs = _clamp_vert_speed(project_vert_tangent_xyz(mesh, u_raw, wet_ef))
 
     u_v_star = _solve_bgrid_vert_vdiff(mesh, u_vs, av_diag, wet_ef, bcs, dt)
@@ -901,6 +989,7 @@ def step_ogcm_bc_baroclinic_momentum(
     release_c_ws_fn: Any = None,
     u_edge_masked: bool = False,
     release_stale_u_vert: bool = False,
+    enable_ws3_vertical_momentum: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance Helmholtz-coupled B-C grid (`"bc"`) 3D baroclinic momentum with ZERO TRiSK."""
     _ = a_div
@@ -925,6 +1014,7 @@ def step_ogcm_bc_baroclinic_momentum(
     visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd, dt=dt)
 
     _, p_bern_c = f_fixed_c_fn()
+    use_ws3 = bool(enable_ws3_vertical_momentum and ogcm.w_vel is not None and int(u_v0.shape[1]) > 1)
     if use_gpu:
         f_fixed_v, _ = dispatch_ogcm_bgrid_f_fixed_metal(
             mesh,
@@ -941,27 +1031,48 @@ def step_ogcm_bc_baroclinic_momentum(
             cells_on_vert=vc["cells_on_vert"],
             dt=dt,
             need_pgf_e=False,
+            include_vadv=not use_ws3,
         )
     else:
         f_fixed_v, _ = _compute_bgrid_fixed_forcing_pytorch(
-            mesh, u_v0, p_bern_c, visc_v, tau_n_e, ogcm.w_vel, wet_ef, bcs, dt
+            mesh, u_v0, p_bern_c, visc_v, tau_n_e, ogcm.w_vel, wet_ef, bcs, dt,
+            include_vadv=not use_ws3,
         )
     visc_v = p_bern_c = None  # type: ignore[assignment]
 
     u_cs = u_c0
     u_vs = u_v0
+    f_stage_v = torch.zeros_like(f_fixed_v) if (use_gpu and use_ws3) else None
     if not use_gpu:
         n_wet = bcs["n_wet"]
         is_int = (n_wet > 2.5).unsqueeze(0)
         is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
     for stage_i, rk_dt in enumerate((dt / 3.0, 0.5 * dt, dt)):
+        if use_ws3:
+            if use_gpu:
+                assert f_stage_v is not None
+                f_use_v = dispatch_ogcm_vadv_ws3_vert_metal(
+                    mesh,
+                    f_base_v=f_fixed_v,
+                    u_vert_s=u_vs,
+                    w_vel=ogcm.w_vel,
+                    h_v_safe=bcs["h_v_safe"],
+                    wet_ef=wet_ef,
+                    wet_int_vf=bcs["wet_int_vf"],
+                    dt=dt,
+                    out=f_stage_v,
+                )
+            else:
+                f_use_v = _ogcm_vadv_ws3_vert_pytorch(mesh, f_fixed_v, u_vs, ogcm.w_vel, wet_ef, bcs, dt)
+        else:
+            f_use_v = f_fixed_v
         if use_gpu:
             u_vs_next, lamb_v = dispatch_ogcm_bgrid_rk3_stage_metal(
                 mesh,
                 u_vert_0=u_v0,
                 u_vert_s=u_vs,
                 u_edge_s=u_cs,
-                f_fixed_v=f_fixed_v,
+                f_fixed_v=f_use_v,
                 is_bot_vf=bcs["is_bot_vf"],
                 wet_ef=wet_ef,
                 rk_dt=rk_dt,
@@ -1012,7 +1123,7 @@ def step_ogcm_bc_baroclinic_momentum(
             inv_dv = (1.0 / (1.0 + float(rk_dt) * r_tot_v)).unsqueeze(0)
             u_v_int = project_vert_tangent_xyz(
                 mesh,
-                (u_v0 + float(rk_dt) * (f_fixed_v + lamb_b)) * inv_dv,
+                (u_v0 + float(rk_dt) * (f_use_v + lamb_b)) * inv_dv,
                 wet_ef,
             )
             u_vs_next = _clamp_vert_speed(

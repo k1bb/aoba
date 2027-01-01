@@ -1483,6 +1483,146 @@ def test_convective_adjustment_float32_roundoff_guard() -> None:
         assert kv_conv > 0.5, f"Genuine convective inversion suppressed on {dev_str}: kv={kv_conv:.4f}"
 
 
+def test_ogcm_ws3_vertical_momentum_accuracy_and_parity() -> None:
+    """Verify 3rd-order non-uniform RK3 vertical momentum advection across C and B-C grid modes."""
+    from aoba.kernels import (
+        dispatch_ogcm_vadv_ws3_edge_metal,
+        dispatch_ogcm_vadv_ws3_vert_metal,
+        get_active_gpu_backend,
+    )
+    from aoba.ocean_bc_grid import _ogcm_vadv_ws3_vert_pytorch, _prepare_bgrid_static_cache
+    from aoba.ocean_ogcm import _ogcm_vadv_ws3_edge_pytorch, init_ogcm_state, step_ogcm_voronoi
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.surface import SURF_OCEAN, init_surface_state
+
+    # 1. Exact constant, linear, and quadratic shear test on stretched z* grid with dry seabed cells
+    mesh = build_scvt_mesh(glevel=2, device=torch.device("cpu"))
+    mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    mesh.z_bed = torch.full((mesh.n_cells,), -4000.0)
+    sfc = init_surface_state(mesh.surf_type, t_init=285.0, h_ml_ocean=10.0)
+    og = init_ogcm_state(sfc, mesh, nz_ocn=10, grid_mode="bc")
+
+    h_1d = torch.tensor([10.0, 15.0, 22.0, 30.0, 45.0, 60.0, 80.0, 110.0, 150.0, 200.0])
+    z_top = torch.zeros(11)
+    z_top[1:] = -torch.cumsum(h_1d, dim=0)
+    z_c = 0.5 * (z_top[:-1] + z_top[1:])
+    h_e = h_1d.unsqueeze(1).expand(10, mesh.n_edges).contiguous()
+    dz_int_e = (z_c[:-1] - z_c[1:]).unsqueeze(1).expand(9, mesh.n_edges).contiguous()
+    wet_ef = torch.ones((10, mesh.n_edges))
+    wet_int_ef = torch.ones((9, mesh.n_edges))
+    # Mask bottom layer on half the edges to verify dry-seabed fallback
+    wet_ef[9, ::2] = 0.0
+    wet_int_ef[8, ::2] = 0.0
+    c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
+    w_up = torch.full((11, mesh.n_cells), 2.0e-3)
+    w_up[0] = 0.0
+    w_up[-1] = 0.0
+    f0 = torch.zeros((10, mesh.n_edges))
+
+    # Constant profile -> vadv == 0
+    u_const = torch.full((10, mesh.n_edges), 0.75)
+    v_const = _ogcm_vadv_ws3_edge_pytorch(f0, u_const, w_up, h_e, dz_int_e, wet_ef, wet_int_ef, c0, c1, dt=1800.0)
+    assert float(v_const.abs().max().item()) < 1.0e-7
+
+    # Exact quadratic profile u(z) = a + b*(z/H) + c*(z/H)^2 -> -w * du/dz exact on interior 3-point layers
+    z_s = z_c / 722.0
+    u_quad = (0.3 + 0.5 * z_s - 0.8 * z_s * z_s).unsqueeze(1).expand(10, mesh.n_edges).contiguous()
+    du_dz_exact = (0.5 - 1.6 * z_s) / 722.0
+    v_exact = (-2.0e-3 * du_dz_exact).unsqueeze(1).expand(10, mesh.n_edges)
+    v_quad = _ogcm_vadv_ws3_edge_pytorch(f0, u_quad, w_up, h_e, dz_int_e, wet_ef, wet_int_ef, c0, c1, dt=1800.0)
+    # Interior layers k=2..6 have full 3-point wet stencils on both sides for every edge
+    err_quad = float((v_quad[2:7] - v_exact[2:7]).abs().max().item())
+    assert err_quad < 1.0e-8, f"Non-uniform quadratic vertical advection error: {err_quad:.3e}"
+
+    # Downwelling check (w < 0)
+    w_dn = -w_up
+    v_quad_dn = _ogcm_vadv_ws3_edge_pytorch(f0, u_quad, w_dn, h_e, dz_int_e, wet_ef, wet_int_ef, c0, c1, dt=1800.0)
+    err_quad_dn = float((v_quad_dn[2:7] + v_exact[2:7]).abs().max().item())
+    assert err_quad_dn < 1.0e-8, f"Downwelling quadratic vertical advection error: {err_quad_dn:.3e}"
+
+    # 2. EUC shear-preservation vs 1st-order upwind & RK3 stability at moderate CFL_w ~ 0.35
+    u_jet = torch.exp(-((z_c + 120.0) / 55.0) ** 2)
+    h_u = torch.full((10, 1), 30.0)
+    dz_u = torch.full((9, 1), 30.0)
+    we_u = torch.ones((10, 1))
+    wi_u = torch.ones((9, 1))
+    c0_1 = torch.tensor([0], dtype=torch.long)
+    w_euc = torch.full((11, 1), 5.8e-3)  # CFL_w = 5.8e-3 * 1800 / 30 = 0.348
+    w_euc[0] = 0.0
+    w_euc[-1] = 0.0
+    dt_euc = 1800.0
+    u_upw_s = u_jet.unsqueeze(1).clone()
+    u_ws3_s = u_jet.unsqueeze(1).clone()
+    for _ in range(12):
+        # 1st-order upwind
+        du = (u_upw_s[1:] - u_upw_s[:-1]) / dz_u
+        va_l = torch.cat([w_euc[1:-1] * du, torch.zeros((1, 1))], dim=0)
+        u_upw_s = u_upw_s + dt_euc * va_l
+        # 3-stage Wicker-Skamarock RK3 with WS3
+        u_0 = u_ws3_s
+        for rk_dt in (dt_euc / 3.0, 0.5 * dt_euc, dt_euc):
+            va_w = _ogcm_vadv_ws3_edge_pytorch(torch.zeros_like(u_0), u_ws3_s, w_euc, h_u, dz_u, we_u, wi_u, c0_1, c0_1, dt_euc)
+            u_ws3_s = u_0 + rk_dt * va_w
+    assert torch.isfinite(u_ws3_s).all()
+    assert float(u_ws3_s.max().item()) > float(u_upw_s.max().item()) + 0.03, (
+        f"Expected WS3 jet peak ({float(u_ws3_s.max()):.3f}) > upwind ({float(u_upw_s.max()):.3f})"
+    )
+
+    # 3. CPU <-> GPU parity for both edge and vertex WS3 kernels, plus step_ogcm_voronoi smoke on "c" & "bc"
+    gpu_str = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "")
+    if gpu_str:
+        dev_g = torch.device(gpu_str)
+        if get_active_gpu_backend(dev_g) in ("mps", "cuda"):
+            mesh_g = build_scvt_mesh(glevel=2, device=dev_g)
+            mesh_g.surf_type = mesh.surf_type.to(dev_g)
+            mesh_g.z_bed = mesh.z_bed.to(dev_g)
+            f_edge_cpu = _ogcm_vadv_ws3_edge_pytorch(f0, u_quad, w_up, h_e, dz_int_e, wet_ef, wet_int_ef, c0, c1, dt=1800.0)
+            f_edge_gpu = dispatch_ogcm_vadv_ws3_edge_metal(
+                mesh_g, f_base=f0.to(dev_g), u_s=u_quad.to(dev_g), w_vel=w_up.to(dev_g),
+                h_e_safe=h_e.to(dev_g), dz_int_e=dz_int_e.to(dev_g),
+                wet_ef=wet_ef.to(dev_g), wet_int_ef=wet_int_ef.to(dev_g), dt=1800.0,
+            )
+            assert float((f_edge_gpu.cpu() - f_edge_cpu).abs().max().item()) < 1.0e-6
+
+            # Vertex parity
+            cache_c: dict = {}
+            tau_woh = torch.zeros((10, mesh.n_edges))
+            bcs_c = _prepare_bgrid_static_cache(mesh, og, cache_c, wet_ef, wet_int_ef, h_e, tau_woh, 2.5e-3)
+            nv = int(mesh.n_verts)
+            u_v_c = torch.randn((3, 10, nv))
+            f_v0_c = torch.zeros_like(u_v_c)
+            bcs_c["h_v_safe"] = h_1d.unsqueeze(1).expand(10, nv).contiguous()
+            bcs_c["wet_int_vf"] = torch.ones((9, nv))
+            f_v_cpu = _ogcm_vadv_ws3_vert_pytorch(mesh, f_v0_c, u_v_c, w_up, wet_ef, bcs_c, dt=1800.0)
+            f_v_gpu = dispatch_ogcm_vadv_ws3_vert_metal(
+                mesh_g, f_base_v=f_v0_c.to(dev_g), u_vert_s=u_v_c.to(dev_g), w_vel=w_up.to(dev_g),
+                h_v_safe=bcs_c["h_v_safe"].to(dev_g), wet_ef=wet_ef.to(dev_g),
+                wet_int_vf=bcs_c["wet_int_vf"].to(dev_g), dt=1800.0,
+            )
+            assert float((f_v_gpu.cpu() - f_v_cpu).abs().max().item()) < 1.0e-6
+
+            # End-to-end step_ogcm_voronoi parity for both "c" and "bc" modes
+            for gm in ("c", "bc"):
+                sfc_c = init_surface_state(mesh.surf_type, t_init=285.0, h_ml_ocean=10.0)
+                og_c = init_ogcm_state(sfc_c, mesh, nz_ocn=10, grid_mode=gm)
+                sfc_g = init_surface_state(mesh_g.surf_type, t_init=285.0, h_ml_ocean=10.0)
+                og_g = init_ogcm_state(sfc_g, mesh_g, nz_ocn=10, grid_mode=gm)
+                tx_c = torch.full((mesh.n_cells,), 0.15)
+                z_c0 = torch.zeros(mesh.n_cells)
+                step_ogcm_voronoi(
+                    og_c, sfc_c, mesh, tx_c, z_c0, z_c0, z_c0, z_c0, z_c0, z_c0,
+                    dt=1800.0, enable_seaice_drift=False, step_bgc=False, enable_ws3_vertical_momentum=True,
+                )
+                step_ogcm_voronoi(
+                    og_g, sfc_g, mesh_g, tx_c.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g),
+                    z_c0.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g),
+                    dt=1800.0, enable_seaice_drift=False, step_bgc=False, enable_ws3_vertical_momentum=True,
+                )
+                assert torch.isfinite(og_g.u_edge).all()
+                assert float((og_g.u_edge.cpu() - og_c.u_edge).abs().max().item()) < 5.0e-4, f"mode={gm} parity mismatch"
+
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

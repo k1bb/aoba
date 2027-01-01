@@ -157,3 +157,76 @@ def test_prescribed_ocean_cmip7_linear_siconc() -> None:
     assert torch.allclose(siconc_vals, torch.full_like(siconc_vals, 50.0), atol=1e-3), (
         f"Expected linear siconc=50.0%, got mean={float(siconc_vals.mean()):.3f}%"
     )
+
+
+def test_seaice_fct_conservation_sharpness_and_parity() -> None:
+    """Verify midpoint Zalesak (1979) Voronoi FCT for sea-ice ITD+snow: conservation, sharpness, and CPU<->GPU parity."""
+    from copy import deepcopy
+    from aoba.kernels import get_active_gpu_backend
+    from aoba.seaice_evp import init_seaice_evp_state, step_seaice_evp_itd_voronoi
+    from aoba.surface import SURF_OCEAN, init_surface_state
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    mesh_cpu = build_scvt_mesh(glevel=3, device=torch.device("cpu"))
+    mesh_cpu.surf_type = torch.full((mesh_cpu.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    # Place a compact land cap in one quadrant to exercise ocean-only FCT stencil masking
+    is_land = (mesh_cpu.lat_cell > 0.35) & (mesh_cpu.lon_cell > -0.4) & (mesh_cpu.lon_cell < 0.4)
+    mesh_cpu.surf_type[is_land] = 1
+    is_ocn = mesh_cpu.surf_type == SURF_OCEAN
+    area64 = mesh_cpu.area_cell.double()
+
+    def _make_state(dev: torch.device, msh):
+        sfc_s = init_surface_state(msh.surf_type, t_init=271.35)
+        patch = is_ocn.to(dev) & (msh.lat_cell > -0.25) & (msh.lat_cell < 0.15) & (msh.lon_cell > -0.35) & (msh.lon_cell < 0.25)
+        sfc_s.m_seaice = torch.where(patch, torch.full_like(sfc_s.m_seaice, 900.0), torch.zeros_like(sfc_s.m_seaice))
+        sfc_s.swe_seaice = torch.where(patch, torch.full_like(sfc_s.swe_seaice, 50.0), torch.zeros_like(sfc_s.swe_seaice))
+        evp_s = init_seaice_evp_state(sfc_s, msh)
+        # Apply uniform-like eastward drift stress
+        tx = torch.full((msh.n_cells,), 0.18, device=dev)
+        ty = torch.full((msh.n_cells,), 0.05, device=dev)
+        uo = torch.zeros(msh.n_edges, device=dev)
+        et = torch.zeros(msh.n_cells, device=dev)
+        return evp_s, sfc_s, tx, ty, uo, et
+
+    evp_upw, sfc_upw, tx, ty, uo, et = _make_state(torch.device("cpu"), mesh_cpu)
+    evp_fct, sfc_fct, _, _, _, _ = _make_state(torch.device("cpu"), mesh_cpu)
+    m0 = float((sfc_fct.m_seaice.double() * area64).sum().item())
+    swe0 = float((sfc_fct.swe_seaice.double() * area64).sum().item())
+    assert m0 > 0.0 and swe0 > 0.0
+
+    for _ in range(48):
+        step_seaice_evp_itd_voronoi(evp_upw, sfc_upw, mesh_cpu, tx, ty, uo, et, dt=3600.0, enable_fct=False)
+        step_seaice_evp_itd_voronoi(evp_fct, sfc_fct, mesh_cpu, tx, ty, uo, et, dt=3600.0, enable_fct=True)
+
+    m1 = float((sfc_fct.m_seaice.double() * area64).sum().item())
+    swe1 = float((sfc_fct.swe_seaice.double() * area64).sum().item())
+    assert abs(m1 - m0) / m0 < 1.0e-5, f"FCT sea-ice mass drift: {(m1 - m0) / m0:.3e}"
+    assert abs(swe1 - swe0) / swe0 < 1.0e-5, f"FCT sea-ice snow drift: {(swe1 - swe0) / swe0:.3e}"
+    assert float(evp_fct.a_cat.min().item()) >= 0.0
+    assert float(evp_fct.v_cat.min().item()) >= 0.0
+    assert float(evp_fct.a_cat.sum(dim=0).max().item()) <= 1.0001
+    assert float(sfc_fct.m_seaice[is_land].abs().max().item()) == 0.0
+
+    # FCT must preserve a sharper ice edge / higher peak than 1st-order upwind
+    pk_upw = float(sfc_upw.m_seaice.max().item())
+    pk_fct = float(sfc_fct.m_seaice.max().item())
+    assert pk_fct > pk_upw, f"Expected FCT peak ({pk_fct:.2f}) > upwind peak ({pk_upw:.2f})"
+
+    # CPU <-> GPU parity check (mps or cuda)
+    gpu_str = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "")
+    if gpu_str:
+        dev_g = torch.device(gpu_str)
+        if get_active_gpu_backend(dev_g) in ("mps", "cuda"):
+            mesh_g = build_scvt_mesh(glevel=3, device=dev_g)
+            mesh_g.surf_type = mesh_cpu.surf_type.to(dev_g)
+            evp_c, sfc_c, tx_c, ty_c, uo_c, et_c = _make_state(torch.device("cpu"), mesh_cpu)
+            evp_g, sfc_g, tx_g, ty_g, uo_g, et_g = _make_state(dev_g, mesh_g)
+            for _ in range(3):
+                step_seaice_evp_itd_voronoi(evp_c, sfc_c, mesh_cpu, tx_c, ty_c, uo_c, et_c, dt=3600.0, enable_fct=True)
+                step_seaice_evp_itd_voronoi(evp_g, sfc_g, mesh_g, tx_g, ty_g, uo_g, et_g, dt=3600.0, enable_fct=True)
+            assert float((sfc_g.m_seaice.cpu() - sfc_c.m_seaice).abs().max().item()) < 1.0e-2
+            assert float((evp_g.a_cat.cpu() - evp_c.a_cat).abs().max().item()) < 1.0e-4
+            assert float((evp_g.v_cat.cpu() - evp_c.v_cat).abs().max().item()) < 1.0e-4
+            assert float((sfc_g.swe_seaice.cpu() - sfc_c.swe_seaice).abs().max().item()) < 1.0e-2
+            _ = deepcopy(gpu_str)
+

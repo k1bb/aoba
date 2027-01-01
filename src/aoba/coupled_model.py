@@ -188,7 +188,9 @@ class AOBAConfig:
     enable_red_sprites: bool = True          # First-principles mesospheric red sprite & sprite-halo TLE model (Pasko 1997; Luque & GV 2012; Sentman 2008)
     enable_fire_veg_feedback: bool = True    # MAML burnt-patch crown-fire reset of EEO LAI & canopy height
     enable_seaice_evp_itd: bool = True       # MPAS-Seaice Voronoi EVP rheology + 5-category ITD
+    enable_seaice_fct_advection: bool = False  # 2nd-order midpoint Zalesak (1979) FCT for sea-ice ITD + snow advection
     enable_ogcm_fct_zstar: bool = True       # FESOM2-style 3D Zalesak FCT advection + exact z* coordinate
+    enable_ogcm_ws3_vertical_momentum: bool = False  # 3rd-order non-uniform RK3 vertical momentum advection in 3D OGCM
     enable_ogcm_scale_aware_gm: bool = True  # Hallberg (2013) resolution-aware GM eddy scale function
     gm_fn10_gamma: float = 1.6               # Ferrari & Nikurashin (2010) cross-jet GM/Redi suppression strength
     gm_eddy_tau_days: float = 540.0          # Exact exponential lag timescale for prognostic E_eddy [days]
@@ -3254,7 +3256,9 @@ def _step_aoba_ogcm_only(
             u10_ocn=None,
             co2_ppmv=model.current_co2_ppmv(),
             river_mouth_flux=None,
+            enable_seaice_fct=bool(cfg.enable_seaice_fct_advection),
             enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+            enable_ws3_vertical_momentum=bool(cfg.enable_ogcm_ws3_vertical_momentum),
             enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
             enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
             enable_submeso=bool(cfg.enable_ogcm_submeso),
@@ -3485,7 +3489,9 @@ def _step_aoba_ogcm_only(
             u10_ocn=u10_use,
             co2_ppmv=model.current_co2_ppmv(),
             river_mouth_flux=None,
+            enable_seaice_fct=bool(cfg.enable_seaice_fct_advection),
             enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+            enable_ws3_vertical_momentum=bool(cfg.enable_ogcm_ws3_vertical_momentum),
             enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
             enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
             enable_submeso=bool(cfg.enable_ogcm_submeso),
@@ -7574,7 +7580,9 @@ def step_aoba_model(
                         u10_ocn=u10_ocn,
                         co2_ppmv=model.current_co2_ppmv(),
                         river_mouth_flux=river_mouth_ocn,
+                        enable_seaice_fct=bool(cfg.enable_seaice_fct_advection),
                         enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+                        enable_ws3_vertical_momentum=bool(cfg.enable_ogcm_ws3_vertical_momentum),
                         enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
                         enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
                         enable_submeso=bool(cfg.enable_ogcm_submeso),
@@ -7778,7 +7786,9 @@ def step_aoba_model(
                         u10_ocn=_u10_o,
                         co2_ppmv=model.current_co2_ppmv(),
                         river_mouth_flux=_rm_o,
+                        enable_seaice_fct=bool(cfg.enable_seaice_fct_advection),
                         enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+                        enable_ws3_vertical_momentum=bool(cfg.enable_ogcm_ws3_vertical_momentum),
                         enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
                         enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
                         enable_submeso=bool(cfg.enable_ogcm_submeso),

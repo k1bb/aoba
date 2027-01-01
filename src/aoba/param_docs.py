@@ -390,9 +390,17 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "5 カテゴリ氷厚分布 (ITD) と弾粘塑性 (EVP) レオロジーによる高精度海氷力学（融合 GPU カーネル）を有効化。",
         "en": "Enable 5-category Ice Thickness Distribution (ITD) and Elastic-Viscous-Plastic (EVP) sea-ice rheology.",
     },
+    "enable_seaice_fct_advection": {
+        "ja": "EVP-ITD 海氷面積・体積・積雪の水平ボロノイ移流に 2 次精度中点 Zalesak (1979) FCT を使用（既定 false）。false のときは SSP-RK2 1 次風上移流を使用する。",
+        "en": "Use second-order midpoint Zalesak (1979) flux-corrected transport (FCT) for horizontal Voronoi advection of sea-ice ITD area, volume, and snow (default false). When false, SSP-RK2 first-order upwind advection is used.",
+    },
     "enable_ogcm_fct_zstar": {
         "ja": "OGCM における Zalesak FCT トレーサ移流および z* 自由表面座標（淡水収支の厳密保存）を有効化。",
         "en": "Enable Zalesak FCT tracer advection and z* free-surface vertical coordinates in the 3D OGCM.",
+    },
+    "enable_ogcm_ws3_vertical_momentum": {
+        "ja": "3D OGCM 傾圧運動量の鉛直移流に非一様 z* 格子対応の 3 次精度風上バイアス再構成を Wicker–Skamarock (2002) RK3 各段で適用（既定 false）。false のときは f_fixed 内の 1 次風上移流を使用する。",
+        "en": "Use third-order non-uniform upwind-biased vertical momentum advection evaluated at every Wicker–Skamarock (2002) RK3 stage on the stretched z* grid across B-C, C, and B ocean staggering modes (default false). When false, first-order upwind advection in f_fixed is used.",
     },
     "enable_ogcm_scale_aware_gm": {
         "ja": "第一傾圧ロスビー変形半径に応じ中規模渦拡散 κ_GM を自動減衰する解像度適応 GM90 (Hallberg, 2013) を有効化。",

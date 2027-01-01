@@ -3258,6 +3258,17 @@ $$
 
 where $\overline{\rho'_{\mathrm{thermo},0}}$ is the initial `float64` global volume-mean density anomaly.
 
+When `enable_ogcm_ws3_vertical_momentum = true` (default false), first-order upwind vertical momentum advection is omitted from `f_fixed` and replaced by a non-uniform three-point upwind-biased quadratic reconstruction on the stretched $z^*$ grid, evaluated at each stage of the three-stage Wicker and Skamarock (2002) RK3 loop across B-C, C, and B staggering modes (falling back to two-point linear interpolation next to the surface, seafloor, or partial-step wet boundaries). At a wet interior interface $m + 1/2$ separating upper thickness $h_m$ and lower thickness $h_{m+1}$ with clamped upward velocity $w_m = \operatorname{clamp}(\bar{w}_{m+1/2},\,-0.80\,\Delta z_m/\Delta t,\,0.80\,\Delta z_m/\Delta t)$, defining interface-to-center distances $(d_1, d_2, d_3) = (h_d/2,\,h_u/2,\,h_u + h_{u_2}/2)$ from the downwind cell $d$, upwind cell $u$, and second upwind cell $u_2$ yields:
+
+$$
+\begin{aligned}
+L_d &= \frac{d_2 d_3}{(d_1 + d_2)(d_1 + d_3)}, \qquad L_u = \frac{d_1 d_3}{(d_1 + d_2)(d_3 - d_2)}, \qquad L_{u_2} = 1 - L_d - L_u, \\
+u_{m+1/2} &= L_d\,u_d + L_u\,u_u + L_{u_2}\,u_{u_2}, \qquad \left(\frac{\partial u_k}{\partial t}\right)_{\mathrm{vadv}} = \frac{w_k(u_{k+1/2} - u_k) - w_{k-1}(u_{k-1/2} - u_k)}{h_k}
+\end{aligned} \tag{9.8b}
+$$
+
+For B-grid vertex velocities in `"bc"` and `"b"` modes, the same scalar weights $(L_d, L_u, L_{u_2})$ apply to all three Cartesian components before tangent-plane projection onto the sphere or coastal tangent vector.
+
 #### 9.4.5 KPP Boundary Layer, Direct Voronoi Edge Shear, Bryan–Lewis & Internal Tidal Mixing
 
 Vertical turbulent mixing closes the ocean boundary layer, interior shear instabilities, background diapycnal diffusion, and abyssal internal tides. Under surface wave coupling, surface ocean friction velocity $u_{*,o} = \sqrt{[(1 - A)\tau_a + \tau_{io}]/\rho_0}$ is pre-scaled once by the Langmuir factor $u_{*,o}^{\mathrm{KPP}} = \operatorname{clamp}(E_L, 1.0, 2.2)\,u_{*,o}$ prior to KPP evaluation (the resulting diffusivity $K_{v,\mathrm{tot}}$ is not multiplied a second time by $E_L$). Following Large, McWilliams & Doney (1994, Eq. 24), boundary-layer depth $h_{\mathrm{BL}}$ is determined by linear interpolation of bulk Richardson number $\mathrm{Ri}_{b,k}$ crossing the critical threshold `kpp_ri_crit` $= \mathbf{0.45}$ (bounded under stabilizing forcing $B_0 > 0$ by $\max(0.7 u_{*,o}^{\mathrm{KPP}}/\max(|f_i|, 10^{-5}),\ h_{\mathrm{MLD},0.03})$ and supported above a stratification-damped wind floor $h_{\mathrm{wind,floor}}$ so shallow equatorial thermoclines are never eroded), giving cubic shape $G(\sigma) = \sigma(1 - \sigma)^2$ ($\sigma = z_{w,k+1}/h_{\mathrm{BL}}$), KPP diffusivity $K_{v,\mathrm{KPP}}$, and unstable countergradient flux $F_{\mathrm{NL},\psi}$ ($C_s = 6.33$). Interior shear mixing $K_{v,\mathrm{shear}}$ combines the Large et al. (1994) resolved-shear law ($\nu_0 = 5.0\times 10^{-3}\ \mathrm{m^2\ s^{-1}}$, $\mathrm{Ri}_0 = 0.70$) with a Pacanowski & Philander (1981) shear tail driven by direct C-grid Perot/Voronoi edge shear squared $S^2_{\mathrm{edge},c}$ and accumulated bulk shear $\Delta V^2_k$:
@@ -3462,6 +3473,19 @@ m_{\mathrm{ice}}\frac{\partial\mathbf{u}_{\mathrm{ice}}}{\partial t} &= -m_{\mat
 $$
 
 When `enable_seaice_evp_itd = false`, `step_seaice_drift_voronoi` provides an analytical regularized $f$–$r_{\mathrm{ice}}$ ($r_{\mathrm{ice}} = 5.5\times 10^{-5}\ \mathrm{s^{-1}}$) free-drift fallback with plastic ridging taper $\operatorname{clamp}((1500 - m_{\mathrm{ice}})/600, 0, 1)$.
+
+When `enable_seaice_fct_advection = true` (default false), the SSP-RK2 upwind advection step in Eq. (9.25) is replaced by a midpoint second-order Zalesak (1979) Flux-Corrected Transport (FCT) step on the ocean-only Voronoi stencil ($\mathrm{mask}_e = 1$). Using the low-order upwind-plus-diffusion tendency $t_L$, the predictor $q_{\mathrm{td}} = \max(q + \Delta t\,t_L, 0)$, and the midpoint state $q_{1/2} = \max(q + 0.5\Delta t\,t_L, 0)$, the anti-diffusive outward edge flux $a_{c\to n}$ and cellwise limiter ratios $(R_c^+, R_c^-)$ are:
+
+$$
+\begin{aligned}
+F_{L,c\to n} &= \max(u_{\mathrm{out}}, 0)\,q_c + \min(u_{\mathrm{out}}, 0)\,q_n - K_{\mathrm{ice}}\,d_{c,e}^{-1}(q_n - q_c), \\
+F_{H,c\to n} &= \tfrac{1}{2}u_{\mathrm{out}}\big(q_{1/2,c} + q_{1/2,n}\big) - K_{\mathrm{ice}}\,d_{c,e}^{-1}(q_{1/2,n} - q_{1/2,c}), \qquad a_{c\to n} = F_{H,c\to n} - F_{L,c\to n}, \\
+R_c^+ &= \operatorname{clamp}\!\left(\frac{q_c^{\max} - q_{\mathrm{td},c}}{\Delta t\sum_{n\in\mathcal{N}_{\mathrm{ocn}}(c)}\max(-w_e a_{c\to n}, 0) + \varepsilon},\ 0,\ 1\right), \qquad R_c^- = \operatorname{clamp}\!\left(\frac{q_{\mathrm{td},c} - q_c^{\min}}{\Delta t\sum_{n\in\mathcal{N}_{\mathrm{ocn}}(c)}\max(w_e a_{c\to n}, 0) + \varepsilon},\ 0,\ 1\right), \\
+\Delta q_{\mathrm{FCT},c} &= \Delta t\left(t_{L,c} - \sum_{n\in\mathcal{N}_{\mathrm{ocn}}(c)} w_e\,C_{c,n}\,a_{c\to n}\right)
+\end{aligned} \tag{9.12b}
+$$
+
+where $w_e = d_{v,e}/A_c$, $\varepsilon = 10^{-12}$, the local extrema $(q_c^{\min}, q_c^{\max})$ span $q$ and $q_{\mathrm{td}}$ over cell $c$ and its wet ocean neighbors (excluding land), and $C_{c,n} = \min(R_c^-, R_n^+)$ for $a_{c\to n} \ge 0$ or $\min(R_c^+, R_n^-)$ for $a_{c\to n} < 0$.
 
 ### 9.8 Ten-Tracer 3D FlexPFT Marine Biogeochemistry, OMIP/mocsy 2.0 Carbonate System & $\mathrm{O}_2$ / OMZ / Benthic Denitrification (`src/aoba/ocean_bgc.py`)
 

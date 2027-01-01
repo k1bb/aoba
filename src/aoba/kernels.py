@@ -102,6 +102,7 @@ from aoba.kernels_physics import (
     run_ocean_wave_swell_metal,
     run_ogcm_baroclinic_f_fixed_metal,
     run_ogcm_baroclinic_rk3_update_metal,
+    run_ogcm_vadv_ws3_edge_metal,
     run_ogcm_barotropic_rk3_metal,
     run_ogcm_baro_vsum_edge_metal,
     run_ogcm_chl_sw_atten_metal,
@@ -135,6 +136,7 @@ from aoba.kernels_physics import (
     run_scvt_rk3_prep_metal,
     run_seaice_evp_subcycle_metal,
     run_seaice_itd_advect_tend_metal,
+    run_seaice_itd_fct_metal,
     run_seaice_itd_sync_metal,
     run_surface_albedos_metal,
     run_surface_land_newton_jac_metal,
@@ -155,6 +157,7 @@ from aoba.kernels_ac_grid import (
     run_ogcm_bc_sync_post_barotropic_metal,
     run_ogcm_bgrid_biharm_metal,
     run_ogcm_bgrid_f_fixed_metal,
+    run_ogcm_vadv_ws3_vert_metal,
     run_ogcm_bgrid_mom_vdiff_metal,
     run_ogcm_bgrid_rk3_stage_metal,
     run_ogcm_project_vert_metal,
@@ -5048,6 +5051,12 @@ def dispatch_seaice_itd_advect_tend_metal(**kwargs: Any) -> torch.Tensor:
     return run_seaice_itd_advect_tend_metal(lib, **kwargs)
 
 
+def dispatch_seaice_itd_fct_metal(**kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_seaice_itd_fct_metal(lib, **kwargs)
+
+
 def dispatch_ocean_wave_swell_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
@@ -5084,6 +5093,13 @@ def dispatch_ogcm_baroclinic_rk3_update_metal(**kwargs: Any) -> torch.Tensor:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_ogcm_baroclinic_rk3_update_metal(lib, **kwargs)
+
+
+def dispatch_ogcm_vadv_ws3_edge_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_vadv_ws3_edge_metal(lib, mc, **kwargs)
 
 
 def dispatch_ogcm_vec_lap_wet_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
@@ -5715,6 +5731,13 @@ def dispatch_ogcm_bgrid_f_fixed_metal(mesh: Any, **kwargs: Any) -> tuple[torch.T
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_ogcm_bgrid_f_fixed_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_vadv_ws3_vert_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_vadv_ws3_vert_metal(lib, mesh, mc, **kwargs)
 
 
 def dispatch_ogcm_bc_rk3_edge_from_lamb_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:

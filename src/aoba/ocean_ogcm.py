@@ -78,6 +78,7 @@ from aoba.kernels import (
     dispatch_ogcm_s2_edge_cell_metal,
     dispatch_ogcm_tracer_vdiff_freeze_metal,
     dispatch_ogcm_trisk_coriolis_wet_metal,
+    dispatch_ogcm_vadv_ws3_edge_metal,
     dispatch_ogcm_vec_lap_dyn_nu4_wet_metal,
     dispatch_ogcm_vec_lap_wet_metal,
     dispatch_ogcm_w_continuity_metal,
@@ -1170,6 +1171,62 @@ def _ogcm_pre_kpp_core(
     return T, S, t_comp, s_comp, wt_sfc, ws_sfc, b0_sfc, rho_anom, p_baroc, u_star_o, tau_n_e
 
 
+def _ogcm_vadv_ws3_edge_pytorch(
+    f_base: torch.Tensor,
+    u_s: torch.Tensor,
+    w_vel: torch.Tensor,
+    h_e_safe: torch.Tensor,
+    dz_int_e: torch.Tensor,
+    wet_ef: torch.Tensor,
+    wet_int_ef: torch.Tensor,
+    c0: torch.Tensor,
+    c1: torch.Tensor,
+    dt: float,
+) -> torch.Tensor:
+    """Add 3rd-order non-uniform upwind-biased vertical advection of C-grid edge velocity.
+
+    AOBA Formulation Eq. (9.8b); Leonard (1979); Wicker & Skamarock (2002).
+    """
+    nzo = int(u_s.shape[0])
+    if nzo <= 1:
+        return f_base * wet_ef
+    dt_s = max(float(dt), 1.0)
+    h_e = torch.clamp(h_e_safe, min=0.5)
+    dz_i = torch.clamp(dz_int_e, min=0.5)
+    w_cap = (0.80 / dt_s) * dz_i
+    w_int = torch.clamp(0.5 * (w_vel[1:-1, c0] + w_vel[1:-1, c1]), -w_cap, w_cap) * wet_int_ef
+
+    h_m = h_e[:-1]
+    h_mp1 = h_e[1:]
+    u_lin = (h_mp1 * u_s[:-1] + h_m * u_s[1:]) / (h_m + h_mp1)
+    u_upw = u_lin
+    u_dnw = u_lin
+    if nzo >= 3:
+        d1 = 0.5 * h_e[:-2]
+        d2 = 0.5 * h_e[1:-1]
+        d3 = h_e[1:-1] + 0.5 * h_e[2:]
+        ld = (d2 * d3) / ((d1 + d2) * (d1 + d3))
+        lu = (d1 * d3) / ((d1 + d2) * (d3 - d2))
+        lu2 = 1.0 - ld - lu
+        u3_up = ld * u_s[:-2] + lu * u_s[1:-1] + lu2 * u_s[2:]
+        u_upw = torch.cat([torch.where(wet_int_ef[1:] > 0.5, u3_up, u_lin[:-1]), u_lin[-1:]], dim=0)
+
+        d1 = 0.5 * h_e[2:]
+        d2 = 0.5 * h_e[1:-1]
+        d3 = h_e[1:-1] + 0.5 * h_e[:-2]
+        ld = (d2 * d3) / ((d1 + d2) * (d1 + d3))
+        lu = (d1 * d3) / ((d1 + d2) * (d3 - d2))
+        lu2 = 1.0 - ld - lu
+        u3_dn = ld * u_s[2:] + lu * u_s[1:-1] + lu2 * u_s[:-2]
+        u_dnw = torch.cat([u_lin[:1], torch.where(wet_int_ef[:-1] > 0.5, u3_dn, u_lin[1:])], dim=0)
+
+    u_int = torch.where(w_int >= 0.0, u_upw, u_dnw)
+    vadv = torch.zeros_like(u_s)
+    vadv[:-1] = vadv[:-1] + w_int * ((u_int - u_s[:-1]) / h_m)
+    vadv[1:] = vadv[1:] - w_int * ((u_int - u_s[1:]) / h_mp1)
+    return (f_base + vadv) * wet_ef
+
+
 def _ogcm_baroclinic_rk3_core(
     u: torch.Tensor,
     lap_u: torch.Tensor,
@@ -1195,11 +1252,13 @@ def _ogcm_baroclinic_rk3_core(
     dt: float,
     w_vel: torch.Tensor | None = None,
     tau_w_over_h_e: torch.Tensor | None = None,
+    enable_ws3_vertical_momentum: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """3-stage Wicker-Skamarock (2002) RK3 TRiSK Coriolis + baroclinic PGF + vertical advection + tridiag."""
     pgf_bc = -(1.0 / C.RHO_SEAWATER) * ((p_baroc[:, c1] - p_baroc[:, c0]) * inv_dc_edge.unsqueeze(0))
     f_fixed = (pgf_bc + a_h * lap_u) * wet_ef
-    if w_vel is not None and int(u.shape[0]) > 1:
+    use_ws3 = bool(enable_ws3_vertical_momentum and w_vel is not None and int(u.shape[0]) > 1)
+    if (not use_ws3) and w_vel is not None and int(u.shape[0]) > 1:
         w_int_e = 0.5 * (w_vel[1:-1, c0] + w_vel[1:-1, c1]) * wet_int_ef
         w_cap = (0.40 / max(float(dt), 1.0)) * dz_int_e
         w_eff = torch.clamp(w_int_e, -w_cap, w_cap)
@@ -1226,8 +1285,13 @@ def _ogcm_baroclinic_rk3_core(
         eta_e = 0.5 * (eta_v[:, v0_e] + eta_v[:, v1_e])
         eta_pair = 0.5 * (eta_e.unsqueeze(-1) + eta_e[:, ep_idx])
         cor_3d = (w_trisk_u * eta_pair * h_ratio * u_s[:, ep_idx]).sum(dim=-1)
+        f_stage = (
+            _ogcm_vadv_ws3_edge_pytorch(f_fixed, u_s, w_vel, h_e_safe, dz_int_e, wet_ef, wet_int_ef, c0, c1, dt)
+            if (use_ws3 and w_vel is not None)
+            else f_fixed
+        )
         r_drag = R_RAYLEIGH_OCN + torch.where(is_bot_e, C_DRAG_BOT * torch.abs(u_s) / h_e_safe, torch.zeros_like(u_s))
-        u_s = torch.clamp(((u + rk_dt * (cor_3d + f_fixed)) / (1.0 + rk_dt * r_drag)) * wet_ef, -3.0, 3.0)
+        u_s = torch.clamp(((u + rk_dt * (cor_3d + f_stage)) / (1.0 + rk_dt * r_drag)) * wet_ef, -3.0, 3.0)
     u_star = u_s
 
     av_e = 0.5 * (av_diag[:, c0] + av_diag[:, c1])
@@ -2232,12 +2296,14 @@ def step_ogcm_voronoi(
     runoff_glacier: torch.Tensor,
     dt: float,
     enable_seaice_drift: bool = True,
+    enable_seaice_fct: bool = False,
     sw_net_ocn: torch.Tensor | None = None,
     sw_par_ocn: torch.Tensor | None = None,
     u10_ocn: torch.Tensor | None = None,
     co2_ppmv: float = 284.3,
     river_mouth_flux: torch.Tensor | None = None,
     enable_fct_zstar: bool = False,
+    enable_ws3_vertical_momentum: bool = False,
     enable_scale_aware_gm: bool = True,
     enable_scale_aware_redi: bool = False,
     enable_submeso: bool = True,
@@ -2529,6 +2595,7 @@ def step_ogcm_voronoi(
             bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2), bool(has_bgc_mloop), bool(use_bgc_packed),
             bool(has_sw), bool(has_par), bool(has_u10), bool(has_riv), bool(has_lang),
             bool(enable_fct_zstar), bool(enable_scale_aware_gm), bool(enable_scale_aware_redi),
+            bool(enable_seaice_fct), bool(enable_ws3_vertical_momentum),
             bool(enable_submeso), bool(enable_tidal_mixing), bool(enable_o2_omz),
             round(float(dt), 6), round(float(deep_tracer_accel), 4),
             round(float(dt_bgc_scale), 4) if has_bgc else 0.0,
@@ -2663,9 +2730,11 @@ def step_ogcm_voronoi(
                 ogcm_v, sfc_v, mesh, cache, is_ocean,
                 inp[11], inp[12], inp[13], inp[14], inp[15], inp[16], inp[17], dt,
                 enable_seaice_drift=enable_seaice_drift,
+                enable_seaice_fct=enable_seaice_fct,
                 sw_net_ocn=sw_i, sw_par_ocn=par_i, u10_ocn=u10_i, co2_ppmv=co2_in_cg,
                 river_mouth_flux=riv_i,
                 enable_fct_zstar=enable_fct_zstar,
+                enable_ws3_vertical_momentum=enable_ws3_vertical_momentum,
                 enable_scale_aware_gm=enable_scale_aware_gm,
                 enable_scale_aware_redi=enable_scale_aware_redi,
                 enable_submeso=enable_submeso,
@@ -2868,9 +2937,11 @@ def step_ogcm_voronoi(
         tau_x_sfc, tau_y_sfc, f_seaice, evap_cell, precip_cell,
         runoff_total, runoff_glacier, dt,
         enable_seaice_drift=enable_seaice_drift,
+        enable_seaice_fct=enable_seaice_fct,
         sw_net_ocn=sw_net_ocn, sw_par_ocn=sw_par_ocn, u10_ocn=u10_ocn, co2_ppmv=co2_ppmv,
         river_mouth_flux=river_mouth_flux,
         enable_fct_zstar=enable_fct_zstar,
+        enable_ws3_vertical_momentum=enable_ws3_vertical_momentum,
         enable_scale_aware_gm=enable_scale_aware_gm,
         enable_scale_aware_redi=enable_scale_aware_redi,
         enable_submeso=enable_submeso,
@@ -2909,12 +2980,14 @@ def _step_ogcm_voronoi_impl(
     runoff_glacier: torch.Tensor,
     dt: float,
     enable_seaice_drift: bool = True,
+    enable_seaice_fct: bool = False,
     sw_net_ocn: torch.Tensor | None = None,
     sw_par_ocn: torch.Tensor | None = None,
     u10_ocn: torch.Tensor | None = None,
     co2_ppmv: float = 284.3,
     river_mouth_flux: torch.Tensor | None = None,
     enable_fct_zstar: bool = False,
+    enable_ws3_vertical_momentum: bool = False,
     enable_scale_aware_gm: bool = True,
     enable_scale_aware_redi: bool = False,
     enable_submeso: bool = True,
@@ -3178,11 +3251,13 @@ def _step_ogcm_voronoi_impl(
     ocn_gmode = normalize_ocean_grid_mode(getattr(ogcm, "grid_mode", "c"))
     ogcm.grid_mode = ocn_gmode
     u_vert_star: torch.Tensor | None = None
+    use_ws3_mom = bool(enable_ws3_vertical_momentum and ogcm.w_vel is not None and int(u.shape[0]) > 1)
     if ocn_gmode == "b":
         u_star_raw, u_vert_star = step_ogcm_bgrid_baroclinic_momentum(
             mesh, ogcm, cache, u, p_baroc, p_bt0, tau_n_e, av_diag,
             h_e_safe, wet_cf, wet_ef, wet_int_ef, tau_w_over_h_e,
             dc2, a_h_nd, nu_4_nd, a_div, C_DRAG_BOT, R_RAYLEIGH_OCN, dt,
+            enable_ws3_vertical_momentum=use_ws3_mom,
         )
     elif ocn_gmode == "bc":
         is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
@@ -3221,7 +3296,8 @@ def _step_ogcm_voronoi_impl(
                     mesh,
                     p_baroc=p_b, lap2_u=lap2_w, lap4_u=lap4_w, tau_n_e=tau_n_e,
                     h_e0_safe=h_e_safe[0], wet_ef=wet_ef, a_h=a_h_nd, nu_4=1.0, out=ws_bc["f_fixed"],
-                    u_cur=u, w_vel=ogcm.w_vel, dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
+                    u_cur=u, w_vel=(None if use_ws3_mom else ogcm.w_vel),
+                    dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
                     tau_w_over_h_e=tau_w_over_h_e,
                 )
                 if not pin_bc_ws:
@@ -3231,23 +3307,45 @@ def _step_ogcm_voronoi_impl(
                 return ff, p_b
 
             u_seq_bc = (ws_bc["u_a"], ws_bc["u_b"], ws_bc["u_a"])
+            f_stage_bc_holder: list[torch.Tensor | None] = [None]
 
             def _rk3_upd_c_gpu(u_cs: torch.Tensor, cor_bc: torch.Tensor, rk_dt: float, stage_i: int) -> torch.Tensor:
+                if use_ws3_mom:
+                    if f_stage_bc_holder[0] is None:
+                        f_stage_bc_holder[0] = torch.empty_like(ws_bc["f_fixed"])
+                    f_use = dispatch_ogcm_vadv_ws3_edge_metal(
+                        mesh, f_base=ws_bc["f_fixed"], u_s=u_cs, w_vel=ogcm.w_vel,
+                        h_e_safe=h_e_safe, dz_int_e=cache["dz_int_e"],
+                        wet_ef=wet_ef, wet_int_ef=wet_int_ef, dt=dt, out=f_stage_bc_holder[0],
+                    )
+                else:
+                    f_use = ws_bc["f_fixed"]
                 return dispatch_ogcm_baroclinic_rk3_update_metal(
-                    u0=u, u_s=u_cs, cor_3d=cor_bc, f_fixed=ws_bc["f_fixed"],
+                    u0=u, u_s=u_cs, cor_3d=cor_bc, f_fixed=f_use,
                     is_bot_f=is_bot_f, wet_ef=wet_ef,
                     rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_seq_bc[stage_i],
                 )
 
             def _rk3_upd_c_lamb_gpu(u_cs: torch.Tensor, lamb_v: torch.Tensor, rk_dt: float, stage_i: int) -> torch.Tensor:
+                if use_ws3_mom:
+                    if f_stage_bc_holder[0] is None:
+                        f_stage_bc_holder[0] = torch.empty_like(ws_bc["f_fixed"])
+                    f_use = dispatch_ogcm_vadv_ws3_edge_metal(
+                        mesh, f_base=ws_bc["f_fixed"], u_s=u_cs, w_vel=ogcm.w_vel,
+                        h_e_safe=h_e_safe, dz_int_e=cache["dz_int_e"],
+                        wet_ef=wet_ef, wet_int_ef=wet_int_ef, dt=dt, out=f_stage_bc_holder[0],
+                    )
+                else:
+                    f_use = ws_bc["f_fixed"]
                 return dispatch_ogcm_bc_rk3_edge_from_lamb_metal(
                     mesh,
-                    u0=u, u_s=u_cs, lamb_v=lamb_v, f_fixed=ws_bc["f_fixed"],
+                    u0=u, u_s=u_cs, lamb_v=lamb_v, f_fixed=f_use,
                     is_bot_f=is_bot_f, wet_ef=wet_ef,
                     rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_seq_bc[stage_i],
                 )
 
             def _release_c_ws_gpu() -> None:
+                f_stage_bc_holder[0] = None
                 if not pin_bc_ws and isinstance(ws_bc, dict):
                     for k_ws in ("f_fixed", "lap2", "lap4", "u_a", "u_b"):
                         ws_bc.pop(k_ws, None)
@@ -3261,6 +3359,7 @@ def _step_ogcm_voronoi_impl(
                 release_c_ws_fn=_release_c_ws_gpu,
                 u_edge_masked=True,
                 release_stale_u_vert=not pin_ocn_ws,
+                enable_ws3_vertical_momentum=use_ws3_mom,
             )
             ws_bc = u_seq_bc = _f_fixed_c_gpu = _rk3_upd_c_gpu = _rk3_upd_c_lamb_gpu = _release_c_ws_gpu = None  # type: ignore[assignment]
         else:
@@ -3299,7 +3398,7 @@ def _step_ogcm_voronoi_impl(
                 p_b = (p_baroc + p_bt0 + C.RHO_SEAWATER * (ke_cell - a_div * div_u_w)) * wet_cf
                 pgf_bc = -(1.0 / C.RHO_SEAWATER) * ((p_b[:, c1] - p_b[:, c0]) * inv_dc_edge.unsqueeze(0))
                 ff = (pgf_bc + visc_e) * wet_ef
-                if ogcm.w_vel is not None and int(u.shape[0]) > 1:
+                if (not use_ws3_mom) and ogcm.w_vel is not None and int(u.shape[0]) > 1:
                     w_int_e = 0.5 * (ogcm.w_vel[1:-1, c0] + ogcm.w_vel[1:-1, c1]) * wet_int_ef
                     w_cap = (0.40 / max(float(dt), 1.0)) * cache["dz_int_e"]
                     w_eff = torch.clamp(w_int_e, -w_cap, w_cap)
@@ -3312,14 +3411,22 @@ def _step_ogcm_voronoi_impl(
                 return ff, p_b
 
             def _rk3_upd_c_cpu(u_cs: torch.Tensor, cor_bc: torch.Tensor, rk_dt: float, _stage_i: int) -> torch.Tensor:
+                f_stage = (
+                    _ogcm_vadv_ws3_edge_pytorch(
+                        ff_holder[0], u_cs, ogcm.w_vel, h_e_safe, cache["dz_int_e"], wet_ef, wet_int_ef, c0, c1, dt
+                    )
+                    if (use_ws3_mom and ogcm.w_vel is not None)
+                    else ff_holder[0]
+                )
                 r_drag = R_RAYLEIGH_OCN + is_bot_f * torch.clamp(torch.abs(u_cs), min=0.05)
-                return torch.clamp(((u + rk_dt * (cor_bc + ff_holder[0])) / (1.0 + rk_dt * r_drag)) * wet_ef, -3.0, 3.0)
+                return torch.clamp(((u + rk_dt * (cor_bc + f_stage)) / (1.0 + rk_dt * r_drag)) * wet_ef, -3.0, 3.0)
 
             u_star_raw, u_vert_star = step_ogcm_bc_baroclinic_momentum(
                 mesh, ogcm, cache, u, p_baroc, p_bt0, tau_n_e, av_diag,
                 h_e_safe, wet_cf, wet_ef, wet_int_ef, tau_w_over_h_e,
                 dc2, a_h_nd, nu_4_nd, a_div, C_DRAG_BOT, R_RAYLEIGH_OCN, dt,
                 _f_fixed_c_cpu, _rk3_upd_c_cpu,
+                enable_ws3_vertical_momentum=use_ws3_mom,
             )
     elif use_gpu_ogcm:
         is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
@@ -3362,7 +3469,8 @@ def _step_ogcm_voronoi_impl(
             mesh,
             p_baroc=p_bern, lap2_u=lap2_u_wet, lap4_u=lap4_u, tau_n_e=tau_n_e,
             h_e0_safe=h_e_safe[0], wet_ef=wet_ef, a_h=a_h_nd, nu_4=1.0, out=ws_bc["f_fixed"],
-            u_cur=u, w_vel=ogcm.w_vel, dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
+            u_cur=u, w_vel=(None if use_ws3_mom else ogcm.w_vel),
+            dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
             tau_w_over_h_e=tau_w_over_h_e,
         )
         w_vor_u2 = ke_c = p_bern = lap2_u_wet = lap4_u = None  # type: ignore[assignment]
@@ -3375,6 +3483,7 @@ def _step_ogcm_voronoi_impl(
         cor_buf = ws_bc.get("cor")
         if cor_buf is None:
             cor_buf = torch.zeros((nzo, ne), device=dev, dtype=dtype)
+        f_stage_c = torch.empty_like(f_fixed) if use_ws3_mom else None
         u_s = u
         u_out_seq = (ws_bc["u_a"], ws_bc["u_b"], ws_bc["u_a"])
         for rk_dt, u_dst in zip((dt / 3.0, 0.5 * dt, dt), u_out_seq):
@@ -3383,13 +3492,22 @@ def _step_ogcm_voronoi_impl(
                 zeta_buf=ws_bc["zeta"], eta_buf=eta_buf, rot_out=cor_buf,
                 pre_zeroed=True, h_e_safe=h_e_safe,
             )
+            if use_ws3_mom:
+                assert f_stage_c is not None
+                f_use_c = dispatch_ogcm_vadv_ws3_edge_metal(
+                    mesh, f_base=f_fixed, u_s=u_s, w_vel=ogcm.w_vel,
+                    h_e_safe=h_e_safe, dz_int_e=cache["dz_int_e"],
+                    wet_ef=wet_ef, wet_int_ef=wet_int_ef, dt=dt, out=f_stage_c,
+                )
+            else:
+                f_use_c = f_fixed
             u_s = dispatch_ogcm_baroclinic_rk3_update_metal(
-                u0=u, u_s=u_s, cor_3d=cor_3d, f_fixed=f_fixed,
+                u0=u, u_s=u_s, cor_3d=cor_3d, f_fixed=f_use_c,
                 is_bot_f=is_bot_f, wet_ef=wet_ef,
                 rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_dst,
             )
         u_star = u_s
-        f_fixed = cor_3d = eta_buf = cor_buf = u_s = u_out_seq = ws_bc = None  # type: ignore[assignment]
+        f_fixed = f_stage_c = cor_3d = eta_buf = cor_buf = u_s = u_out_seq = ws_bc = None  # type: ignore[assignment]
         if 1 <= nzo <= 64 and u_star.dtype == torch.float32:
             u_star_raw = dispatch_ogcm_mom_vdiff_metal(
                 mesh,
@@ -3456,6 +3574,7 @@ def _step_ogcm_voronoi_impl(
             v0_e, v1_e, ep_idx, w_trisk, c0, c1, inv_dc_edge,
             cache["is_bot_e"], h_e_safe, cache["dz_int_e"], wet_ef, wet_int_ef, 1.0, dt,
             ogcm.w_vel, tau_w_over_h_e=tau_w_over_h_e,
+            enable_ws3_vertical_momentum=use_ws3_mom,
         )
         u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
 
@@ -3994,7 +4113,8 @@ def _step_ogcm_voronoi_impl(
             from aoba.seaice_evp import step_seaice_evp_itd_voronoi
 
             step_seaice_evp_itd_voronoi(
-                ogcm.seaice_evp, sfc, mesh, tau_x_sfc, tau_y_sfc, u_new[0], ogcm.eta, dt, cache=cache
+                ogcm.seaice_evp, sfc, mesh, tau_x_sfc, tau_y_sfc, u_new[0], ogcm.eta, dt,
+                cache=cache, enable_fct=enable_seaice_fct,
             )
         else:
             step_seaice_drift_voronoi(sfc, mesh, tau_x_sfc, tau_y_sfc, u_new[0], dt, cache=cache)

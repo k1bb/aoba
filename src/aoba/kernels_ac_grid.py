@@ -1629,6 +1629,7 @@ kernel void ogcm_bgrid_f_fixed_vert(
     fz += visc_v[2u * vol + gid];
 
     float cfl_lim = 0.45f / max(dt, 1.0f);
+    bool do_vadv = (f_par.z < 0.5f);
     float hv = h_v_safe[gid];
     uint c_a = uint(cov[v3]);
     uint c_b = uint(cov[v3 + 1u]);
@@ -1637,7 +1638,7 @@ kernel void ogcm_bgrid_f_fixed_vert(
     float u0y = u_vert_0[vol + gid];
     float u0z = u_vert_0[2u * vol + gid];
 
-    if (k + 1u < nzo) {
+    if (do_vadv && k + 1u < nzo) {
         float wi_b = wet_int_vf[gid];
         if (wi_b > 0.0f) {
             uint wb_off = (k + 1u) * nc;
@@ -1651,7 +1652,7 @@ kernel void ogcm_bgrid_f_fixed_vert(
             }
         }
     }
-    if (k > 0u) {
+    if (do_vadv && k > 0u) {
         float wi_a = wet_int_vf[gid - nv];
         if (wi_a > 0.0f) {
             uint wa_off = k * nc;
@@ -2408,6 +2409,7 @@ kernel void ogcm_bc_f_fixed_vert(
     fz += visc_v[2u * vol + gid];
 
     float cfl_lim = 0.45f / max(dt, 1.0f);
+    bool do_vadv = (f_par.z < 0.5f);
     float hv = h_v_safe[gid];
     uint c_a = uint(cov[v3]);
     uint c_b = uint(cov[v3 + 1u]);
@@ -2416,7 +2418,7 @@ kernel void ogcm_bc_f_fixed_vert(
     float u0y = u_vert_0[vol + gid];
     float u0z = u_vert_0[2u * vol + gid];
 
-    if (k + 1u < nzo) {
+    if (do_vadv && k + 1u < nzo) {
         float wi_b = wet_int_vf[gid];
         if (wi_b > 0.0f) {
             uint wb_off = (k + 1u) * nc;
@@ -2430,7 +2432,7 @@ kernel void ogcm_bc_f_fixed_vert(
             }
         }
     }
-    if (k > 0u) {
+    if (do_vadv && k > 0u) {
         float wi_a = wet_int_vf[gid - nv];
         if (wi_a > 0.0f) {
             uint wa_off = k * nc;
@@ -2466,6 +2468,160 @@ kernel void ogcm_bc_f_fixed_vert(
     f_fixed_out[gid] = ox;
     f_fixed_out[vol + gid] = oy;
     f_fixed_out[2u * vol + gid] = oz;
+}
+
+// Stage-level 3rd-order non-uniform upwind-biased quadratic vertical momentum advection (B-grid vertices)
+// AOBA Formulation Eq. (9.8b); Leonard (1979); Wicker & Skamarock (2002)
+kernel void ogcm_vadv_ws3_vert(
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* f_base_v    [[buffer(1)]],   // [3, nzo, nv]
+    device const float* u_vert_s    [[buffer(2)]],   // [3, nzo, nv]
+    device const float* w_vel       [[buffer(3)]],   // [nzo+1, nc]
+    device const float* h_v_safe    [[buffer(4)]],   // [nzo, nv]
+    device const float* wet_int_vf  [[buffer(5)]],   // [nzo-1, nv]
+    device const uchar* vert_kind   [[buffer(6)]],   // [nzo, nv]
+    device const int* cov           [[buffer(7)]],   // [nv, 3]
+    device const float* r_vert      [[buffer(8)]],   // [3, nv]
+    device const float* t_coast_u   [[buffer(9)]],   // [3, nzo, nv]
+    device float* f_out_v           [[buffer(10)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nv, nc, n_wet_v]
+    constant float4& f_p            [[buffer(12)]],  // [dt, 0, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nv = uint(u_dim.y);
+    uint nc = uint(u_dim.z);
+    uint n_wet = uint(u_dim.w);
+    if (tid >= n_wet) return;
+
+    uint gid = uint(wet_v_idx[tid]);
+    uint vol = nzo * nv;
+    uchar kind = vert_kind[gid];
+    uint k = gid / nv;
+    uint v = gid - k * nv;
+    uint v3 = v * 3u;
+    uint c_a = uint(cov[v3]);
+    uint c_b = uint(cov[v3 + 1u]);
+    uint c_c = uint(cov[v3 + 2u]);
+    float dt_s = max(f_p.x, 1.0f);
+    float hk = max(h_v_safe[gid], 0.5f);
+    float u0x = u_vert_s[gid];
+    float u0y = u_vert_s[vol + gid];
+    float u0z = u_vert_s[2u * vol + gid];
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+
+    if (nzo > 1u && k + 1u < nzo) {
+        if (wet_int_vf[gid] > 0.5f) {
+            uint wb_off = (k + 1u) * nc;
+            float h_d = hk;
+            float h_u = max(h_v_safe[gid + nv], 0.5f);
+            float w_cap = 0.80f * 0.5f * (h_d + h_u) / dt_s;
+            float w_dn = clamp((w_vel[wb_off + c_a] + w_vel[wb_off + c_b] + w_vel[wb_off + c_c]) / 3.0f, -w_cap, w_cap);
+            float w0 = h_u / (h_d + h_u);
+            float w1 = h_d / (h_d + h_u);
+            float w2 = 0.0f;
+            uint idx0 = gid;
+            uint idx1 = gid + nv;
+            uint idx2 = gid + nv;
+            if (w_dn >= 0.0f) {
+                if (k + 2u < nzo && wet_int_vf[gid + nv] > 0.5f) {
+                    float d1 = 0.5f * h_d;
+                    float d2 = 0.5f * h_u;
+                    float d3 = h_u + 0.5f * max(h_v_safe[gid + 2u * nv], 0.5f);
+                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    w2 = 1.0f - w0 - w1;
+                    idx2 = gid + 2u * nv;
+                }
+            } else {
+                if (k >= 1u && wet_int_vf[gid - nv] > 0.5f) {
+                    float d1 = 0.5f * h_u;
+                    float d2 = 0.5f * h_d;
+                    float d3 = h_d + 0.5f * max(h_v_safe[gid - nv], 0.5f);
+                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    w2 = 1.0f - w0 - w1;
+                    idx0 = gid + nv;
+                    idx1 = gid;
+                    idx2 = gid - nv;
+                }
+            }
+            float udx = w0 * u_vert_s[idx0] + w1 * u_vert_s[idx1] + w2 * u_vert_s[idx2];
+            float udy = w0 * u_vert_s[vol + idx0] + w1 * u_vert_s[vol + idx1] + w2 * u_vert_s[vol + idx2];
+            float udz = w0 * u_vert_s[2u * vol + idx0] + w1 * u_vert_s[2u * vol + idx1] + w2 * u_vert_s[2u * vol + idx2];
+            float sc = w_dn / hk;
+            ax += sc * (udx - u0x);
+            ay += sc * (udy - u0y);
+            az += sc * (udz - u0z);
+        }
+    }
+    if (nzo > 1u && k > 0u) {
+        if (wet_int_vf[gid - nv] > 0.5f) {
+            uint wa_off = k * nc;
+            float h_m = max(h_v_safe[gid - nv], 0.5f);
+            float h_mp1 = hk;
+            float w_cap = 0.80f * 0.5f * (h_m + h_mp1) / dt_s;
+            float w_up = clamp((w_vel[wa_off + c_a] + w_vel[wa_off + c_b] + w_vel[wa_off + c_c]) / 3.0f, -w_cap, w_cap);
+            float w0 = h_mp1 / (h_m + h_mp1);
+            float w1 = h_m / (h_m + h_mp1);
+            float w2 = 0.0f;
+            uint idx0 = gid - nv;
+            uint idx1 = gid;
+            uint idx2 = gid;
+            if (w_up >= 0.0f) {
+                if (k + 1u < nzo && wet_int_vf[gid] > 0.5f) {
+                    float d1 = 0.5f * h_m;
+                    float d2 = 0.5f * h_mp1;
+                    float d3 = h_mp1 + 0.5f * max(h_v_safe[gid + nv], 0.5f);
+                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    w2 = 1.0f - w0 - w1;
+                    idx2 = gid + nv;
+                }
+            } else {
+                if (k >= 2u && wet_int_vf[gid - 2u * nv] > 0.5f) {
+                    float d1 = 0.5f * h_mp1;
+                    float d2 = 0.5f * h_m;
+                    float d3 = h_m + 0.5f * max(h_v_safe[gid - 2u * nv], 0.5f);
+                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    w2 = 1.0f - w0 - w1;
+                    idx0 = gid;
+                    idx1 = gid - nv;
+                    idx2 = gid - 2u * nv;
+                }
+            }
+            float uux = w0 * u_vert_s[idx0] + w1 * u_vert_s[idx1] + w2 * u_vert_s[idx2];
+            float uuy = w0 * u_vert_s[vol + idx0] + w1 * u_vert_s[vol + idx1] + w2 * u_vert_s[vol + idx2];
+            float uuz = w0 * u_vert_s[2u * vol + idx0] + w1 * u_vert_s[2u * vol + idx1] + w2 * u_vert_s[2u * vol + idx2];
+            float sc = -w_up / hk;
+            ax += sc * (uux - u0x);
+            ay += sc * (uuy - u0y);
+            az += sc * (uuz - u0z);
+        }
+    }
+
+    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+    if (kind == 2u) {
+        float rx = r_vert[v];
+        float ry = r_vert[nv + v];
+        float rz = r_vert[2u * nv + v];
+        float rad = fma(ax, rx, fma(ay, ry, az * rz));
+        ox = ax - rad * rx;
+        oy = ay - rad * ry;
+        oz = az - rad * rz;
+    } else {
+        float tcx = t_coast_u[gid];
+        float tcy = t_coast_u[vol + gid];
+        float tcz = t_coast_u[2u * vol + gid];
+        float par = fma(ax, tcx, fma(ay, tcy, az * tcz));
+        ox = par * tcx;
+        oy = par * tcy;
+        oz = par * tcz;
+    }
+    f_out_v[gid] = f_base_v[gid] + ox;
+    f_out_v[vol + gid] = f_base_v[vol + gid] + oy;
+    f_out_v[2u * vol + gid] = f_base_v[2u * vol + gid] + oz;
 }
 
 kernel void ogcm_bc_rk3_edge_from_lamb(
@@ -3836,6 +3992,7 @@ def run_ogcm_bgrid_f_fixed_metal(
     cells_on_vert: torch.Tensor,
     dt: float,
     need_pgf_e: bool = True,
+    include_vadv: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     _ = (dz_int_v, cells_on_vert)
     ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
@@ -3850,6 +4007,7 @@ def run_ogcm_bgrid_f_fixed_metal(
     f_fixed_v = _pick_bc_buf(ws, ("v3", "v4"), u0_c, visc_c)
     wet_e_c = wet_ef.contiguous()
     inv_rho = float(1.0 / C.RHO_SEAWATER)
+    skip_vadv = 0.0 if include_vadv else 1.0
     n_wet_v = vw["n_wet_v"]
     if not need_pgf_e:
         if n_wet_v > 0:
@@ -3861,7 +4019,7 @@ def run_ogcm_bgrid_f_fixed_metal(
                 h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
                 wet_int_vf.contiguous(), ext["eov"], ext["cov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
                 f_fixed_v,
-                [nzo, nv, ne, nc], [n_wet_v, 0, 0, 0], [float(dt), inv_rho, 0.0, 0.0],
+                [nzo, nv, ne, nc], [n_wet_v, 0, 0, 0], [float(dt), inv_rho, skip_vadv, 0.0],
                 threads=tv256, group_size=gs,
             )
         return f_fixed_v, None
@@ -3884,10 +4042,44 @@ def run_ogcm_bgrid_f_fixed_metal(
         h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         wet_int_vf.contiguous(), ext["eov"], ext["cov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
         f_fixed_v,
-        [nzo, nv, ne, nc], [float(dt), 0.0, 0.0, 0.0],
+        [nzo, nv, ne, nc], [float(dt), 0.0, skip_vadv, 0.0],
         threads=tv256, group_size=gs,
     )
     return f_fixed_v, ws["pgf_e"]
+
+
+def run_ogcm_vadv_ws3_vert_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    f_base_v: torch.Tensor,
+    u_vert_s: torch.Tensor,
+    w_vel: torch.Tensor,
+    h_v_safe: torch.Tensor,
+    wet_ef: torch.Tensor,
+    wet_int_vf: torch.Tensor,
+    dt: float,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
+    vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
+    nzo = int(u_vert_s.shape[1])
+    nv = int(ext["nv"])
+    nc = int(mc["n_cells"])
+    n_wet_v = vw["n_wet_v"]
+    f_out = out if out is not None else torch.zeros_like(f_base_v)
+    if n_wet_v > 0:
+        tv256, gs = _launch_1d_256(n_wet_v)
+        lib.ogcm_vadv_ws3_vert(
+            vw["wet_v_idx"],
+            f_base_v.contiguous(), u_vert_s.contiguous(), w_vel.contiguous(),
+            h_v_safe.contiguous(), wet_int_vf.contiguous(),
+            vw["vert_kind"], ext["cov"], ext["r_vert"], vw["t_coast_unit"],
+            f_out,
+            [nzo, nv, nc, n_wet_v], [float(dt), 0.0, 0.0, 0.0],
+            threads=tv256, group_size=gs,
+        )
+    return f_out
 
 
 def run_ogcm_bc_rk3_edge_from_lamb_metal(

@@ -31,6 +31,7 @@ from aoba import constants as C
 from aoba.kernels import (
     dispatch_seaice_evp_subcycle_metal,
     dispatch_seaice_itd_advect_tend_metal,
+    dispatch_seaice_itd_fct_metal,
     dispatch_seaice_itd_sync_metal,
     get_active_gpu_backend,
 )
@@ -481,6 +482,7 @@ def step_seaice_evp_itd_voronoi(
     eta_ocn: torch.Tensor,
     dt: float,
     cache: dict | None = None,
+    enable_fct: bool = False,
 ) -> None:
     """Advance 5-category ITD and EVP sea-ice dynamics on SCVT Voronoi mesh, updating `sfc.m_seaice`."""
     is_ocean = sfc.surf_type == SURF_OCEAN
@@ -637,11 +639,12 @@ def step_seaice_evp_itd_voronoi(
             c0, c1, eoc, w11, w22, w12, dw_c0, dw_c1, mask_e, is_ocn_f, u_cap, float(dt), EVP_N_SUBCYCLES,
         )
 
-    # 4. Batched strictly conservative 2-stage SSP-RK2 (Heun) Voronoi advection of [a_cat(5), v_cat(5), swe(1)]
+    # 4. Batched strictly conservative Voronoi advection of [a_cat(5), v_cat(5), swe(1)]
     diff_w = EVP_DIFF_H * inv_dc_edge * mask_e
     q_all = torch.cat([evp.a_cat, evp.v_cat, torch.clamp(sfc.swe_seaice, min=0.0).unsqueeze(0)], dim=0)
 
-    if get_active_gpu_backend(dev) in ("mps", "cuda") and dtype == torch.float32:
+    use_gpu_itd = get_active_gpu_backend(dev) in ("mps", "cuda") and dtype == torch.float32
+    if use_gpu_itd:
         evp_c = cache if cache is not None else {}
         eoc_i32_a = evp_c.get("eoc_i32")
         if eoc_i32_a is None:
@@ -689,9 +692,70 @@ def step_seaice_evp_itd_voronoi(
             return -(f_q[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * is_ocn_f.unsqueeze(0)
 
     t0 = _tend_b(q_all)
-    q_1 = torch.clamp(q_all + dt * t0, min=0.0) * is_ocn_f.unsqueeze(0)
-    t1 = _tend_b(q_1)
-    dq_rk2 = (0.5 * dt) * (t0 + t1)
+    if enable_fct:
+        # Midpoint 2nd-order space+time Zalesak (1979) Voronoi FCT; AOBA Formulation Eq. (9.12b)
+        q_td = torch.clamp(q_all + dt * t0, min=0.0) * is_ocn_f.unsqueeze(0)
+        q_half = torch.clamp(q_all + (0.5 * dt) * t0, min=0.0) * is_ocn_f.unsqueeze(0)
+        if use_gpu_itd:
+            dq_rk2 = dispatch_seaice_itd_fct_metal(
+                q_in=q_all,
+                q_td=q_td,
+                q_half=q_half,
+                t_lo=t0,
+                is_ocn_f=is_ocn_f,
+                mask_e=mask_e,
+                eoc_i32=eoc_i32_a,
+                nb_c_i32=nb_c_i32,
+                div_w=div_w,
+                u_ice_e=evp.u_ice_e,
+                diff_w=diff_w,
+                dt=float(dt),
+                ocn_c_idx=itd_ocn_idx,
+                n_ocn_c=itd_n_ocn,
+            )
+        else:
+            f_lo_e = (
+                u_pos.unsqueeze(0) * q_all[:, c0]
+                + u_neg.unsqueeze(0) * q_all[:, c1]
+                - (q_all[:, c1] - q_all[:, c0]) * diff_w.unsqueeze(0)
+            ) * mask_e.unsqueeze(0)
+            f_hi_e = (
+                0.5 * evp.u_ice_e.unsqueeze(0) * (q_half[:, c0] + q_half[:, c1])
+                - (q_half[:, c1] - q_half[:, c0]) * diff_w.unsqueeze(0)
+            ) * mask_e.unsqueeze(0)
+            a_e = (f_hi_e - f_lo_e) * mask_e.unsqueeze(0)
+            a_in = -(a_e[:, eoc] * div_w.unsqueeze(0))
+            p_plus = dt * torch.clamp(a_in, min=0.0).sum(dim=-1)
+            p_minus = dt * torch.clamp(-a_in, min=0.0).sum(dim=-1)
+            q_hi0 = torch.maximum(q_all, q_td)
+            q_lo0 = torch.minimum(q_all, q_td)
+            act_ocn = ((div_w != 0.0) & (mask_e[eoc] > 0.5)).unsqueeze(0)
+            e_hi = torch.maximum(q_hi0[:, c0], q_hi0[:, c1])
+            e_lo = torch.minimum(q_lo0[:, c0], q_lo0[:, c1])
+            q_max = torch.maximum(q_hi0, torch.where(act_ocn, e_hi[:, eoc], q_hi0.unsqueeze(-1)).max(dim=-1).values)
+            q_min = torch.minimum(q_lo0, torch.where(act_ocn, e_lo[:, eoc], q_lo0.unsqueeze(-1)).min(dim=-1).values)
+            eps = 1.0e-12
+            r_plus = torch.where(
+                p_plus > eps,
+                torch.clamp(torch.clamp(q_max - q_td, min=0.0) / (p_plus + eps), 0.0, 1.0),
+                torch.ones_like(q_all),
+            )
+            r_minus = torch.where(
+                p_minus > eps,
+                torch.clamp(torch.clamp(q_td - q_min, min=0.0) / (p_minus + eps), 0.0, 1.0),
+                torch.ones_like(q_all),
+            )
+            c_lim_e = torch.where(
+                a_e >= 0.0,
+                torch.minimum(r_minus[:, c0], r_plus[:, c1]),
+                torch.minimum(r_plus[:, c0], r_minus[:, c1]),
+            ) * mask_e.unsqueeze(0)
+            div_a = ((c_lim_e * a_e)[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * is_ocn_f.unsqueeze(0)
+            dq_rk2 = dt * (t0 - div_a)
+    else:
+        q_1 = torch.clamp(q_all + dt * t0, min=0.0) * is_ocn_f.unsqueeze(0)
+        t1 = _tend_b(q_1)
+        dq_rk2 = (0.5 * dt) * (t0 + t1)
 
     if evp.v_cat_comp is None:
         evp.v_cat_comp = torch.zeros_like(evp.v_cat)

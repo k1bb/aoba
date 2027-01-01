@@ -5863,6 +5863,110 @@ kernel void ogcm_baroclinic_f_fixed(
     f_fixed[gid] = ff;
 }
 
+// Stage-level 3rd-order non-uniform upwind-biased quadratic vertical momentum advection (C-grid edges)
+// AOBA Formulation Eq. (9.8b); Leonard (1979); Wicker & Skamarock (2002)
+kernel void ogcm_vadv_ws3_edge(
+    device const float* f_base      [[buffer(0)]],   // [nzo, ne]
+    device const float* u_s         [[buffer(1)]],   // [nzo, ne]
+    device const float* w_vel       [[buffer(2)]],   // [nzo+1, nc]
+    device const float* h_e_safe    [[buffer(3)]],   // [nzo, ne]
+    device const float* dz_int_e    [[buffer(4)]],   // [nzo-1, ne]
+    device const float* wet_ef      [[buffer(5)]],   // [nzo, ne]
+    device const float* wet_int_ef  [[buffer(6)]],   // [nzo-1, ne]
+    device const int* c0            [[buffer(7)]],   // [ne]
+    device const int* c1            [[buffer(8)]],   // [ne]
+    device float* f_out             [[buffer(9)]],   // [nzo, ne]
+    constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nc, ne, 0]
+    constant float4& f_p            [[buffer(11)]],  // [dt, 0, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    if (gid >= nzo * ne) return;
+    float w_wet = wet_ef[gid];
+    if (w_wet <= 0.0f) {
+        f_out[gid] = 0.0f;
+        return;
+    }
+    uint k = gid / ne;
+    uint e = gid - k * ne;
+    uint ic0 = uint(c0[e]);
+    uint ic1 = uint(c1[e]);
+    float dt_s = max(f_p.x, 1.0f);
+    float uk = u_s[gid];
+    float hk = max(h_e_safe[gid], 0.5f);
+    float vadv = 0.0f;
+
+    if (nzo > 1u && k + 1u < nzo) {
+        uint mid = k * ne + e;
+        if (wet_int_ef[mid] > 0.5f) {
+            float dz_dn = max(dz_int_e[mid], 0.5f);
+            float w_cap = 0.80f * dz_dn / dt_s;
+            float w_dn = clamp(0.5f * (w_vel[(k + 1u) * nc + ic0] + w_vel[(k + 1u) * nc + ic1]), -w_cap, w_cap);
+            float h_d = hk;
+            float h_u = max(h_e_safe[(k + 1u) * ne + e], 0.5f);
+            float u_dn = (h_u * uk + h_d * u_s[(k + 1u) * ne + e]) / (h_d + h_u);
+            if (w_dn >= 0.0f) {
+                if (k + 2u < nzo && wet_int_ef[(k + 1u) * ne + e] > 0.5f) {
+                    float d1 = 0.5f * h_d;
+                    float d2 = 0.5f * h_u;
+                    float d3 = h_u + 0.5f * max(h_e_safe[(k + 2u) * ne + e], 0.5f);
+                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    float lu2 = 1.0f - ld - lu;
+                    u_dn = ld * uk + lu * u_s[(k + 1u) * ne + e] + lu2 * u_s[(k + 2u) * ne + e];
+                }
+            } else {
+                if (k >= 1u && wet_int_ef[(k - 1u) * ne + e] > 0.5f) {
+                    float d1 = 0.5f * h_u;
+                    float d2 = 0.5f * h_d;
+                    float d3 = h_d + 0.5f * max(h_e_safe[(k - 1u) * ne + e], 0.5f);
+                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    float lu2 = 1.0f - ld - lu;
+                    u_dn = ld * u_s[(k + 1u) * ne + e] + lu * uk + lu2 * u_s[(k - 1u) * ne + e];
+                }
+            }
+            vadv += w_dn * ((u_dn - uk) / hk);
+        }
+    }
+    if (nzo > 1u && k > 0u) {
+        uint mid = (k - 1u) * ne + e;
+        if (wet_int_ef[mid] > 0.5f) {
+            float dz_up = max(dz_int_e[mid], 0.5f);
+            float w_cap = 0.80f * dz_up / dt_s;
+            float w_up = clamp(0.5f * (w_vel[k * nc + ic0] + w_vel[k * nc + ic1]), -w_cap, w_cap);
+            float h_m = max(h_e_safe[(k - 1u) * ne + e], 0.5f);
+            float h_mp1 = hk;
+            float u_up = (h_mp1 * u_s[(k - 1u) * ne + e] + h_m * uk) / (h_m + h_mp1);
+            if (w_up >= 0.0f) {
+                if (k + 1u < nzo && wet_int_ef[k * ne + e] > 0.5f) {
+                    float d1 = 0.5f * h_m;
+                    float d2 = 0.5f * h_mp1;
+                    float d3 = h_mp1 + 0.5f * max(h_e_safe[(k + 1u) * ne + e], 0.5f);
+                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    float lu2 = 1.0f - ld - lu;
+                    u_up = ld * u_s[(k - 1u) * ne + e] + lu * uk + lu2 * u_s[(k + 1u) * ne + e];
+                }
+            } else {
+                if (k >= 2u && wet_int_ef[(k - 2u) * ne + e] > 0.5f) {
+                    float d1 = 0.5f * h_mp1;
+                    float d2 = 0.5f * h_m;
+                    float d3 = h_m + 0.5f * max(h_e_safe[(k - 2u) * ne + e], 0.5f);
+                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                    float lu2 = 1.0f - ld - lu;
+                    u_up = ld * uk + lu * u_s[(k - 1u) * ne + e] + lu2 * u_s[(k - 2u) * ne + e];
+                }
+            }
+            vadv -= w_up * ((u_up - uk) / hk);
+        }
+    }
+    f_out[gid] = (f_base[gid] + vadv) * w_wet;
+}
+
 kernel void ogcm_baroclinic_rk3_update(
     device const float* u0          [[buffer(0)]],
     device const float* u_s         [[buffer(1)]],
@@ -13370,6 +13474,160 @@ kernel void seaice_itd_advect_tend(
     }
 }
 
+// Midpoint 2nd-order Zalesak (1979) Voronoi FCT limiter ratios R+/R- over ocean-only stencils
+// AOBA Formulation Eq. (9.12b); Zalesak (1979)
+kernel void seaice_itd_fct_r_bounds(
+    device const int* ocn_c_idx     [[buffer(0)]],
+    device const int* eoc           [[buffer(1)]],
+    device const int* nb_c          [[buffer(2)]],
+    device const float* div_w       [[buffer(3)]],
+    device const float* mask_e      [[buffer(4)]],
+    device const float* u_ice_e     [[buffer(5)]],
+    device const float* diff_w      [[buffer(6)]],
+    device const float* q_in        [[buffer(7)]],
+    device const float* q_td        [[buffer(8)]],
+    device const float* q_half      [[buffer(9)]],
+    device float* r_plus_out        [[buffer(10)]],
+    device float* r_minus_out       [[buffer(11)]],
+    constant ulong4& u_dim          [[buffer(12)]],  // [n_ocn_c, nf, nc, max_eoc]
+    constant float& dt              [[buffer(13)]],
+    uint gid                        [[thread_position_in_grid]])
+{
+    uint n_ocn = uint(u_dim.x);
+    uint nf = uint(u_dim.y);
+    ulong nc_u = ulong(u_dim.z);
+    uint max_eoc = uint(u_dim.w);
+    if (gid >= n_ocn) return;
+
+    uint c = uint(ocn_c_idx[gid]);
+    uint base = c * max_eoc;
+    uint nb_loc[8];
+    float adw_loc[8];
+    float uo_loc[8];
+    float df_loc[8];
+    uint n_act = 0u;
+    uint lim = min(max_eoc, 8u);
+    for (uint d = 0u; d < lim; ++d) {
+        float dw = div_w[base + d];
+        if (dw != 0.0f) {
+            uint e = uint(eoc[base + d]);
+            if (mask_e[e] > 0.5f) {
+                nb_loc[n_act] = uint(nb_c[base + d]);
+                adw_loc[n_act] = fabs(dw);
+                uo_loc[n_act] = (dw > 0.0f) ? u_ice_e[e] : (-u_ice_e[e]);
+                df_loc[n_act] = diff_w[e];
+                n_act += 1u;
+            }
+        }
+    }
+    const float eps = 1.0e-12f;
+    for (uint f = 0u; f < nf; ++f) {
+        ulong f_off = ulong(f) * nc_u;
+        float qc = q_in[f_off + ulong(c)];
+        float qtdc = q_td[f_off + ulong(c)];
+        float qhc = q_half[f_off + ulong(c)];
+        float q_hi = max(qc, qtdc);
+        float q_lo = min(qc, qtdc);
+        float p_plus = 0.0f;
+        float p_minus = 0.0f;
+        for (uint a = 0u; a < n_act; ++a) {
+            uint nb = nb_loc[a];
+            float qn = q_in[f_off + ulong(nb)];
+            float qtdn = q_td[f_off + ulong(nb)];
+            float qhn = q_half[f_off + ulong(nb)];
+            q_hi = max(q_hi, max(qn, qtdn));
+            q_lo = min(q_lo, min(qn, qtdn));
+            float uo = uo_loc[a];
+            float df = df_loc[a];
+            float f_lo = max(uo, 0.0f) * qc + min(uo, 0.0f) * qn - df * (qn - qc);
+            float f_hi = 0.5f * uo * (qhc + qhn) - df * (qhn - qhc);
+            float a_in = -adw_loc[a] * (f_hi - f_lo);
+            p_plus += max(a_in, 0.0f);
+            p_minus += max(-a_in, 0.0f);
+        }
+        p_plus *= dt;
+        p_minus *= dt;
+        float q_plus = max(q_hi - qtdc, 0.0f);
+        float q_minus = max(qtdc - q_lo, 0.0f);
+        float rp = (p_plus > eps) ? clamp(q_plus / (p_plus + eps), 0.0f, 1.0f) : 1.0f;
+        float rm = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f;
+        r_plus_out[f_off + ulong(c)] = rp;
+        r_minus_out[f_off + ulong(c)] = rm;
+    }
+}
+
+// Midpoint 2nd-order Zalesak (1979) Voronoi FCT conservative flux application (zero [nf, ne] buffer)
+// AOBA Formulation Eq. (9.12b); Zalesak (1979)
+kernel void seaice_itd_fct_apply(
+    device const int* ocn_c_idx     [[buffer(0)]],
+    device const int* eoc           [[buffer(1)]],
+    device const int* nb_c          [[buffer(2)]],
+    device const float* div_w       [[buffer(3)]],
+    device const float* mask_e      [[buffer(4)]],
+    device const float* u_ice_e     [[buffer(5)]],
+    device const float* diff_w      [[buffer(6)]],
+    device const float* q_in        [[buffer(7)]],
+    device const float* q_half      [[buffer(8)]],
+    device const float* t_lo        [[buffer(9)]],
+    device const float* r_plus      [[buffer(10)]],
+    device const float* r_minus     [[buffer(11)]],
+    device float* dq_out            [[buffer(12)]],
+    constant ulong4& u_dim          [[buffer(13)]],  // [n_ocn_c, nf, nc, max_eoc]
+    constant float& dt              [[buffer(14)]],
+    uint gid                        [[thread_position_in_grid]])
+{
+    uint n_ocn = uint(u_dim.x);
+    uint nf = uint(u_dim.y);
+    ulong nc_u = ulong(u_dim.z);
+    uint max_eoc = uint(u_dim.w);
+    if (gid >= n_ocn) return;
+
+    uint c = uint(ocn_c_idx[gid]);
+    uint base = c * max_eoc;
+    uint nb_loc[8];
+    float adw_loc[8];
+    float uo_loc[8];
+    float df_loc[8];
+    uint n_act = 0u;
+    uint lim = min(max_eoc, 8u);
+    for (uint d = 0u; d < lim; ++d) {
+        float dw = div_w[base + d];
+        if (dw != 0.0f) {
+            uint e = uint(eoc[base + d]);
+            if (mask_e[e] > 0.5f) {
+                nb_loc[n_act] = uint(nb_c[base + d]);
+                adw_loc[n_act] = fabs(dw);
+                uo_loc[n_act] = (dw > 0.0f) ? u_ice_e[e] : (-u_ice_e[e]);
+                df_loc[n_act] = diff_w[e];
+                n_act += 1u;
+            }
+        }
+    }
+    for (uint f = 0u; f < nf; ++f) {
+        ulong f_off = ulong(f) * nc_u;
+        float qc = q_in[f_off + ulong(c)];
+        float qhc = q_half[f_off + ulong(c)];
+        float rpc = r_plus[f_off + ulong(c)];
+        float rmc = r_minus[f_off + ulong(c)];
+        float div_a = 0.0f;
+        for (uint a = 0u; a < n_act; ++a) {
+            uint nb = nb_loc[a];
+            float qn = q_in[f_off + ulong(nb)];
+            float qhn = q_half[f_off + ulong(nb)];
+            float uo = uo_loc[a];
+            float df = df_loc[a];
+            float f_lo = max(uo, 0.0f) * qc + min(uo, 0.0f) * qn - df * (qn - qc);
+            float f_hi = 0.5f * uo * (qhc + qhn) - df * (qhn - qhc);
+            float a_out = f_hi - f_lo;
+            float c_lim = (a_out >= 0.0f)
+                ? min(rmc, r_plus[f_off + ulong(nb)])
+                : min(rpc, r_minus[f_off + ulong(nb)]);
+            div_a = fma(adw_loc[a] * c_lim, a_out, div_a);
+        }
+        dq_out[f_off + ulong(c)] = dt * (t_lo[f_off + ulong(c)] - div_a);
+    }
+}
+
 kernel void kahan_add_elem(
     device const float* val       [[buffer(0)]],
     device const float* delta     [[buffer(1)]],
@@ -15756,6 +16014,34 @@ def run_ogcm_baroclinic_rk3_update_metal(
     return u_out
 
 
+def run_ogcm_vadv_ws3_edge_metal(
+    lib: Any,
+    mc: dict[str, Any],
+    f_base: torch.Tensor,
+    u_s: torch.Tensor,
+    w_vel: torch.Tensor,
+    h_e_safe: torch.Tensor,
+    dz_int_e: torch.Tensor,
+    wet_ef: torch.Tensor,
+    wet_int_ef: torch.Tensor,
+    dt: float,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    nzo, ne = int(u_s.shape[0]), int(u_s.shape[1])
+    nc = int(w_vel.shape[1])
+    f_out = out if out is not None else torch.empty_like(f_base)
+    t256, gs256 = _launch_1d_256(nzo * ne)
+    lib.ogcm_vadv_ws3_edge(
+        f_base.contiguous(), u_s.contiguous(), w_vel.contiguous(),
+        h_e_safe.contiguous(), dz_int_e.contiguous(),
+        wet_ef.contiguous(), wet_int_ef.contiguous(),
+        mc["c0"], mc["c1"], f_out,
+        [nzo, nc, ne, 0], [float(dt), 0.0, 0.0, 0.0],
+        threads=t256, group_size=gs256,
+    )
+    return f_out
+
+
 def run_ogcm_vec_lap_wet_metal(
     lib: Any,
     mc: dict[str, Any],
@@ -17834,6 +18120,79 @@ def run_seaice_itd_advect_tend_metal(
         group_size=gs256,
     )
     return tend_out.clone()
+
+
+_ITD_FCT_WS_CACHE: dict[tuple[str, int, int, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+
+def run_seaice_itd_fct_metal(
+    lib: Any,
+    q_in: torch.Tensor,      # [nf, nc]
+    q_td: torch.Tensor,      # [nf, nc]
+    q_half: torch.Tensor,    # [nf, nc]
+    t_lo: torch.Tensor,      # [nf, nc]
+    is_ocn_f: torch.Tensor,
+    mask_e: torch.Tensor,
+    eoc_i32: torch.Tensor,
+    nb_c_i32: torch.Tensor,
+    div_w: torch.Tensor,
+    u_ice_e: torch.Tensor,
+    diff_w: torch.Tensor,
+    dt: float,
+    ocn_c_idx: torch.Tensor | None = None,
+    n_ocn_c: int = -1,
+) -> torch.Tensor:
+    """Compute fused midpoint 2nd-order Zalesak (1979) Voronoi FCT increment dq_fct on GPU."""
+    dev = q_in.device
+    dtype = q_in.dtype
+    nf, nc = int(q_in.shape[0]), int(q_in.shape[1])
+    max_eoc = int(eoc_i32.shape[1])
+
+    if ocn_c_idx is None or int(n_ocn_c) < 0:
+        ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    n_ocn_c = int(n_ocn_c)
+    key = (dev.type, resolve_device_index(dev), nf, nc)
+    ws = _ITD_FCT_WS_CACHE.get(key)
+    if ws is None:
+        ws = (
+            torch.ones((nf, nc), device=dev, dtype=dtype),
+            torch.ones((nf, nc), device=dev, dtype=dtype),
+            torch.zeros((nf, nc), device=dev, dtype=dtype),
+        )
+        _cache_put(_ITD_FCT_WS_CACHE, key, ws)
+    r_plus, r_minus, dq_out = ws
+    r_plus.fill_(1.0)
+    r_minus.fill_(1.0)
+    dq_out.zero_()
+    if n_ocn_c == 0:
+        return dq_out.clone()
+
+    from aoba.autotune import launch_1d_tuned
+
+    t256, gs256 = launch_1d_tuned(n_ocn_c, "seaice_itd_advect_tend", 256, dev)
+    eoc_c = eoc_i32.contiguous()
+    nb_c = nb_c_i32.contiguous()
+    dw_c = div_w.contiguous()
+    me_c = mask_e.contiguous()
+    u_c = u_ice_e.contiguous()
+    df_c = diff_w.contiguous()
+    qi_c = q_in.contiguous()
+    qh_c = q_half.contiguous()
+    lib.seaice_itd_fct_r_bounds(
+        ocn_c_idx, eoc_c, nb_c, dw_c, me_c, u_c, df_c,
+        qi_c, q_td.contiguous(), qh_c,
+        r_plus, r_minus,
+        [n_ocn_c, nf, nc, max_eoc], float(dt),
+        threads=t256, group_size=gs256,
+    )
+    lib.seaice_itd_fct_apply(
+        ocn_c_idx, eoc_c, nb_c, dw_c, me_c, u_c, df_c,
+        qi_c, qh_c, t_lo.contiguous(),
+        r_plus, r_minus, dq_out,
+        [n_ocn_c, nf, nc, max_eoc], float(dt),
+        threads=t256, group_size=gs256,
+    )
+    return dq_out.clone()
 
 
 def run_kahan_add_metal(
