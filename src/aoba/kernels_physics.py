@@ -9154,6 +9154,44 @@ inline void aoba_qsat_cc_step(
     gam_out = gam;
 }
 
+static inline void aoba_qsat_hom_step(
+    float t_in,
+    float p_ref_v,
+    float l_v0,
+    float l_f0,
+    float cp_d,
+    float t_frz,
+    float eps_w,
+    float e_tr,
+    float t_ice_all,
+    float r_v_g,
+    thread float& qs_out,
+    thread float& om_out,
+    thread float& leff_out,
+    thread float& gam_out,
+    thread float& qsi_out,
+    thread float& gami_out
+) {
+    // 4 K homogeneous-freezing transition matching microphysics_6class.py:865 (pure es_w for T >= T_ICE_ALL + 4 K)
+    float tc = clamp(t_in, 180.0f, 340.0f);
+    float esw = e_tr * exp(clamp(17.67f * (tc - t_frz) / max(tc - 29.65f, 20.0f), -25.0f, 12.0f));
+    float esi = e_tr * exp(clamp(21.875f * (tc - t_frz) / max(tc - 7.66f, 20.0f), -25.0f, 12.0f));
+    float om = clamp((tc - t_ice_all) * 0.25f, 0.0f, 1.0f);
+    float es = om * esw + (1.0f - om) * esi;
+    float qs = clamp(eps_w * es / max(p_ref_v - es, 100.0f), 1.0e-7f, 0.10f);
+    float leff = l_v0 + (1.0f - om) * l_f0;
+    float gam = 1.0f + (leff / cp_d) * ((leff * qs) / (r_v_g * tc * tc));
+    float qsi = clamp(eps_w * esi / max(p_ref_v - esi, 100.0f), 1.0e-7f, 0.10f);
+    float ls0 = l_v0 + l_f0;
+    float gami = 1.0f + (ls0 / cp_d) * ((ls0 * qsi) / (r_v_g * tc * tc));
+    qs_out = qs;
+    om_out = om;
+    leff_out = leff;
+    gam_out = gam;
+    qsi_out = qsi;
+    gami_out = gami;
+}
+
 kernel void crm_distill_closure_col(
     device const float* raw_prof     [[buffer(0)]],  // [N, 11, nz] or [11, nz, N] (10-ch legacy safe)
     device const float* raw_scal     [[buffer(1)]],  // [N, 3]
@@ -9376,25 +9414,25 @@ kernel void crm_distill_closure_col(
 
         float t_li_star = t_li0 + d_temp_tr + (l_v0 * q_out_pl_cur + l_f0 * s_p_k * q_ice_pl_cur) / cp_d;
         float t_g0 = clamp(t_pre + d_temp_tr, 180.0f, 340.0f);
-        float qs_g0, om_g0, le_g0, gam_g0;
-        aoba_qsat_cc_step(t_g0, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
-                          qs_g0, om_g0, le_g0, gam_g0);
+        float qs_g0, om_g0, le_g0, gam_g0, qsi_tmp, gami_tmp;
+        aoba_qsat_hom_step(t_g0, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, r_v_g,
+                           qs_g0, om_g0, le_g0, gam_g0, qsi_tmp, gami_tmp);
         float q_g0 = clamp((t_g0 - t_li_star) * (cp_d / le_g0), 0.0f, qn_tr);
         float q_eq1 = clamp(q_g0 + ((qn_tr - q_g0) - qs_g0) / gam_g0, 0.0f, qn_tr);
         float t_1 = clamp(t_li_star + (le_g0 / cp_d) * q_eq1, 180.0f, 340.0f);
         float qs1, om1, le1, gam1;
-        aoba_qsat_cc_step(t_1, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
-                          qs1, om1, le1, gam1);
+        aoba_qsat_hom_step(t_1, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, r_v_g,
+                           qs1, om1, le1, gam1, qsi_tmp, gami_tmp);
         float q_eq2 = clamp(q_eq1 + ((qn_tr - q_eq1) - qs1) / gam1, 0.0f, qn_tr);
         float t_2 = clamp(t_li_star + (le1 / cp_d) * q_eq2, 180.0f, 340.0f);
         float qs2, om2, le2, gam2;
-        aoba_qsat_cc_step(t_2, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
-                          qs2, om2, le2, gam2);
+        aoba_qsat_hom_step(t_2, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, r_v_g,
+                           qs2, om2, le2, gam2, qsi_tmp, gami_tmp);
         float q_eq = clamp(q_eq2 + ((qn_tr - q_eq2) - qs2) / gam2, 0.0f, qn_tr);
         float t_eq = clamp(t_li_star + (le2 / cp_d) * q_eq, 180.0f, 340.0f);
-        float qs_eq, om_eq, le_eq, gam_eq;
-        aoba_qsat_cc_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, inv_t_span_m, r_v_g,
-                          qs_eq, om_eq, le_eq, gam_eq);
+        float qs_eq, om_eq, le_eq, gam_eq, qs_i_eq, gam_i_eq;
+        aoba_qsat_hom_step(t_eq, p_env_k, l_v0, l_f0, cp_d, t_frz, eps_w, e_tr, t_ice_all, r_v_g,
+                           qs_eq, om_eq, le_eq, gam_eq, qs_i_eq, gam_i_eq);
 
         // Exact convex-hull feasible subgrid condensate interval [q_eq, q_cap] (RH <= 50% -> q_eq)
         // with Smith (1990) cubic small-cloud scaling alpha = sigmoid(rp[3])^3 (zero exp(-1/x) gradient death).
@@ -9423,7 +9461,8 @@ kernel void crm_distill_closure_col(
         float d_temp_lat_pre = (l_v0 * ((qc_n + qi_n - qc0 - qi0) + q_out_strat + q_out_pl_cur)
                               + l_f0 * ((qi_n - qi0) + p_fall_ice_k * inv_dm_k)) / cp_d;
         float t_base_k = t_pre + d_temp_tr + d_temp_lat_pre;
-        float w_wb_k = dm_k * (max(qs_eq - qv_pre_ev, 0.0f) / gam_eq);
+        float w_wb_rain_k = dm_k * (max(qs_eq - qv_pre_ev, 0.0f) / gam_eq);
+        float w_wb_ice_k = dm_k * (max(qs_i_eq - qv_pre_ev, 0.0f) / gam_i_eq);
 
         out_prof[0u * plane + idx] = t_base_k;
         out_prof[1u * plane + idx] = p_fall_k;
@@ -9433,7 +9472,8 @@ kernel void crm_distill_closure_col(
         out_prof[5u * plane + idx] = qi_n;
         out_prof[8u * plane + idx] = f_cld_k;
         out_prof[9u * plane + idx] = p_fall_ice_k;
-        out_prof[10u * plane + idx] = w_wb_k;
+        out_prof[10u * plane + idx] = w_wb_rain_k;
+        out_prof[11u * plane + idx] = w_wb_ice_k;
 
         if (has_flux) {
             out_flux[0u * plane + idx] = q_tot_k;
@@ -9563,7 +9603,8 @@ kernel void crm_distill_closure_col(
         float t_base_k = out_prof[0u * plane + idx];
         float p_fall_k = out_prof[1u * plane + idx];
         float pib = pi_down + out_prof[9u * plane + idx];
-        float w_wb_k = out_prof[10u * plane + idx];
+        float w_wb_rain_k = out_prof[10u * plane + idx];
+        float w_wb_ice_k = out_prof[11u * plane + idx];
         float qv_pre_ev = out_prof[3u * plane + idx];
         float qc_pre_sed = out_prof[4u * plane + idx];
         float qi_pre_sed = out_prof[5u * plane + idx];
@@ -9576,7 +9617,7 @@ kernel void crm_distill_closure_col(
         float f_sed_i_out = m_i_avail - m_i_stay;
         f_sed_i_down = f_sed_i_out;
         float m_i_gain = max(m_i_stay - m_i_local, 0.0f);
-        float w_sub_i = (1.0f - f_cld_pre) * w_wb_k;
+        float w_sub_i = (1.0f - f_cld_pre) * w_wb_ice_k;
         float dm_sub_i = (m_i_gain > 1.0e-12f && w_sub_i > 1.0e-12f)
             ? ((m_i_gain * w_sub_i) / max(m_i_gain + w_sub_i, 1.0e-12f)) : 0.0f;
         float m_i_after_sub = max(m_i_stay - dm_sub_i, 0.0f);
@@ -9590,7 +9631,7 @@ kernel void crm_distill_closure_col(
         float q_cld_fin = qc_n + qi_n;
         float f_cld_cap_fin = (q_cld_fin > (2.0e-7f / 32.0f)) ? clamp(q_cld_fin / 3.0e-6f, 0.0f, 1.0f) : 0.0f;
         float f_cld_fin = f_cld_cap_fin * aoba_sigmoid(RP_LOAD(7u, k));
-        float w_wb_rem = max(w_wb_k - dm_sub_i, 0.0f);
+        float w_wb_rem = max(w_wb_rain_k - dm_sub_i, 0.0f);
         float w_evap_k = eta_evap * (1.0f - f_cld_fin) * w_wb_rem;
 
         // Melted falling cloud ice enters liquid precipitation before subcloud evaporation
@@ -9685,6 +9726,7 @@ kernel void crm_distill_closure_col(
         out_prof[8u * plane + idx] = 0.0f;
         out_prof[9u * plane + idx] = 0.0f;
         out_prof[10u * plane + idx] = 0.0f;
+        out_prof[11u * plane + idx] = 0.0f;
         if (has_flux) {
             // No water moves here, but its amount and temperature are still needed (isotope ratios)
             float t_lid = thm_post_ls[idx] * max(exner[idx], 0.005f) / (1.0f + rv_rd * qv0);
@@ -17531,7 +17573,7 @@ def run_crm_distill_closure_metal(
     buoy_in = buoy_flux_sfc if buoy_flux_sfc is not None else torch.zeros_like(shf)
     morg_in = m_org if m_org is not None else torch.zeros_like(shf)
     sfc_7 = torch.stack([temp_sfc, shf, evap, tau_x, tau_y, buoy_in, morg_in], dim=0).contiguous()
-    out_prof = torch.empty((11, nz, n_col), device=dev, dtype=dtype)
+    out_prof = torch.empty((12, nz, n_col), device=dev, dtype=dtype)
     out_scal = torch.empty((3, n_col), device=dev, dtype=dtype)
     out_flux = torch.empty((15, nz, n_col) if want_flux else (1,), device=dev, dtype=dtype)
     lib.crm_distill_closure_col(

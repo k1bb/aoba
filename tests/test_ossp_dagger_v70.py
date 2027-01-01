@@ -23,7 +23,7 @@ from aoba.thermodynamics import qsat_mixed_val
 
 def test_v70_log1p_rh_tot_unclamped_and_gpu_parity() -> None:
     """Channel 7 encodes log1p(clamp(qn_tot/qs, 0, 50)), separating RH_tot = 2, 6, 15 with CPU<->GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     nz, nc = 4, 3
     rho = torch.full((nz, nc), 0.5)
     dz = torch.full((nz, nc), 1000.0)
@@ -266,7 +266,7 @@ def test_v77_dagger_hi_condensate_loss_grad_and_low_ice_isolation() -> None:
 
 def test_v78_ood_age0_inclusion_and_rp8_outlier_gradient() -> None:
     """Verify v78 includes OOD age==0 in training (not shadow) and preserves rp[8] gradient under -8.0 outlier."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     # 1. Verify slot filtering semantics: stratified requires age>=4, OOD allows age>=0 for training only
     ages = [4, 4, 4, 4, 0, 0]
     strat_flags = [True, True, True, True, False, False]
@@ -320,3 +320,62 @@ def test_v78_ood_age0_inclusion_and_rp8_outlier_gradient() -> None:
     assert torch.isfinite(loss) and rp_p.grad is not None and torch.isfinite(rp_p.grad).all()
     g_rp8_k5 = float(rp_p.grad[:, 8, 5].abs().mean().detach())
     assert g_rp8_k5 > 1.0e-3, f"Expected healthy gradient on rp[8, k=5] outlier, got {g_rp8_k5:.3e}"
+
+
+def test_distill_loss_v80_ffall_alphasub_smoothness_and_strat_age_mask() -> None:
+    """Verify v80 penalizes 2-dz checkerboard in f_fall/alpha_sub and gates strat_mask by min_age."""
+    from types import SimpleNamespace
+    from aoba.coupled_model import _get_pool_strat_mask
+
+    # 1. strat_mask age gating: young stratified slots (age < 4) stay False for ring-only DAgger
+    pool = SimpleNamespace(
+        slot_is_strat_cpu=[True, True, True, False],
+        slot_age_cpu=[10, 4, 2, 10],
+    )
+    sm0 = _get_pool_strat_mask(pool, None, 4, torch.device("cpu"), min_age=0)
+    sm4 = _get_pool_strat_mask(pool, None, 4, torch.device("cpu"), min_age=4)
+    assert sm0 is not None and sm0.tolist() == [True, True, True, False]
+    assert sm4 is not None and sm4.tolist() == [True, True, False, False]
+
+    # 2. 2-dz checkerboard penalty on f_fall_logit_both and alpha_sub_logit_both
+    nz, b = 8, 2
+    dt = 720.0
+    rho = torch.linspace(1.1, 0.4, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dz = torch.full((nz, b), 800.0)
+    ex = torch.linspace(0.98, 0.60, nz).unsqueeze(1).expand(nz, b).contiguous()
+    temp = torch.linspace(285.0, 230.0, nz).unsqueeze(1).expand(nz, b).contiguous()
+    qv = torch.full((nz, b), 2.0e-3)
+    qc = torch.zeros_like(qv)
+    qi = torch.zeros_like(qv)
+    qp = torch.zeros_like(qv)
+    qn = qv.clone()
+    thm = (temp * (1.0 + C.RV_OVER_RD * qv)) / ex
+    z2 = torch.zeros((nz, b))
+    z1 = torch.zeros((b,))
+    tsfc = temp[0].clone()
+    dm = rho * dz
+    qs = qsat_mixed_val(temp, C.P_REF * torch.pow(ex, 3.5))
+
+    with torch.no_grad():
+        rp_t = torch.zeros((b, 11, nz))
+        o_t = apply_exact_conservation_closure(rp_t, torch.zeros((b, 3)), rho, dz, ex, tsfc, thm, qn, qp, qc, qi, z2, z2, z1, z1, z1, z1, dt)
+        tgt_p = torch.stack([o_t["theta_m"], o_t["q_n"], o_t["q_p"], o_t["q_c"], o_t["q_i"], o_t["u"], o_t["v"], o_t["f_cld"]], dim=0).permute(2, 0, 1).contiguous()
+        tgt_s = torch.stack([o_t["precip_rain"], o_t["precip_snow"], o_t["f_prec"]], dim=1).contiguous()
+        pred = apply_exact_conservation_closure(torch.zeros((2 * b, 11, nz)), torch.zeros((2 * b, 3)), rho, dz, ex, tsfc, thm, qn, qp, qc, qi, z2, z2, z1, z1, z1, z1, dt)
+
+    sm_row = torch.zeros((nz, 2 * b))
+    cb_row = torch.tensor([-4.0 if k % 2 == 0 else 4.0 for k in range(nz)]).unsqueeze(1).expand(nz, 2 * b).contiguous()
+    l_base, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred,
+        f_fall_logit_both=sm_row, alpha_sub_logit_both=sm_row,
+    )
+    l_ff_cb, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred,
+        f_fall_logit_both=cb_row, alpha_sub_logit_both=sm_row,
+    )
+    l_as_cb, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs, pred_both=pred,
+        f_fall_logit_both=sm_row, alpha_sub_logit_both=cb_row,
+    )
+    assert float(l_ff_cb - l_base) > 0.5
+    assert float(l_as_cb - l_base) > 0.5

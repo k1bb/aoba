@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     assert _N_PROF_OUT == 11
 
     dt = 720.0
@@ -73,7 +73,7 @@ def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation()
     qv0 = torch.clamp(qn0 - qc0 - qi0, min=0.0)
     qn_dry = qn0.clone()
     qv_dry = qv0.clone()
-    qv_dry[3, :] = 0.5 * qv0[3, :]
+    qv_dry[3, :] = 0.2 * qv0[3, :]
     qn_dry[3, :] = qv_dry[3, :] + qc0[3, :] + qi0[3, :]
     temp0 = (thm0 * ex) / (1.0 + C.RV_OVER_RD * qv0)
     thm_dry = (temp0 * (1.0 + C.RV_OVER_RD * qv_dry)) / ex
@@ -366,7 +366,7 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
 
 def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 6, 2
@@ -472,7 +472,7 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
 
 def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> None:
     """Verify v76 top-down q_p settling, exact m_sed_p plane 13 budget, GPU parity, and B2 DAgger/low-cloud losses."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 8, 2
@@ -628,7 +628,7 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
 
 def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
     """Verify v78 c_sed_i prevents single-level collapse, scales with dt/dz_c, conserves budgets, and matches GPU."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     nz, nc = 8, 2
     dt_base = 720.0
     rho = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, nc).contiguous()
@@ -694,7 +694,7 @@ def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
 
 def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
     """Verify v79 routes melted falling ice into rain (not suspended q_c) and enables k=0 surface ice fallout."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 79
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
     dt = 720.0
     nz, nc = 6, 2
@@ -713,6 +713,7 @@ def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
     qc0 = torch.zeros_like(qv0)
     qi0 = torch.zeros_like(qv0)
     qi0[2:, 0] = 3.0e-4  # ice strictly above warm layers (k=0,1 start cloud-free)
+    qi0[4:, 0] = 6.0e-4  # pure ice (< T_ICE_ALL) melting into warm layers below
     qi0[0, 1] = 2.5e-4   # ice at surface k=0 (cold)
     qi0[1, 1] = 2.0e-4
     qp0 = torch.zeros_like(qv0)
@@ -764,3 +765,82 @@ def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
         for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "precip_rain", "precip_snow", "f_cld", "water_flux"):
             atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
             assert torch.allclose(out_g[k].cpu(), out_c[k], rtol=1.0e-3, atol=atol), f"v79 GPU mismatch in {k}"
+
+
+def test_closure_v80_homogeneous_freezing_no_phantom_supercooled_liquid() -> None:
+    """Verify v80 uses 4 K homogeneous-freezing saturation (no phantom supercooled q_c at RH_w<100%) and qs_i for ice sublimation."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 80
+    dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    dt = 720.0
+    nz, nc = 6, 3
+    rho = torch.linspace(1.0, 0.5, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    dz = torch.full((nz, nc), 800.0)
+    ex = torch.tensor([[0.90], [0.85], [0.80], [0.75], [0.70], [0.65]]).expand(nz, nc).contiguous()
+    p_ref = C.P_REF * torch.pow(ex, 3.5)
+    # col 0: uniform T = 258 K (-15 C), RH_w = 95% (> qs_i, < qs_w, so RH_mixed > 100%); must stay cloud-free
+    # col 1: pure ice at k=5 (T = 238 K <= T_ICE_ALL) falling into k=4 (T = 258 K, RH_i = 105%, RH_w < 100%) -> zero sublimation
+    # col 2: pure ice at k=5 (T = 238 K <= T_ICE_ALL) falling into k=4 (T = 258 K, RH_i = 50%) -> positive sublimation
+    temp = torch.full((nz, nc), 258.0)
+    temp[5, 1] = 238.0
+    temp[5, 2] = 238.0
+    es_w = C.E_TRIPLE * torch.exp(17.67 * (temp - C.T_FREEZE) / (temp - 29.65))
+    es_i = C.E_TRIPLE * torch.exp(21.875 * (temp - C.T_FREEZE) / (temp - 7.66))
+    qs_w = C.EPS_WATER * es_w / torch.clamp(p_ref - es_w, min=100.0)
+    qs_i = C.EPS_WATER * es_i / torch.clamp(p_ref - es_i, min=100.0)
+
+    qv0 = torch.empty((nz, nc))
+    qv0[:, 0] = 0.95 * qs_w[:, 0]
+    qv0[:, 1] = 1.05 * qs_i[:, 1]
+    qv0[:, 2] = 0.50 * qs_i[:, 2]
+    qv0[5, 2] = 1.00 * qs_i[5, 2]
+    assert bool((qv0[:, 0] > qs_i[:, 0]).all())
+    assert bool((qv0[:5, 1] < qs_w[:5, 1]).all())
+
+    qc0 = torch.zeros_like(qv0)
+    qi0 = torch.zeros_like(qv0)
+    qi0[5, 1] = 3.0e-4
+    qi0[5, 2] = 3.0e-4
+    qp0 = torch.zeros_like(qv0)
+    qn0 = qv0 + qi0
+    thm0 = (temp * (1.0 + C.RV_OVER_RD * qv0)) / ex
+    z2 = torch.zeros_like(qv0)
+    z1 = torch.zeros((nc,))
+    tsfc = temp[0].clone()
+
+    rp = torch.full((nc, 11, nz), -10.0)
+    rp[:, 8, :] = 1.8   # active ice sedimentation
+    rp[:, 10, :] = 0.0
+    rs = torch.tensor([[-8.0, 8.0, 0.0]] * nc)
+
+    out_c = apply_exact_conservation_closure(
+        rp, rs, rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, z2, z2, z1, z1, z1, z1, dt, want_flux=True,
+    )
+    # 1. Col 0: zero phantom supercooled liquid or ice condensation at RH_w = 95%
+    assert float(out_c["q_c"][:, 0].abs().max()) == 0.0
+    assert float(out_c["q_i"][:, 0].abs().max()) == 0.0
+    # 2. Col 1 (RH_i = 105%): falling ice into k=4 does NOT sublimate (q_v unchanged)
+    assert float((out_c["q_v"][4, 1] - qv0[4, 1]).abs()) < 1.0e-7
+    # 3. Col 2 (RH_i = 50%): falling ice into k=4 DOES sublimate (q_v increases)
+    assert float(out_c["q_v"][4, 2] - qv0[4, 2]) > 1.0e-6
+
+    # Exact conservation check
+    dm = rho * dz
+    w_in = (dm * qn0).sum(dim=0)
+    h_in = (dm * (C.CP_D * temp - C.L_V0 * qi0 - C.L_F0 * qi0)).sum(dim=0)
+    w_out, h_out, _, _ = _total_water_enthalpy_momentum(out_c, rho, dz, ex, dt)
+    assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
+    assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=5.0e1)
+
+    if dev.type != "cpu":
+        out_g = dispatch_crm_distill_closure_metal(
+            raw_prof=rp.to(dev), raw_scal=rs.to(dev),
+            rho_d=rho.to(dev), dz_c=dz.to(dev), exner=ex.to(dev), temp_sfc=tsfc.to(dev),
+            thm_post_ls=thm0.to(dev), qn_post_ls=qn0.to(dev),
+            qp_pre=qp0.to(dev), qc_pre=qc0.to(dev), qi_pre=qi0.to(dev),
+            u_pre=z2.to(dev), v_pre=z2.to(dev),
+            shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev),
+            dt=dt, want_flux=True,
+        )
+        for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "precip_rain", "precip_snow", "f_cld", "water_flux"):
+            atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
+            assert torch.allclose(out_g[k].cpu(), out_c[k], rtol=1.0e-3, atol=atol), f"v80 GPU mismatch in {k}"
