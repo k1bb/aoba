@@ -23,7 +23,7 @@ from aoba.thermodynamics import qsat_mixed_val
 
 def test_v70_log1p_rh_tot_unclamped_and_gpu_parity() -> None:
     """Channel 7 encodes log1p(clamp(qn_tot/qs, 0, 50)), separating RH_tot = 2, 6, 15 with CPU<->GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 77
+    assert CRM_DISTILL_CLOSURE_VERSION == 78
     nz, nc = 4, 3
     rho = torch.full((nz, nc), 0.5)
     dz = torch.full((nz, nc), 1000.0)
@@ -262,3 +262,61 @@ def test_v77_dagger_hi_condensate_loss_grad_and_low_ice_isolation() -> None:
     g_ood_hi = float(rp_p.grad[3].abs().sum().detach())
     g_ood_lo = float(rp_p.grad[2].abs().sum().detach())
     assert g_ood_hi > 1.0e-3 and g_ood_hi > 5.0 * g_ood_lo, f"Expected DAgger hi grad >> lo grad: {g_ood_hi:.3e} vs {g_ood_lo:.3e}"
+
+
+def test_v78_ood_age0_inclusion_and_rp8_outlier_gradient() -> None:
+    """Verify v78 includes OOD age==0 in training (not shadow) and preserves rp[8] gradient under -8.0 outlier."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    # 1. Verify slot filtering semantics: stratified requires age>=4, OOD allows age>=0 for training only
+    ages = [4, 4, 4, 4, 0, 0]
+    strat_flags = [True, True, True, True, False, False]
+    _strat_min_age = 4
+    m_list = [
+        i for i in range(len(ages))
+        if (ages[i] >= _strat_min_age if strat_flags[i] else ages[i] >= 0)
+    ]
+    sh_list = [i for i in range(len(ages)) if (ages[i] >= 4 and strat_flags[i])]
+    assert m_list == [0, 1, 2, 3, 4, 5]
+    assert sh_list == [0, 1, 2, 3]
+
+    # 2. Verify rp[8] gradient stays healthy even when one level sits at -8.0
+    nz, b = 8, 2
+    dt = 720.0
+    rho = torch.linspace(1.1, 0.35, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dz = torch.full((nz, b), 800.0)
+    ex = torch.linspace(0.98, 0.55, nz).unsqueeze(1).expand(nz, b).contiguous()
+    temp = torch.linspace(260.0, 215.0, nz).unsqueeze(1).expand(nz, b).contiguous()
+    qv = torch.full((nz, b), 1.0e-4)
+    qc = torch.zeros_like(qv)
+    qi = torch.zeros_like(qv)
+    qi[5, :] = 1.5e-4
+    qp = torch.zeros_like(qv)
+    qn = qv + qi
+    thm = (temp * (1.0 + C.RV_OVER_RD * qv)) / ex
+    z2 = torch.zeros((nz, b))
+    z1 = torch.zeros((b,))
+    tsfc = torch.full((b,), 260.0)
+    dm = rho * dz
+    qs = qsat_mixed_val(temp, C.P_REF * torch.pow(ex, 3.5))
+
+    with torch.no_grad():
+        rp_t = torch.zeros((b, 11, nz))
+        rp_t[:, 8, :] = 0.5
+        o_t = apply_exact_conservation_closure(rp_t, torch.zeros((b, 3)), rho, dz, ex, tsfc, thm, qn, qp, qc, qi, z2, z2, z1, z1, z1, z1, dt)
+        tgt_p = torch.stack([o_t["theta_m"], o_t["q_n"], o_t["q_p"], o_t["q_c"], o_t["q_i"], o_t["u"], o_t["v"], o_t["f_cld"]], dim=0).permute(2, 0, 1).contiguous()
+        tgt_s = torch.stack([o_t["precip_rain"], o_t["precip_snow"], o_t["f_prec"]], dim=1).contiguous()
+
+    rp_p = torch.zeros((2 * b, 11, nz))
+    rp_p[:, 8, 5] = -8.0
+    rp_p.requires_grad_(True)
+    rs_p = torch.zeros((2 * b, 3), requires_grad=True)
+    pred = apply_exact_conservation_closure(rp_p, rs_p, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, z2, z2, z1, z1, z1, z1, dt)
+    loss, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs,
+        pred_both=pred, qi_in=qi, qp_in=qp, qc_in=qc,
+        sed_i_logit_both=rp_p[:, 8, :].transpose(0, 1).contiguous(),
+    )
+    loss.backward()
+    assert torch.isfinite(loss) and rp_p.grad is not None and torch.isfinite(rp_p.grad).all()
+    g_rp8_k5 = float(rp_p.grad[:, 8, 5].abs().mean().detach())
+    assert g_rp8_k5 > 1.0e-3, f"Expected healthy gradient on rp[8, k=5] outlier, got {g_rp8_k5:.3e}"

@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 77
+    assert CRM_DISTILL_CLOSURE_VERSION == 78
     assert _N_PROF_OUT == 11
 
     dt = 720.0
@@ -365,7 +365,7 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
 
 def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 77
+    assert CRM_DISTILL_CLOSURE_VERSION == 78
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 6, 2
@@ -471,7 +471,7 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
 
 def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> None:
     """Verify v76 top-down q_p settling, exact m_sed_p plane 13 budget, GPU parity, and B2 DAgger/low-cloud losses."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 77
+    assert CRM_DISTILL_CLOSURE_VERSION == 78
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 8, 2
@@ -623,3 +623,69 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
     assert rs_p.grad is not None and torch.isfinite(rs_p.grad).all()
     assert float(rp_p.grad[2:4, 10, :].abs().sum().detach()) > 0.0
     assert float(rs_p.grad[:, 0].abs().sum().detach()) > 0.0
+
+
+def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
+    """Verify v78 c_sed_i prevents single-level collapse, scales with dt/dz_c, conserves budgets, and matches GPU."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    nz, nc = 8, 2
+    dt_base = 720.0
+    rho = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    dz = torch.full((nz, nc), 1000.0)
+    dz[:, 1] = 500.0
+    ex = torch.linspace(0.99, 0.55, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    temp = torch.linspace(260.0, 215.0, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    # Use saturated vapor so saturation adjustment retains cloud ice at k=5 for sedimentation testing
+    p_ref = C.P_REF * torch.pow(ex, 3.5)
+    es_i = C.E_TRIPLE * torch.exp(torch.clamp(21.875 * (temp - C.T_FREEZE) / torch.clamp(temp - 7.66, min=20.0), -25.0, 12.0))
+    qv0 = torch.clamp(C.EPS_WATER * es_i / torch.clamp(p_ref - es_i, min=100.0), min=1.0e-7, max=0.05)
+    qc0 = torch.zeros_like(qv0)
+    qi0 = torch.zeros_like(qv0)
+    qi0[5, :] = 2.0e-4
+    qp0 = torch.zeros_like(qv0)
+    thm0 = (temp * (1.0 + C.RV_OVER_RD * qv0)) / ex
+    u0 = torch.zeros_like(qv0)
+    v0 = torch.zeros_like(qv0)
+    tsfc = torch.full((nc,), 260.0)
+    z1 = torch.zeros((nc,))
+
+    # Inject extreme -8.0 outlier at k=5 alongside 1.5 elsewhere (mirrors TV79 k=30 ice slab collapse)
+    rp = torch.full((nc, 11, nz), -10.0)
+    rp[:, 8, :] = 1.5
+    rp[:, 8, 5] = -8.0
+    rs = torch.zeros((nc, 3))
+    out_c = apply_exact_conservation_closure(
+        rp, rs, rho, dz, ex, tsfc, thm0, qv0 + qi0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt_base, want_flux=True,
+    )
+    # Cloud ice at k=5 must NOT stagnate: bounded modulation keeps v_fall_i >= e^-1 * v_col_i
+    qi_stay_frac_0 = float(out_c["q_i"][5, 0] / qi0[5, 0])
+    qi_stay_frac_1 = float(out_c["q_i"][5, 1] / qi0[5, 1])
+    assert 0.10 < qi_stay_frac_0 < 0.95, f"Expected k=5 ice to sediment under -8 outlier, stayed {qi_stay_frac_0:.3f}"
+    # Halving dz doubles c_sed_i, so strictly more ice leaves k=5 in column 1 than column 0
+    assert qi_stay_frac_1 < qi_stay_frac_0, f"Expected dz-scaling: col1={qi_stay_frac_1:.3f} vs col0={qi_stay_frac_0:.3f}"
+
+    # Verify exact water, enthalpy, momentum conservation
+    dm = rho * dz
+    w_in = (dm * (qv0 + qi0)).sum(dim=0)
+    h_in = (dm * (C.CP_D * temp - C.L_V0 * qi0 - C.L_F0 * qi0)).sum(dim=0)
+    w_out, h_out, u_out, v_out = _total_water_enthalpy_momentum(out_c, rho, dz, ex, dt_base)
+    assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
+    assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=1.0)
+    assert torch.allclose(u_out, torch.zeros_like(u_out), atol=1.0e-6)
+    assert torch.allclose(v_out, torch.zeros_like(v_out), atol=1.0e-6)
+
+    # Verify Metal/CUDA closure parity if GPU backend is available
+    dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if dev.type != "cpu":
+        out_g = dispatch_crm_distill_closure_metal(
+            raw_prof=rp.to(dev), raw_scal=rs.to(dev),
+            rho_d=rho.to(dev), dz_c=dz.to(dev), exner=ex.to(dev), temp_sfc=tsfc.to(dev),
+            thm_post_ls=thm0.to(dev), qn_post_ls=(qv0 + qi0).to(dev),
+            qp_pre=qp0.to(dev), qc_pre=qc0.to(dev), qi_pre=qi0.to(dev),
+            u_pre=u0.to(dev), v_pre=v0.to(dev),
+            shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev),
+            dt=dt_base, want_flux=True,
+        )
+        for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "f_cld", "water_flux"):
+            atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
+            assert torch.allclose(out_g[k].cpu(), out_c[k], rtol=1.0e-3, atol=atol), f"v78 GPU mismatch in {k}"

@@ -3776,7 +3776,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
         if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
             _m_list = [
                 i for i in range(n_pool_act)
-                if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
+                if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 0)
             ]
             _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
         else:
@@ -11204,7 +11204,7 @@ def step_aoba_model(
                     if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
                         _m_list = [
                             i for i in range(n_pool_act)
-                            if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 1)
+                            if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 0)
                         ]
                         _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
                     else:

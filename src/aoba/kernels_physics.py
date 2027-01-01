@@ -9532,6 +9532,16 @@ kernel void crm_distill_closure_col(
         }
     }
 
+    float r8_sum = 0.0f;
+    if (kl > 1u) {
+        for (uint k8 = 1u; k8 < kl; ++k8) { r8_sum += RP_LOAD(8u, k8); }
+    } else {
+        r8_sum = RP_LOAD(8u, 0u);
+    }
+    float r8_mean = r8_sum / float(kl > 1u ? (kl - 1u) : 1u);
+    float sp_i_col = max(aoba_softplus(r8_mean), 1.0e-4f);
+    float v_col_i = sp_i_col * sp_i_col;
+
     // Pass 2 (top-down over 0..kl-1): implicit cloud-ice sedimentation + clear-sky sublimation + Stefan melting,
     // followed by wet-bulb precipitation evaporation, Stefan melting, exact enthalpy & theta_m update
     float p_down = 0.0f;
@@ -9568,7 +9578,7 @@ kernel void crm_distill_closure_col(
         float m_i_stay = m_i_avail;
         float f_sed_i_out = 0.0f;
         if (k > 0u) {
-            float c_sed_k = aoba_softplus(RP_LOAD(8u, k));
+            float c_sed_k = (v_col_i * exp(tanh(RP_LOAD(8u, k) - r8_mean))) * (dt / max(dz_c[idx], 1.0f));
             m_i_stay = m_i_avail / (1.0f + c_sed_k);
             f_sed_i_out = m_i_avail - m_i_stay;
         }

@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 77  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 78  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -1057,10 +1057,17 @@ def apply_exact_conservation_closure(
     ) / C.CP_D
     t_base = t_pre + d_temp_trans + d_temp_lat_pre
 
-    # Implicit top-down cloud-ice sedimentation (rp[8] -> c_sed = softplus(rp[8])) with clear-sky
-    # wet-bulb sublimation and Stefan melting, closing water, enthalpy, and isotope mass identically.
+    # Implicit top-down cloud-ice sedimentation with column-base fall speed times bounded vertical
+    # log-ratio modulation and resolution-aware (dt / dz_c) Courant scaling (prevents single-level
+    # dead-gradient traffic jams), plus clear-sky wet-bulb sublimation and Stefan melting.
     w_wb = dm * (torch.clamp(qs_eq - qv_pre_evap, min=0.0) / gamma_eq)
-    c_sed_i = F.softplus(rp[8])
+    r8_act = rp[8, 1:] if nz_c > 1 else rp[8]
+    r8_mean = r8_act.mean(dim=0, keepdim=True)
+    r8_dev = rp[8] - r8_mean
+    sp_i_col = torch.clamp(F.softplus(r8_mean), min=1.0e-4)
+    v_col_i = sp_i_col * sp_i_col
+    v_fall_i = v_col_i * torch.exp(torch.tanh(r8_dev))
+    c_sed_i = v_fall_i * (float(dt) / torch.clamp(dz_c, min=1.0))
     qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i = _solve_ice_sedimentation_blelloch(
         dm, qi_pre_sed, qc_pre_sed, qv_pre_evap, t_base, f_cld_pre, w_wb, c_sed_i,
         l_v0=float(C.L_V0), l_f0=float(C.L_F0), cp_d=float(C.CP_D), t_freeze=float(C.T_FREEZE),
@@ -1634,7 +1641,7 @@ class CRMSelfDistillNet(nn.Module):
                 head.bias[3 * self.nz : 4 * self.nz].fill_(-1.5)
                 head.bias[5 * self.nz : 7 * self.nz].fill_(-5.0)
                 head.bias[7 * self.nz : 8 * self.nz].fill_(-1.0)
-                head.bias[8 * self.nz : 9 * self.nz].fill_(-2.0)
+                head.bias[8 * self.nz : 9 * self.nz].fill_(0.0)
                 head.bias[_N_PROF_OUT * self.nz + 0].fill_(1.5)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
@@ -3251,12 +3258,13 @@ def _compute_distill_loss(
         s_up_m = torch.sigmoid(m_up_logit_loc[: max(nz_loc - 1, 1)])
         if int(s_up_m.shape[0]) >= 3:
             loss = loss + 1.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
-    # Vertical 2nd-difference smoothness penalty on cloud-ice settling fraction to suppress traffic-jam pile-ups
+    # Vertical 1st- and 2nd-difference smoothness penalty on bounded log-ratio cloud-ice fall-speed modulation
     if sed_i_logit_loc is not None and nz_loc >= 4:
-        s_sed_i = F.softplus(sed_i_logit_loc[1:])
-        f_sed_i = s_sed_i / (1.0 + s_sed_i)
-        if int(f_sed_i.shape[0]) >= 3:
-            loss = loss + 1.5 * _ptmean_2d((f_sed_i[2:] - 2.0 * f_sed_i[1:-1] + f_sed_i[:-2]).square())
+        r8_s = sed_i_logit_loc[1:]
+        u_sed_i = torch.tanh(r8_s - r8_s.mean(dim=0, keepdim=True))
+        loss = loss + 0.5 * _ptmean_2d((u_sed_i[1:] - u_sed_i[:-1]).square())
+        if int(u_sed_i.shape[0]) >= 3:
+            loss = loss + 1.0 * _ptmean_2d((u_sed_i[2:] - 2.0 * u_sed_i[1:-1] + u_sed_i[:-2]).square())
     # Vertical 1st- and 2nd-difference smoothness penalty on bounded log-ratio precipitation fall-speed modulation
     if sed_p_logit_loc is not None and nz_loc >= 4:
         u_sed_p = torch.tanh(sed_p_logit_loc)
