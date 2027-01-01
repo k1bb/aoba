@@ -538,7 +538,21 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
             atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
             assert torch.allclose(out_g[k].cpu(), out_c[k], rtol=1.0e-3, atol=atol), f"v76 GPU mismatch in {k}"
 
-    # Verify B2 DAgger high-condensate per-level loss + stratified low-cloud regime loss & sed_p smoothness
+    # Anti-traffic-jam check: extreme negative rp[10] at interior levels k=4..6 bounded by exp(-1)*v_col_p
+    rp_jam = torch.full((nc, 11, nz), -10.0)
+    rp_jam[:, 10, 4:7] = -10.0
+    rp_jam[:, 10, 7:] = 10.0
+    rs_jam = torch.tensor([[1.5, -2.0, 0.0], [1.5, -2.0, 0.0]])
+    qp_jam = torch.zeros_like(qv0)
+    qp_jam[7, :] = 2.0e-3
+    out_jam = apply_exact_conservation_closure(
+        rp_jam, rs_jam, rho, dz, ex, tsfc, thm0, qv0, qp_jam, qc0, qi0, u0, v0, z1, z1, z1, z1, dt, want_flux=True,
+    )
+    # With v_col_p ~ 2.90 m/s and exp(-1) ~ 0.368, v_fall >= 1.07 m/s (c_sed >= 0.64), so k=4..6 drain cleanly
+    assert float(out_jam["q_p"][4:7, 0].max()) < 1.2e-3
+    assert float(out_jam["water_flux"][8, :, 0].sum()) > 0.0
+
+    # Verify stratified high-condensate per-level loss + low-cloud regime loss & bounded sed_p smoothness
     b = 4
     rho_b = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, b).contiguous()
     dz_b = torch.full((nz, b), 1200.0)
@@ -549,7 +563,7 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
     qc_b = torch.zeros((nz, b))
     qi_b = torch.zeros((nz, b))
     qp_b = torch.zeros((nz, b))
-    # Cols 0,1: stratified warm low-cloud (LWP >= 10, IWP < 10); Cols 2,3: non-strat DAgger high-condensate
+    # Cols 0,1: stratified warm low-cloud (LWP >= 10, IWP < 10); Cols 2,3: stratified high-condensate
     qc_b[:2, 0:2] = 2.0e-5
     qc_b[:3, 2:4] = 1.0e-4
     qi_b[5:7, 2:4] = 2.0e-4
@@ -562,11 +576,12 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
     tsfc_b = torch.full((b,), 292.0)
     z1_b = torch.zeros((b,))
     dm_b = rho_b * dz_b
-    strat_mask = torch.tensor([1.0, 1.0, 0.0, 0.0])
+    strat_mask = torch.tensor([1.0, 1.0, 1.0, 1.0])
 
     with torch.no_grad():
         rp_t = torch.zeros((b, 11, nz))
         rs_t = torch.zeros((b, 3))
+        rs_t[:, 0] = 1.5
         o_t = apply_exact_conservation_closure(rp_t, rs_t, rho_b, dz_b, ex_b, tsfc_b, thm_b, qn_b, qp_b, qc_b, qi_b, u_b, v_b, z1_b, z1_b, z1_b, z1_b, dt)
         tgt_p = torch.stack([o_t["theta_m"], o_t["q_n"], o_t["q_p"], o_t["q_c"], o_t["q_i"], o_t["u"], o_t["v"], o_t["f_cld"]], dim=0).permute(2, 0, 1).contiguous()
         tgt_s = torch.stack([o_t["precip_rain"], o_t["precip_snow"], o_t["f_prec"]], dim=1).contiguous()
@@ -575,22 +590,36 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
     rs_p = torch.zeros((2 * b, 3), requires_grad=True)
     pred_b = apply_exact_conservation_closure(rp_p, rs_p, rho_b, dz_b, ex_b, tsfc_b, thm_b, qn_b, qp_b, qc_b, qi_b, u_b, v_b, z1_b, z1_b, z1_b, z1_b, dt)
     pred_err = {k: v.clone() for k, v in pred_b.items()}
-    # Inject error strictly into non-stratified DAgger high-condensate cols 2,3
+    # Inject error into stratified high-condensate cols 2,3
     pred_err["q_p"] = pred_err["q_p"].clone()
     pred_err["q_p"][4, 2:4] = pred_err["q_p"][4, 2:4] + 2.0e-5
     pred_err["q_p"][4, b + 2 : b + 4] = pred_err["q_p"][4, b + 2 : b + 4] + 2.0e-5
     l_0, _, _ = _compute_distill_loss(
         None, None, tgt_p, tgt_s, ex_b, dt, dm=dm_b, qn_in=qn_b, t_in=t_b, qsat_in=qs_b,
         pred_both=pred_b, strat_mask=strat_mask, qi_in=qi_b, qp_in=qp_b, qc_in=qc_b,
-        sed_p_logit_both=(rp_p[:, 10, :] + rs_p[:, 0:1]).transpose(0, 1).contiguous(),
+        sed_p_logit_both=rp_p[:, 10, :].transpose(0, 1).contiguous(),
     )
     l_e, _, _ = _compute_distill_loss(
         None, None, tgt_p, tgt_s, ex_b, dt, dm=dm_b, qn_in=qn_b, t_in=t_b, qsat_in=qs_b,
         pred_both=pred_err, strat_mask=strat_mask, qi_in=qi_b, qp_in=qp_b, qc_in=qc_b,
-        sed_p_logit_both=(rp_p[:, 10, :] + rs_p[:, 0:1]).transpose(0, 1).contiguous(),
+        sed_p_logit_both=rp_p[:, 10, :].transpose(0, 1).contiguous(),
     )
-    assert float((l_e - l_0).detach()) > 1.0, f"B2 DAgger hi-condensate per-level loss too weak: {float((l_e - l_0).detach()):.3f}"
+    assert float((l_e - l_0).detach()) > 1.0, f"Stratified hi-condensate per-level loss too weak: {float((l_e - l_0).detach()):.3f}"
+    # Confirm OOD samples (strat_mask=0 on cols 2,3) do NOT pollute _reg_bias_* while retaining w_pt=0.25 gradient
+    strat_ood = torch.tensor([1.0, 1.0, 0.0, 0.0])
+    l_ood_0, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex_b, dt, dm=dm_b, qn_in=qn_b, t_in=t_b, qsat_in=qs_b,
+        pred_both=pred_b, strat_mask=strat_ood, qi_in=qi_b, qp_in=qp_b, qc_in=qc_b,
+        sed_p_logit_both=rp_p[:, 10, :].transpose(0, 1).contiguous(),
+    )
+    l_ood_e, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex_b, dt, dm=dm_b, qn_in=qn_b, t_in=t_b, qsat_in=qs_b,
+        pred_both=pred_err, strat_mask=strat_ood, qi_in=qi_b, qp_in=qp_b, qc_in=qc_b,
+        sed_p_logit_both=rp_p[:, 10, :].transpose(0, 1).contiguous(),
+    )
+    assert 0.0 < float((l_ood_e - l_ood_0).detach()) < float((l_e - l_0).detach())
     l_e.backward()
     assert rp_p.grad is not None and torch.isfinite(rp_p.grad).all()
     assert rs_p.grad is not None and torch.isfinite(rs_p.grad).all()
     assert float(rp_p.grad[2:4, 10, :].abs().sum().detach()) > 0.0
+    assert float(rs_p.grad[:, 0].abs().sum().detach()) > 0.0

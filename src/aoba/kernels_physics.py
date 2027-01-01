@@ -8987,6 +8987,8 @@ kernel void crm_distill_closure_col(
     float tau_x = sfc_7[3ul * N_u + c_u];
     float tau_y = sfc_7[4ul * N_u + c_u];
     float f_sed_base_logit = raw_scal[rs_base + 0u];
+    float sp_p_col = max(aoba_softplus(f_sed_base_logit), 1.0e-4f);
+    float v_col_p = sp_p_col * sp_p_col;
     float f_sed = aoba_sigmoid(f_sed_base_logit);
     float f_snw_sig = aoba_sigmoid(raw_scal[rs_base + 1u]);
     float f_prc_sig = aoba_sigmoid(raw_scal[rs_base + 2u]);
@@ -9014,8 +9016,7 @@ kernel void crm_distill_closure_col(
         float s_prev_k = (k == 0u) ? 1.0f : exp(max(log_s_acc, -80.0f));
         if (has_flux) out_flux[13u * plane + idx] = s_prev_k;
         float rp10_k = (n_prof_u >= 11u) ? RP_LOAD(10u, k) : 0.0f;
-        float sp_p_k = max(aoba_softplus(rp10_k + f_sed_base_logit), 1.0e-4f);
-        float c_sed_p_k = (sp_p_k * sp_p_k) * (dt / max(dz_c[idx], 1.0f));
+        float c_sed_p_k = (v_col_p * exp(tanh(rp10_k))) * (dt / max(dz_c[idx], 1.0f));
         log_s_acc += log(max(c_sed_p_k, 1.0e-12f)) - log(1.0f + c_sed_p_k);
         float s_p_k = exp(max(log_s_acc, -80.0f));
         float dm_k = max(rho_d[idx] * dz_c[idx], 1.0e-6f);
@@ -9315,8 +9316,7 @@ kernel void crm_distill_closure_col(
         float ex_k = max(exner[idx], 0.005f);
 
         float rp10_k = (n_prof_u >= 11u) ? RP_LOAD(10u, k) : 0.0f;
-        float sp_p_k = max(aoba_softplus(rp10_k + f_sed_base_logit), 1.0e-4f);
-        float c_sed_p_k = (sp_p_k * sp_p_k) * (dt / max(dz_c[idx], 1.0f));
+        float c_sed_p_k = (v_col_p * exp(tanh(rp10_k))) * (dt / max(dz_c[idx], 1.0f));
         float m_p_avail_k = out_prof[2u * plane + idx] + f_sed_p_down;
         float m_p_stay_k = m_p_avail_k / (1.0f + c_sed_p_k);
         float f_sed_p_out = m_p_avail_k - m_p_stay_k;

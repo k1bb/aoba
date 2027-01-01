@@ -2793,7 +2793,7 @@ $$
 
 ここで $T_{\mathrm{after,sub},k} = T_{\mathrm{base},k} - (L_{v0} + L_{f0})\Delta m_{\mathrm{sub},i,k} / (c_{pd}\Delta m_k)$、$W_{\mathrm{wb},k} = \Delta m_k\max(q_{\mathrm{sat,eq},k} - q_{v,k}^{\mathrm{pre}}, 0)/\gamma_{\mathrm{eq},k}$ は層湿球飽和不足（残余 $W_{\mathrm{wb},k}^{\mathrm{rem}} = \max(W_{\mathrm{wb},k} - \Delta m_{\mathrm{sub},i,k}, 0)$ を後続の降水蒸発へ渡す）であり、$F_{i,\mathrm{sed},k}$ は `WATER_FLUX_PLANES` 第 `12` 面（`"m_sed_i"`）へ出力される。最終診断雲量 $f_{\mathrm{cld},k}$ は沈降後の凝結物 $q_{c,k}^{n+1} + q_{i,k}^{n+1}$ から式 (8.14b) と同一のストレートスルー Markov 上限で評価する。
 
-浮遊降水 $q_p$ は第 `11` プロファイル出力チャネル $r_{10,k}$ と基底スカラーロジット $s_0$ が予測する物理的終端落下速度 $v_{\mathrm{fall},k} = \max(\operatorname{softplus}(r_{10,k} + s_0),\ 10^{-4})^2\ [\mathrm{m\ s^{-1}}]$ を局所層厚・時間刻みから無次元クーラン数 $c_{\mathrm{sed},p,k} = v_{\mathrm{fall},k}\,\Delta t / \max(\Delta z_k,\ 1.0)$ へ自動変換し、地表面 $k = 0$ を開放境界とした上から下への陰的沈降掃引を受ける（$v_{\mathrm{fall},k}$ に対する鉛直 2 階差分平滑化罰則の重みは $1.0$）：
+浮遊降水 $q_p$ は基底スカラーロジット $s_0$ と第 `11` プロファイル出力チャネル $r_{10,k}$ が予測する気柱基底終端落下速度および有界鉛直対数比変調 $v_{\mathrm{fall},k} = \max(\operatorname{softplus}(s_0),\ 10^{-4})^2 \exp(\tanh(r_{10,k}))\ [\mathrm{m\ s^{-1}}]$ を局所層厚・時間刻みから無次元クーラン数 $c_{\mathrm{sed},p,k} = v_{\mathrm{fall},k}\,\Delta t / \max(\Delta z_k,\ 1.0)$ へ自動変換し、地表面 $k = 0$ を開放境界とした上から下への陰的沈降掃引を受ける（$\tanh(r_{10,k})$ に対する鉛直 1 階・2 階差分平滑化罰則の重みは $0.5$ および $1.0$）：
 
 $$
 \begin{aligned}
@@ -2804,7 +2804,7 @@ P_{\mathrm{fall},k} &= s_{p,k}\,M_{p,\mathrm{loc},k}, \qquad F_{p,\mathrm{sed},k
 \end{aligned} \tag{8.14e}
 $$
 
-ここで $s_{p,-1} = 1$ であり、$\sum_k P_{\mathrm{fall},k} = F_{p,\mathrm{sed},0}$ が後続の雨滴蒸発・Stefan 融解スキャンへ流入する。浮遊成分のみの沈降フラックス $F_{p,\mathrm{sed},k}^{\mathrm{susp}}$（$k = 0$ で厳密に $0$）は `WATER_FLUX_PLANES` 第 `13` 面（`"m_sed_p"`）へ出力され、浮遊降水の水同位体輸送を厳密保存する。オンライン蒸留損失では、入力条件付き高凝縮レジーム（$\mathrm{IWP}_{\mathrm{in}} \ge 100$、$\mathrm{RWP}_{\mathrm{in}} \ge 20$、$\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$）および層別質量積分条件付きバイアスに等倍重み $1.0$ を課し、層別抽出の温暖下層雲レジーム（$\mathrm{LWP}_{\mathrm{in}} \ge 10$、$\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$）および全体平均閉合項を強化する。
+ここで $s_{p,-1} = 1$ であり、$\sum_k P_{\mathrm{fall},k} = F_{p,\mathrm{sed},0}$ が後続の雨滴蒸発・Stefan 融解スキャンへ流入する。浮遊成分のみの沈降フラックス $F_{p,\mathrm{sed},k}^{\mathrm{susp}}$（$k = 0$ で厳密に $0$）は `WATER_FLUX_PLANES` 第 `13` 面（`"m_sed_p"`）へ出力され、浮遊降水の水同位体輸送を厳密保存する。オンライン蒸留損失では、不偏な層別抽出サンプル上で高凝縮レジーム（$\mathrm{IWP}_{\mathrm{in}} \ge 100$、$\mathrm{RWP}_{\mathrm{in}} \ge 20$、$\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$）および層別質量積分条件付きバイアス、温暖下層雲レジーム（$\mathrm{LWP}_{\mathrm{in}} \ge 10$、$\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$）、全体平均閉合項を強化し、OOD 外れ値サンプル（`is_strat=False`）が平均バイアス項へ混入しないよう保つ。
 
 顕熱エンタルピーは真気温空間での上から下へのスキャンにより、雲外での調和湿球雲底降水蒸発 $\Delta m_{\mathrm{evap},k}$（蒸発効率 $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$）および $T_{\mathrm{freeze}}$ より高温の層顕熱を上限とする Stefan 融解 $\Delta m_{\mathrm{melt},k}$ を適用して閉じる。最下層湿球温度 $T_{w,0} \le T_{\mathrm{freeze}}$ 時は凍結率 $\sigma(s_1)$ で降雪化し、降水面積率は $f_{\mathrm{prec}} = \sigma(s_2)$ とする。CRM リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）は厳密な剛体蓋恒等写像に従う（`want_flux = true` 時もトレーサ・水同位体比のため `water_flux` 第 `0, 5, 10` 面へ未変更の $(q_n, T, T)$ を格納する）：
 

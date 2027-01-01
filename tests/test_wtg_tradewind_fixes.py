@@ -368,8 +368,9 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     raw_prof[:, 2, :] = 0.5   # positive alpha_nn -> rapid fallout q_out
     raw_prof[:, 3, :] = -1.5  # moderate logistic subgrid moisture dispersion (~0.20)
     raw_prof[:, 4, :] = 2.0
-    raw_prof[:, 10, :] = 2.0  # active precipitating terminal fall speed (~4.5 m/s)
+    raw_prof[:, 10, :] = 1.0  # active precipitating vertical modulation (~6.2 m/s with scal[0]=1.5)
     raw_scal = torch.zeros((n, 3), dtype=torch.float32)
+    raw_scal[:, 0] = 1.5
     shf = torch.full((n,), 15.0)
     evap = torch.full((n,), 4.0e-5)
     tau_x = torch.full((n,), -0.05)
