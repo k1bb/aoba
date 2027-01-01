@@ -1585,7 +1585,7 @@ def test_ogcm_ws3_vertical_momentum_accuracy_and_parity() -> None:
             assert float((f_edge_gpu.cpu() - f_edge_cpu).abs().max().item()) < 1.0e-6
 
             # Vertex parity
-            cache_c: dict = {}
+            cache_c: dict = {"dz_int_e": dz_int_e}
             tau_woh = torch.zeros((10, mesh.n_edges))
             bcs_c = _prepare_bgrid_static_cache(mesh, og, cache_c, wet_ef, wet_int_ef, h_e, tau_woh, 2.5e-3)
             nv = int(mesh.n_verts)
@@ -1601,7 +1601,8 @@ def test_ogcm_ws3_vertical_momentum_accuracy_and_parity() -> None:
             )
             assert float((f_v_gpu.cpu() - f_v_cpu).abs().max().item()) < 1.0e-6
 
-            # End-to-end step_ogcm_voronoi parity for both "c" and "bc" modes
+            # End-to-end 2-step step_ogcm_voronoi parity for both "c" and "bc" modes
+            # (step 1 develops non-zero u_edge & w_vel; step 2 exercises non-zero WS3 vertical advection)
             for gm in ("c", "bc"):
                 sfc_c = init_surface_state(mesh.surf_type, t_init=285.0, h_ml_ocean=10.0)
                 og_c = init_ogcm_state(sfc_c, mesh, nz_ocn=10, grid_mode=gm)
@@ -1609,15 +1610,16 @@ def test_ogcm_ws3_vertical_momentum_accuracy_and_parity() -> None:
                 og_g = init_ogcm_state(sfc_g, mesh_g, nz_ocn=10, grid_mode=gm)
                 tx_c = torch.full((mesh.n_cells,), 0.15)
                 z_c0 = torch.zeros(mesh.n_cells)
-                step_ogcm_voronoi(
-                    og_c, sfc_c, mesh, tx_c, z_c0, z_c0, z_c0, z_c0, z_c0, z_c0,
-                    dt=1800.0, enable_seaice_drift=False, step_bgc=False, enable_ws3_vertical_momentum=True,
-                )
-                step_ogcm_voronoi(
-                    og_g, sfc_g, mesh_g, tx_c.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g),
-                    z_c0.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g),
-                    dt=1800.0, enable_seaice_drift=False, step_bgc=False, enable_ws3_vertical_momentum=True,
-                )
+                for _ in range(2):
+                    step_ogcm_voronoi(
+                        og_c, sfc_c, mesh, tx_c, z_c0, z_c0, z_c0, z_c0, z_c0, z_c0,
+                        dt=1800.0, enable_seaice_drift=False, step_bgc=False, enable_ws3_vertical_momentum=True,
+                    )
+                    step_ogcm_voronoi(
+                        og_g, sfc_g, mesh_g, tx_c.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g),
+                        z_c0.to(dev_g), z_c0.to(dev_g), z_c0.to(dev_g),
+                        dt=1800.0, enable_seaice_drift=False, step_bgc=False, enable_ws3_vertical_momentum=True,
+                    )
                 assert torch.isfinite(og_g.u_edge).all()
                 assert float((og_g.u_edge.cpu() - og_c.u_edge).abs().max().item()) < 5.0e-4, f"mode={gm} parity mismatch"
 
