@@ -75,6 +75,7 @@ enable_superparam = true
 crm_sfc_tiles = 4
 enable_2d_crm_cmt = false
 enable_crm_rk3_tracer_transport = true
+enable_crm_ws3_vertical_momentum = false
 enable_conv_cmt = true
 cmt_pg_factor = 0.4
 crm_orientation_mode = "shear"

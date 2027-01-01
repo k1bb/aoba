@@ -208,6 +208,21 @@ def get_fp16_fast_dynamics_default() -> bool:
     """Return module-level default for perturbation-form FP16 fast acoustic dynamics."""
     return bool(_ENABLE_FP16_FAST_DYNAMICS)
 
+
+_CRM_WS3_VERTICAL_MOMENTUM: bool = False
+
+
+def set_crm_ws3_vertical_momentum(enabled: bool) -> None:
+    """Select the vertical advection of CRM `u`, `v`: third-order Wicker-Skamarock (True) or first-order upwind (False)."""
+    global _CRM_WS3_VERTICAL_MOMENTUM
+    _CRM_WS3_VERTICAL_MOMENTUM = bool(enabled)
+
+
+def get_crm_ws3_vertical_momentum() -> bool:
+    """Return whether the CRM advects `u`, `v` vertically with the third-order scheme."""
+    return _CRM_WS3_VERTICAL_MOMENTUM
+
+
 _METAL_THOMAS_SRC = """
 #include <metal_stdlib>
 using namespace metal;
@@ -938,7 +953,8 @@ kernel void crm_stage_uv_flux(
     device float* tend_v_slow      [[buffer(20)]],
     constant ulong4& u_dim         [[buffer(21)]],  // [nz, n_col, ny, nx]
     constant ulong4& u_flg         [[buffer(22)]],  // [dz_cols, has_cor, k_sp0, 0]
-    constant float4& f_p           [[buffer(23)]],  // [dx, dy, 0, 0]
+    constant float4& f_p           [[buffer(23)]],  // [dx, dy, dtau, ws3_v]
+    device const float* dz_c          [[buffer(24)]],  // [nz, dz_cols]
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -1056,34 +1072,72 @@ kernel void crm_stage_uv_flux(
     float u_at_v = 0.5f * (u_v_left + u_v_right);
 
     float vadv_u = 0.0f;
+    float dzc_k = dz_c[k * dz_cols + col_dz];
     float vadv_v = 0.0f;
     float dtau_v = f_p.z;
-    if (k < nz - 1u) {
-        float dzw = dz_w_int[k * dz_cols + col_dz];
-        uint kp1 = (k + 1u) * M;
-        float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy * nx + ix_p1]);
-        float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy_p1 * nx + ix]);
-        if (w_ux < 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_u += (-w_ux / lim) * (u_s[kp1 + tid] - u0) / dzw;
+    if (f_p.w > 0.5f) {  // third-order Wicker-Skamarock faces (enable_crm_ws3_vertical_momentum)
+        if (k < nz - 1u) {
+            float dzw = dz_w_int[k * dz_cols + col_dz];
+            uint kp1 = (k + 1u) * M;
+            float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy_p1 * nx + ix]);
+            uint kp2 = min(k + 2u, nz - 1u) * M;
+            uint km1 = ((k > 0u) ? (k - 1u) : 0u) * M;
+            bool wide = (k > 0u) && (k + 2u < nz);
+            w_ux /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            w_vy /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            float u_n = u_s[kp1 + tid];
+            float v_n = v_s[kp1 + tid];
+            float u_f = wide ? ws3_face(u_s[km1 + tid], u0, u_n, u_s[kp2 + tid], w_ux) : 0.5f * (u0 + u_n);
+            float v_f = wide ? ws3_face(v_s[km1 + tid], v0, v_n, v_s[kp2 + tid], w_vy) : 0.5f * (v0 + v_n);
+            vadv_u -= w_ux * (u_f - u0) / dzc_k;
+            vadv_v -= w_vy * (v_f - v0) / dzc_k;
         }
-        if (w_vy < 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_v += (-w_vy / lim) * (v_s[kp1 + tid] - v0) / dzw;
+        if (k > 0u) {
+            float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+            uint km1 = (k - 1u) * M;
+            float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy_p1 * nx + ix]);
+            uint km2 = ((k > 1u) ? (k - 2u) : 0u) * M;
+            uint kp1 = min(k + 1u, nz - 1u) * M;
+            bool wide = (k > 1u) && (k + 1u < nz);
+            w_ux /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            w_vy /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            float u_p = u_s[km1 + tid];
+            float v_p = v_s[km1 + tid];
+            float u_f = wide ? ws3_face(u_s[km2 + tid], u_p, u0, u_s[kp1 + tid], w_ux) : 0.5f * (u_p + u0);
+            float v_f = wide ? ws3_face(v_s[km2 + tid], v_p, v0, v_s[kp1 + tid], w_vy) : 0.5f * (v_p + v0);
+            vadv_u += w_ux * (u_f - u0) / dzc_k;
+            vadv_v += w_vy * (v_f - v0) / dzc_k;
         }
-    }
-    if (k > 0u) {
-        float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
-        uint km1 = (k - 1u) * M;
-        float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy * nx + ix_p1]);
-        float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy_p1 * nx + ix]);
-        if (w_ux > 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, w_ux * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_u += (-w_ux / lim) * (u0 - u_s[km1 + tid]) / dzw;
+    } else {
+        if (k < nz - 1u) {
+            float dzw = dz_w_int[k * dz_cols + col_dz];
+            uint kp1 = (k + 1u) * M;
+            float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy_p1 * nx + ix]);
+            if (w_ux < 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_u += (-w_ux / lim) * (u_s[kp1 + tid] - u0) / dzw;
+            }
+            if (w_vy < 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_v += (-w_vy / lim) * (v_s[kp1 + tid] - v0) / dzw;
+            }
         }
-        if (w_vy > 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, w_vy * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_v += (-w_vy / lim) * (v0 - v_s[km1 + tid]) / dzw;
+        if (k > 0u) {
+            float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+            uint km1 = (k - 1u) * M;
+            float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy_p1 * nx + ix]);
+            if (w_ux > 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, w_ux * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_u += (-w_ux / lim) * (u0 - u_s[km1 + tid]) / dzw;
+            }
+            if (w_vy > 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, w_vy * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_v += (-w_vy / lim) * (v0 - v_s[km1 + tid]) / dzw;
+            }
         }
     }
 
@@ -1357,6 +1411,7 @@ kernel void crm_stage_uv_pack(
     constant ulong4& u_dim            [[buffer(20)]],
     constant ulong4& u_flg            [[buffer(21)]],
     constant float4& f_p              [[buffer(22)]],
+    device const float* dz_c          [[buffer(23)]],  // [nz, dz_cols]
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -1474,34 +1529,72 @@ kernel void crm_stage_uv_pack(
     float u_at_v = 0.5f * (u_v_left + u_v_right);
 
     float vadv_u = 0.0f;
+    float dzc_k = dz_c[k * dz_cols + col_dz];
     float vadv_v = 0.0f;
     float dtau_v = f_p.z;
-    if (k < nz - 1u) {
-        float dzw = dz_w_int[k * dz_cols + col_dz];
-        uint kp1 = (k + 1u) * M;
-        float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy * nx + ix_p1]);
-        float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy_p1 * nx + ix]);
-        if (w_ux < 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_u += (-w_ux / lim) * (u_s[kp1 + tid] - u0) / dzw;
+    if (f_p.w > 0.5f) {  // third-order Wicker-Skamarock faces (enable_crm_ws3_vertical_momentum)
+        if (k < nz - 1u) {
+            float dzw = dz_w_int[k * dz_cols + col_dz];
+            uint kp1 = (k + 1u) * M;
+            float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy_p1 * nx + ix]);
+            uint kp2 = min(k + 2u, nz - 1u) * M;
+            uint km1 = ((k > 0u) ? (k - 1u) : 0u) * M;
+            bool wide = (k > 0u) && (k + 2u < nz);
+            w_ux /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            w_vy /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            float u_n = u_s[kp1 + tid];
+            float v_n = v_s[kp1 + tid];
+            float u_f = wide ? ws3_face(u_s[km1 + tid], u0, u_n, u_s[kp2 + tid], w_ux) : 0.5f * (u0 + u_n);
+            float v_f = wide ? ws3_face(v_s[km1 + tid], v0, v_n, v_s[kp2 + tid], w_vy) : 0.5f * (v0 + v_n);
+            vadv_u -= w_ux * (u_f - u0) / dzc_k;
+            vadv_v -= w_vy * (v_f - v0) / dzc_k;
         }
-        if (w_vy < 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_v += (-w_vy / lim) * (v_s[kp1 + tid] - v0) / dzw;
+        if (k > 0u) {
+            float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+            uint km1 = (k - 1u) * M;
+            float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy_p1 * nx + ix]);
+            uint km2 = ((k > 1u) ? (k - 2u) : 0u) * M;
+            uint kp1 = min(k + 1u, nz - 1u) * M;
+            bool wide = (k > 1u) && (k + 1u < nz);
+            w_ux /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            w_vy /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            float u_p = u_s[km1 + tid];
+            float v_p = v_s[km1 + tid];
+            float u_f = wide ? ws3_face(u_s[km2 + tid], u_p, u0, u_s[kp1 + tid], w_ux) : 0.5f * (u_p + u0);
+            float v_f = wide ? ws3_face(v_s[km2 + tid], v_p, v0, v_s[kp1 + tid], w_vy) : 0.5f * (v_p + v0);
+            vadv_u += w_ux * (u_f - u0) / dzc_k;
+            vadv_v += w_vy * (v_f - v0) / dzc_k;
         }
-    }
-    if (k > 0u) {
-        float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
-        uint km1 = (k - 1u) * M;
-        float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy * nx + ix_p1]);
-        float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy_p1 * nx + ix]);
-        if (w_ux > 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, w_ux * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_u += (-w_ux / lim) * (u0 - u_s[km1 + tid]) / dzw;
+    } else {
+        if (k < nz - 1u) {
+            float dzw = dz_w_int[k * dz_cols + col_dz];
+            uint kp1 = (k + 1u) * M;
+            float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + col * stride_c + iy_p1 * nx + ix]);
+            if (w_ux < 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_u += (-w_ux / lim) * (u_s[kp1 + tid] - u0) / dzw;
+            }
+            if (w_vy < 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_v += (-w_vy / lim) * (v_s[kp1 + tid] - v0) / dzw;
+            }
         }
-        if (w_vy > 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, w_vy * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_v += (-w_vy / lim) * (v0 - v_s[km1 + tid]) / dzw;
+        if (k > 0u) {
+            float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+            uint km1 = (k - 1u) * M;
+            float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy * nx + ix_p1]);
+            float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + col * stride_c + iy_p1 * nx + ix]);
+            if (w_ux > 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, w_ux * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_u += (-w_ux / lim) * (u0 - u_s[km1 + tid]) / dzw;
+            }
+            if (w_vy > 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, w_vy * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_v += (-w_vy / lim) * (v0 - v_s[km1 + tid]) / dzw;
+            }
         }
     }
 
@@ -1907,7 +2000,8 @@ kernel void crm_stage_uv_tile16x8(
     device float* prep_scale          [[buffer(19)]], // [4, nz, n_col]
     constant ulong4& u_dim            [[buffer(20)]], // [nz, n_col, ny, nx]
     constant ulong4& u_flg            [[buffer(21)]], // [dz_cols, has_cor, k_sp0, (col_0<<16)|cur_b]
-    constant float4& f_p              [[buffer(22)]], // [dx, dy, dtau, 0]
+    constant float4& f_p              [[buffer(22)]], // [dx, dy, dtau, ws3_v]
+    device const float* dz_c          [[buffer(23)]],  // [nz, dz_cols]
     uint ltid  [[thread_position_in_threadgroup]],
     uint tg_id [[threadgroup_position_in_grid]])
 {
@@ -2067,33 +2161,71 @@ kernel void crm_stage_uv_tile16x8(
     uint tid_yp1 = col * stride_c + iy_p1 * nx + ix;
 
     float vadv_u = 0.0f;
+    float dzc_k = dz_c[k * dz_cols + col_dz];
     float vadv_v = 0.0f;
-    if (k < nz - 1u) {
-        float dzw = dz_w_int[k * dz_cols + col_dz];
-        uint kp1 = (k + 1u) * M;
-        float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + tid_xp1]);
-        float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + tid_yp1]);
-        if (w_ux < 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_u += (-w_ux / lim) * (u_s[kp1 + tid] - u0) / dzw;
+    if (f_p.w > 0.5f) {  // third-order Wicker-Skamarock faces (enable_crm_ws3_vertical_momentum)
+        if (k < nz - 1u) {
+            float dzw = dz_w_int[k * dz_cols + col_dz];
+            uint kp1 = (k + 1u) * M;
+            float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + tid_xp1]);
+            float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + tid_yp1]);
+            uint kp2 = min(k + 2u, nz - 1u) * M;
+            uint km1 = ((k > 0u) ? (k - 1u) : 0u) * M;
+            bool wide = (k > 0u) && (k + 2u < nz);
+            w_ux /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            w_vy /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            float u_n = u_s[kp1 + tid];
+            float v_n = v_s[kp1 + tid];
+            float u_f = wide ? ws3_face(u_s[km1 + tid], u0, u_n, u_s[kp2 + tid], w_ux) : 0.5f * (u0 + u_n);
+            float v_f = wide ? ws3_face(v_s[km1 + tid], v0, v_n, v_s[kp2 + tid], w_vy) : 0.5f * (v0 + v_n);
+            vadv_u -= w_ux * (u_f - u0) / dzc_k;
+            vadv_v -= w_vy * (v_f - v0) / dzc_k;
         }
-        if (w_vy < 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_v += (-w_vy / lim) * (v_s[kp1 + tid] - v0) / dzw;
+        if (k > 0u) {
+            float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+            uint km1 = (k - 1u) * M;
+            float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + tid_xp1]);
+            float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + tid_yp1]);
+            uint km2 = ((k > 1u) ? (k - 2u) : 0u) * M;
+            uint kp1 = min(k + 1u, nz - 1u) * M;
+            bool wide = (k > 1u) && (k + 1u < nz);
+            w_ux /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            w_vy /= (dtau_v > 0.0f) ? max(1.0f, fabs(w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+            float u_p = u_s[km1 + tid];
+            float v_p = v_s[km1 + tid];
+            float u_f = wide ? ws3_face(u_s[km2 + tid], u_p, u0, u_s[kp1 + tid], w_ux) : 0.5f * (u_p + u0);
+            float v_f = wide ? ws3_face(v_s[km2 + tid], v_p, v0, v_s[kp1 + tid], w_vy) : 0.5f * (v_p + v0);
+            vadv_u += w_ux * (u_f - u0) / dzc_k;
+            vadv_v += w_vy * (v_f - v0) / dzc_k;
         }
-    }
-    if (k > 0u) {
-        float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
-        uint km1 = (k - 1u) * M;
-        float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + tid_xp1]);
-        float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + tid_yp1]);
-        if (w_ux > 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, w_ux * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_u += (-w_ux / lim) * (u0 - u_s[km1 + tid]) / dzw;
+    } else {
+        if (k < nz - 1u) {
+            float dzw = dz_w_int[k * dz_cols + col_dz];
+            uint kp1 = (k + 1u) * M;
+            float w_ux = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + tid_xp1]);
+            float w_vy = 0.5f * (w_s[kp1 + tid] + w_s[kp1 + tid_yp1]);
+            if (w_ux < 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_ux) * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_u += (-w_ux / lim) * (u_s[kp1 + tid] - u0) / dzw;
+            }
+            if (w_vy < 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, (-w_vy) * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_v += (-w_vy / lim) * (v_s[kp1 + tid] - v0) / dzw;
+            }
         }
-        if (w_vy > 0.0f) {
-            float lim = (dtau_v > 0.0f) ? max(1.0f, w_vy * (dtau_v / 0.45f) / dzw) : 1.0f;
-            vadv_v += (-w_vy / lim) * (v0 - v_s[km1 + tid]) / dzw;
+        if (k > 0u) {
+            float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+            uint km1 = (k - 1u) * M;
+            float w_ux = 0.5f * (w_s[k * M + tid] + w_s[k * M + tid_xp1]);
+            float w_vy = 0.5f * (w_s[k * M + tid] + w_s[k * M + tid_yp1]);
+            if (w_ux > 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, w_ux * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_u += (-w_ux / lim) * (u0 - u_s[km1 + tid]) / dzw;
+            }
+            if (w_vy > 0.0f) {
+                float lim = (dtau_v > 0.0f) ? max(1.0f, w_vy * (dtau_v / 0.45f) / dzw) : 1.0f;
+                vadv_v += (-w_vy / lim) * (v0 - v_s[km1 + tid]) / dzw;
+            }
         }
     }
 
@@ -5670,6 +5802,7 @@ def run_crm_rk3_hevi_metal(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute the full 3-stage Split-Explicit Wicker-Skamarock RK3-HEVI step on GPU (Metal or CUDA)."""
     use_fp16_fast = _ENABLE_FP16_FAST_DYNAMICS if enable_fp16_fast is None else bool(enable_fp16_fast)
+    ws3_v = int(_CRM_WS3_VERTICAL_MOMENTUM)
     lib = _get_gpu_lib(rho0.device)
     assert lib is not None
 
@@ -5877,7 +6010,7 @@ def run_crm_rk3_hevi_metal(
                 ws["inv_dz_ver"] = dz_ver if dz_cols == 1 else -1
             if "sponge_cw" not in ws:
                 ws["sponge_cw"] = torch.cat([spc_c, spw_c], dim=0).contiguous()
-            u_fused0 = [nz, n_col, (int(has_cor) << 30) | (int(n_workers) << 16) | int(nx), (int(dz_cols) << 18) | (n_ac0 << 12) | (n_ac1 << 6) | n_ac2]
+            u_fused0 = [nz, n_col, (ws3_v << 31) | (int(has_cor) << 30) | (int(n_workers) << 16) | int(nx), (int(dz_cols) << 18) | (n_ac0 << 12) | (n_ac1 << 6) | n_ac2]
             f_fused1 = [float(dt_dyn), float(beta_hevi), float(gravity), float(max(int(n_sub_grp), 1))]
             k_fn = (
                 lib.crm_2d_rk3_smem_simd
@@ -5912,7 +6045,7 @@ def run_crm_rk3_hevi_metal(
             ws["stage_c0"], ws["stage_c1"], ws["stage_w0"], ws["stage_w1"]
         )
         Thm_ref_simd = ws.setdefault("Thm_ref", torch.empty_like(rho0_c))
-        u_prep = [nz, n_col, nx, dz_cols]
+        u_prep = [nz, n_col, nx, (ws3_v << 16) | dz_cols]
         n_grp = max(int(n_sub_grp), 1)
         cur_in = (rho0_c, Thm0_c, u0_c, v0_c, w0_c)
         dst_a = (rho_out, Thm_out, u_out, v_out, w_out)
@@ -6067,6 +6200,7 @@ def run_crm_rk3_hevi_metal(
         g_sz = (grp,)
         f_th4_3d = [float(p_ref), float(r_d), float(gamma_d), float(dx)]
         f_s0_1 = [float(dy), float(dt_dyn / 3.0), float(beta_hevi), float(gravity)]
+        u_tg_flg = [dz_cols, has_cor, k_sp0, ws3_v]
         f_prep_2 = [float(gravity), 0.0, 0.0, 0.0]
         ptr_a = rho_a.data_ptr()
         ptr_b = rho_b.data_ptr()
@@ -6098,7 +6232,7 @@ def run_crm_rk3_hevi_metal(
                         dst[0], dst[1], dst[2], dst[3], dst[4],
                         ql_c, du_s_c, dv_s_c, dw_s_c, tTh_c, prep_c0,
                         dzc_c, dzw_c, spc_c, spw_c, fcor_c,
-                        u_dim4, u_suv_flg,
+                        u_dim4, u_tg_flg,
                         f_th4_3d, f_s0_1,
                         threads=n_thr, group_size=g_sz,
                     )
@@ -6108,7 +6242,7 @@ def run_crm_rk3_hevi_metal(
                         rho_s, Thm_s, u_s, v_s, w_s, ql_c, du_s_c, dv_s_c, dw_s_c,
                         dzc_c, dzw_c, spc_c, spw_c, fcor_c,
                         prep_c0, prep_scale, prep_c1_f16, prep_w_f16, prep_w_trid, Thm_ref,
-                        u_dim4, u_suv_flg,
+                        u_dim4, u_tg_flg,
                         f_th4_3d,
                         [float(dy), float(dt_dyn), float(dt_ac), float(beta_hevi)],
                         f_prep_2,
@@ -6172,12 +6306,12 @@ def run_crm_rk3_hevi_metal(
                 else:
                     u_mean = dummy
                     v_mean = dummy
-                f_suv4_s = [float(dx), float(dy), float(dt_dyn), 0.0]
+                f_suv4_s = [float(dx), float(dy), float(dt_dyn), float(ws3_v)]
                 lib.crm_stage_uv_flux(
                     rho_s, rho_tot_s, thm_s, u_s, v_s, w_s, du_s_c, dv_s_c, u_mean, v_mean,
                     dzw_c, spc_c, fcor_c,
                     rho_x, rho_y, rtot_x_inv, rtot_y_inv, thm_x_eff, thm_y_eff, tend_u_slow, tend_v_slow,
-                    u_dim4, u_suv_flg, f_suv4_s, threads=total_pts,
+                    u_dim4, u_suv_flg, f_suv4_s, dzc_c, threads=total_pts,
                 )
                 f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
                 f_w_p1 = [float(dy), float(dt_dyn), 0.0, 0.0]
@@ -6364,7 +6498,7 @@ def run_crm_rk3_hevi_metal(
                 [float(p_ref), float(r_d), float(gamma_d), float(dx)],
                 [float(dy), float(dt_dyn), float(beta_hevi), float(gravity)],
                 [int(n_ac_stages[0]), int(n_ac_stages[1]), int(n_ac_stages[2]), int(n_grp)],
-                int(init_slot) | (0x100 if use_fp16_fast else 0),
+                int(init_slot) | (0x100 if use_fp16_fast else 0) | (0x200 if ws3_v else 0),
                 int(t_th[0] if isinstance(t_th, (tuple, list)) else t_th), int(gs_th),
                 int(t_uv[0] if isinstance(t_uv, (tuple, list)) else t_uv), int(gs_uv),
                 int(t_wh[0] if isinstance(t_wh, (tuple, list)) else t_wh), int(gs_wh),
@@ -6419,7 +6553,7 @@ def run_crm_rk3_hevi_metal(
                             u_mean_ws, v_mean_ws, dzw_c, spc_c, fcor_c,
                             uv_tot2, c_anom_h4, th_slow_h4, prep_scale,
                             u_dim4, [int(u_suv_flg[0]), int(u_suv_flg[1]), int(u_suv_flg[2]), (col_0 << 16) | cur_b],
-                            [float(dx), float(dy), float(dt_dyn), 0.0],
+                            [float(dx), float(dy), float(dt_dyn), float(ws3_v)], dzc_c,
                             threads=(nz * cur_b * tiles_uv * 128,), group_size=(128,),
                         )
                         lib.crm_stage_w_hevi_tile16x8(
@@ -6528,12 +6662,12 @@ def run_crm_rk3_hevi_metal(
                 else:
                     u_mean = dummy
                     v_mean = dummy
-                f_suv4_s = [float(dx), float(dy), float(dtau), 0.0]
+                f_suv4_s = [float(dx), float(dy), float(dtau), float(ws3_v)]
                 lib.crm_stage_uv_flux(
                     rho_st, rho_tot_s, thm_s, u_st, v_st, w_st, du_s_c, dv_s_c, u_mean, v_mean,
                     dzw_c, spc_c, fcor_c,
                     rho_x, rho_y, rtot_x_inv, rtot_y_inv, thm_x_eff, thm_y_eff, tend_u_slow, tend_v_slow,
-                    u_dim4, u_suv_flg, f_suv4_s, threads=total_pts,
+                    u_dim4, u_suv_flg, f_suv4_s, dzc_c, threads=total_pts,
                 )
                 f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
                 f_w_p1 = [float(dy), float(dtau), 0.0, 0.0]

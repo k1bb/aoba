@@ -489,6 +489,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "use_earth2014", "earth2014_dir", "earth2014_stride", "use_soil_texture", "soil_texture_dir", "enable_superparam", "crm_sfc_tiles",
     "enable_2d_crm_cmt",
     "enable_crm_rk3_tracer_transport",
+    "enable_crm_ws3_vertical_momentum",
     "enable_conv_cmt",
     "cmt_pg_factor",
     "crm_orientation_mode",

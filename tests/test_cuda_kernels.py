@@ -11,12 +11,14 @@ When executed on an NVIDIA CUDA host, also runs end-to-end native CUDA parity ch
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import shutil
 import subprocess
 import sysconfig
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -694,3 +696,70 @@ def test_ogcm_voronoi_and_waves_cuda_graph_capture_no_fallback() -> None:
         assert failed == [], f"CUDA Graph capture failed for: {failed}"
     assert torch.isfinite(model.atmos.theta_m).all()
     assert model.ogcm is not None and torch.isfinite(model.ogcm.temp).all()
+
+
+@pytest.mark.parametrize("ws3", [False, True])
+@pytest.mark.parametrize("nz", [24, 52])
+def test_2d_crm_kernels_match_torch_in_strong_shear(
+    host_cuda_sim: tuple[_HostCUDASimLib, list[KernelSpec]], monkeypatch: pytest.MonkeyPatch, nz: int, ws3: bool
+) -> None:
+    """All 2-D RK3-HEVI kernels advect u, v vertically like the PyTorch step, with first- and third-order differences."""
+    import aoba.kernels as K
+    from aoba import constants as C
+    from aoba.crm import step_crm_rk3_hevi
+
+    sim_lib, _ = host_cuda_sim
+    monkeypatch.setattr(K, "_CRM_WS3_VERTICAL_MOMENTUM", ws3)
+    torch.manual_seed(5)
+    n_col, nx = 4, 8
+    shape = (nz, n_col, 1, nx)
+    dz_c = (200.0 * 1.04 ** torch.arange(nz, dtype=torch.float32)).view(nz, 1, 1, 1)
+    dz_w = 0.5 * (dz_c[1:] + dz_c[:-1])
+    z = torch.cumsum(dz_c, 0) - 0.5 * dz_c
+    rho = 1.1 * torch.exp(-z / 9000.0) * (1.0 + 0.002 * torch.randn(shape))
+    thm = (300.0 + 0.004 * z) + 0.2 * torch.randn(shape)
+    u = 30.0 * torch.sin(z / 3000.0) + 2.0 * torch.randn(shape)
+    v = 15.0 * torch.cos(z / 2000.0) + 2.0 * torch.randn(shape)
+    w = torch.zeros(nz + 1, n_col, 1, nx)
+    w[1:-1] = 12.0 * torch.randn(nz - 1, n_col, 1, nx)
+    w[3, 0, 0, 2] = 30.0  # above the 0.45 Courant limit of the momentum advection
+    sgs = (torch.zeros(shape), torch.zeros(shape), torch.zeros_like(w), torch.zeros(shape))
+    sp_c = torch.cat([torch.zeros(nz - 4), torch.linspace(1e-4, 1e-3, 4)])
+    sp_w = torch.cat([torch.zeros(nz - 3), torch.linspace(1e-4, 1e-3, 4)])
+    q_n, q_p, dx, dt, beta = torch.full(shape, 0.004), torch.full(shape, 0.0005), 2000.0, 4.0, 0.6
+
+    crm = SimpleNamespace(rho_d=rho, u=u, v=v, w=w, theta_m=thm, q_n=q_n, q_p=q_p, dx=dx, dy=dx, f_coriolis=None)
+    vgrid = SimpleNamespace(crm_sponge_c=sp_c, crm_sponge_w=sp_w)
+    step_crm_rk3_hevi(crm, vgrid, dt, beta, z_c_col=z.view(nz, 1), dz_c_col=dz_c.view(nz, 1), sgs_in=sgs)
+    ref = (crm.rho_d, crm.rho_d * crm.theta_m, crm.u, crm.v, crm.w)
+    assert (crm.u - u).abs().max() > 1.0
+
+    def check(out: tuple[torch.Tensor, ...], name: str) -> None:
+        for got, want, tol, field in zip(out, ref, (2e-5, 5e-3, 1e-2, 1e-2, 5e-3), ("rho", "Thm", "u", "v", "w")):
+            assert (got - want).abs().max() < tol, f"{name} {field}: {float((got - want).abs().max()):.2e}"
+
+    # 1. Two-kernel split (`crm_2d_stage_prep_simd` + `crm_2d_fast_hevi_simd`)
+    monkeypatch.setattr(K, "_get_gpu_lib", lambda *_a, **_k: sim_lib)
+    dt_ac_max = 0.85 * dx / 350.0
+    out = K.run_crm_rk3_hevi_metal(
+        dt, beta, dt_ac_max, C.P_REF, C.R_D, C.GAMMA_D, C.GRAVITY, dx, dx,
+        rho, rho * thm, u, v, w, None, *sgs, dz_c, dz_w, sp_c, sp_w[1:-1], None, q_n=q_n, q_p=q_p,
+    )
+    check(out, "stage_prep")
+
+    # 2. Fused kernels, called as in `run_crm_rk3_hevi_metal`
+    n_ac = [max(1, math.ceil(tau / dt_ac_max)) for tau in (dt / 3.0, dt / 2.0, dt)]
+    n_tg = (n_col * nx + 31) // 32
+    for name in ("crm_2d_rk3_stage_fused_simd", "crm_2d_rk3_smem_simd" if nz <= 48 else "crm_2d_rk3_smem_simd_64"):
+        out = tuple(torch.empty_like(t) for t in (rho, thm, u, v, w))
+        bank = tuple(torch.empty_like(t) for t in out)
+        getattr(sim_lib, name)(
+            rho, rho * thm, u, v, w, *out, *bank, q_n, q_p, *sgs,
+            (1.0 / dz_c).view(nz, 1).contiguous(), (1.0 / dz_w).view(nz - 1, 1).contiguous(),
+            torch.cat([sp_c, sp_w[1:-1]]), torch.zeros(1),
+            torch.empty(n_tg, nz, 4, 32, 4), torch.empty(shape), torch.empty_like(w),
+            [nz, n_col, (int(ws3) << 31) | (n_tg << 16) | nx, (1 << 18) | (n_ac[0] << 12) | (n_ac[1] << 6) | n_ac[2]],
+            [C.P_REF, C.R_D, C.GAMMA_D, dx], [dt, beta, C.GRAVITY, 1.0],
+            threads=(n_tg * 32,), group_size=(32,),
+        )
+        check(out, name)

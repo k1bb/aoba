@@ -53,6 +53,7 @@ from aoba.kernels import (
     dispatch_crm_fct_pair_metal,
     dispatch_crm_post_dyn_pre_mynn_metal,
     dispatch_crm_post_mynn_pre_mp_metal,
+    get_crm_ws3_vertical_momentum,
     mean_2d,
     dispatch_crm_fct_quad_metal,
     dispatch_crm_sgs_metal,
@@ -610,6 +611,37 @@ def _upwind_vertical_advect(
     return out
 
 
+def _ws3_vertical_advect(
+    q: torch.Tensor,
+    w_int: torch.Tensor,
+    dz_c: torch.Tensor,
+    dz_w_int: torch.Tensor,
+    dtau: float = 0.0,
+) -> torch.Tensor:
+    """3rd-order Wicker-Skamarock (2002) upwind-biased vertical momentum advection.
+
+    Same flux-difference (advective) form as `_ws3_horizontal_advect`: a uniform `q` has zero tendency.
+    A first-order upwind `-w dq/dz` would mix the horizontal-mean wind with a numerical diffusivity of
+    `<|w|> dz / 2`, even where the mean `w` is zero.
+    The lowest and highest interior interfaces use the 2nd-order centered face value.
+    """
+    if dtau > 0.0:
+        w_eff = w_int / torch.clamp(torch.abs(w_int) * (dtau / 0.45) / dz_w_int, min=1.0)
+    else:
+        w_eff = w_int
+    q_f = 0.5 * (q[1:] + q[:-1])
+    if q.shape[0] >= 4:
+        qm, q0, q1, q2 = q[:-3], q[1:-2], q[2:-1], q[3:]
+        q_f[1:-1] = (
+            (-qm + 7.0 * q0 + 7.0 * q1 - q2)
+            + torch.sign(w_eff[1:-1]) * (q2 - 3.0 * q1 + 3.0 * q0 - qm)
+        ) / 12.0
+    out = torch.zeros_like(q)
+    out[:-1] -= w_eff * (q_f - q[:-1])
+    out[1:] += w_eff * (q_f - q[1:])
+    return out / dz_c
+
+
 def _crm_fast_acoustic_hevi_torch(
     n_ac: int,
     dt_ac: float,
@@ -919,7 +951,7 @@ def step_crm_rk3_hevi(
                 + 0.25 * torch.sign(v_s) * (thm_yp2 - 3.0 * thm_yp1 + 3.0 * thm_s - thm_ym1)
             ) / 12.0
 
-            # Stage-frozen Slow Tendencies (WS3 horizontal + upwind vertical momentum advection, Coriolis, SGS, Rayleigh sponge)
+            # Stage-frozen Slow Tendencies (WS3 horizontal + upwind or WS3 vertical momentum advection, Coriolis, SGS, Rayleigh sponge)
             u_s_im1 = torch.roll(u_s, 1, -1)
             v_s_jm1 = torch.roll(v_s, 1, -2)
             u_c = 0.5 * (u_s + u_s_im1)
@@ -932,8 +964,12 @@ def step_crm_rk3_hevi(
 
             w_ux = 0.5 * (w_s[1:-1] + torch.roll(w_s[1:-1], -1, -1))
             w_vy = 0.5 * (w_s[1:-1] + torch.roll(w_s[1:-1], -1, -2))
-            vadv_u = _upwind_vertical_advect(u_s, w_ux, dz_w_int, dtau=dt_dyn)
-            vadv_v = _upwind_vertical_advect(v_s, w_vy, dz_w_int, dtau=dt_dyn)
+            if get_crm_ws3_vertical_momentum():
+                vadv_u = _ws3_vertical_advect(u_s, w_ux, dz_c, dz_w_int, dtau=dt_dyn)
+                vadv_v = _ws3_vertical_advect(v_s, w_vy, dz_c, dz_w_int, dtau=dt_dyn)
+            else:
+                vadv_u = _upwind_vertical_advect(u_s, w_ux, dz_w_int, dtau=dt_dyn)
+                vadv_v = _upwind_vertical_advect(v_s, w_vy, dz_w_int, dtau=dt_dyn)
 
             if use_3d_pert_cor and f_col_3d is not None:
                 v_c_pert = v_c - mean_2d(v_c, keepdim=True)

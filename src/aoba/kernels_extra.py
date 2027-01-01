@@ -4252,7 +4252,7 @@ kernel void crm_2d_stage_prep_simd(
     device float4* stage_c1        [[buffer(15)]],  // [nz, M] (thm_x_eff, tend_u_sl, tend_v_sl, q_load)
     device float4* stage_w0        [[buffer(16)]],  // [nz-1, M] (rho_dw, rho_tot_w, thm_w, tend_w_sl)
     device float4* stage_w1        [[buffer(17)]],  // [nz-1, M] (dl, inv_den, c_star, 0)
-    constant ulong4& u_p0          [[buffer(18)]],  // [nz, n_col, nx, dz_cols]
+    constant ulong4& u_p0          [[buffer(18)]],  // [nz, n_col, nx, (ws3_v<<16)|dz_cols]
     constant float4& f_p0          [[buffer(19)]],  // [p_ref, r_d, gamma_d, dx]
     constant float4& f_p1          [[buffer(20)]],  // [dt_ac, beta_hevi, gravity, 0]
     device float* Thm_ref          [[buffer(21)]],
@@ -4262,7 +4262,8 @@ kernel void crm_2d_stage_prep_simd(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint dz_cols = uint(u_p0.w);
+    uint dz_cols = uint(u_p0.w) & 0xFFFFu;
+    bool ws3_v = ((uint(u_p0.w) >> 16u) & 1u) != 0u;  // enable_crm_ws3_vertical_momentum
 
     uint col = gid / nx;
     uint ix = gid - col * nx;
@@ -4309,6 +4310,7 @@ kernel void crm_2d_stage_prep_simd(
     float r_prev = 0.0f, q_prev = 0.0f, u_prev = 0.0f, v_prev = 0.0f;
     float thm_prev = 0.0f, rtot_prev = 0.0f, dp_prev = 0.0f, dz_prev = 1.0f;
     float w_ux_dn = 0.0f;
+    float wue_dn = 0.0f, wve_dn = 0.0f, uf_dn = 0.0f, vf_dn = 0.0f;
     float thw_prev_m = 0.0f;
     float c_prev = 0.0f;
 
@@ -4369,28 +4371,49 @@ kernel void crm_2d_stage_prep_simd(
         float w_ux_up = 0.0f;
         float vadv_u = 0.0f;
         float vadv_v = 0.0f;
-        if (k + 1u < nz) {
-            float dzw_up = dz_w_int[k * dz_cols + col_dz];
-            float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
-            w_ux_up = 0.5f * (w_cur + w_cur_xp1);
-            if (w_ux_up < 0.0f) {
-                float lim = (dtau_2d > 0.0f) ? max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) / dzw_up) : 1.0f;
-                vadv_u += (-w_ux_up / lim) * (u_next - u_cur) / dzw_up;
+        float wue_up = 0.0f, wve_up = 0.0f, uf_up = 0.0f, vf_up = 0.0f;
+        if (ws3_v) {
+            if (k + 1u < nz) {
+                float idzw_up = 1.0f / dz_w_int[k * dz_cols + col_dz];
+                float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
+                wue_up = 0.5f * (w_cur + w_cur_xp1);
+                wve_up = w_cur;
+                wue_up /= ((dtau_2d > 0.0f) ? max(1.0f, fabs(wue_up) * (dtau_2d / 0.45f) * idzw_up) : 1.0f);
+                wve_up /= ((dtau_2d > 0.0f) ? max(1.0f, fabs(wve_up) * (dtau_2d / 0.45f) * idzw_up) : 1.0f);
+                if (k > 0u && k + 2u < nz) {
+                    uf_up = ws3_face(u_prev, u_cur, u_next, u_s[(k + 2u) * M + tid], wue_up);
+                    vf_up = ws3_face(v_prev, v_cur, v_next, v_s[(k + 2u) * M + tid], wve_up);
+                } else {
+                    uf_up = 0.5f * (u_cur + u_next);
+                    vf_up = 0.5f * (v_cur + v_next);
+                }
             }
-            if (w_cur < 0.0f) {
-                float lim = (dtau_2d > 0.0f) ? max(1.0f, (-w_cur) * (dtau_2d / 0.45f) / dzw_up) : 1.0f;
-                vadv_v += (-w_cur / lim) * (v_next - v_cur) / dzw_up;
+            vadv_u = -(wue_up * (uf_up - u_cur) - wue_dn * (uf_dn - u_cur)) / dz_cur;
+            vadv_v = -(wve_up * (vf_up - v_cur) - wve_dn * (vf_dn - v_cur)) / dz_cur;
+        } else {
+            if (k + 1u < nz) {
+                float dzw_up = dz_w_int[k * dz_cols + col_dz];
+                float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
+                w_ux_up = 0.5f * (w_cur + w_cur_xp1);
+                if (w_ux_up < 0.0f) {
+                    float lim = (dtau_2d > 0.0f) ? max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) / dzw_up) : 1.0f;
+                    vadv_u += (-w_ux_up / lim) * (u_next - u_cur) / dzw_up;
+                }
+                if (w_cur < 0.0f) {
+                    float lim = (dtau_2d > 0.0f) ? max(1.0f, (-w_cur) * (dtau_2d / 0.45f) / dzw_up) : 1.0f;
+                    vadv_v += (-w_cur / lim) * (v_next - v_cur) / dzw_up;
+                }
             }
-        }
-        if (k > 0u) {
-            float dzw_dn = dz_w_int[(k - 1u) * dz_cols + col_dz];
-            if (w_ux_dn > 0.0f) {
-                float lim = (dtau_2d > 0.0f) ? max(1.0f, w_ux_dn * (dtau_2d / 0.45f) / dzw_dn) : 1.0f;
-                vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) / dzw_dn;
-            }
-            if (w_below > 0.0f) {
-                float lim = (dtau_2d > 0.0f) ? max(1.0f, w_below * (dtau_2d / 0.45f) / dzw_dn) : 1.0f;
-                vadv_v += (-w_below / lim) * (v_cur - v_prev) / dzw_dn;
+            if (k > 0u) {
+                float dzw_dn = dz_w_int[(k - 1u) * dz_cols + col_dz];
+                if (w_ux_dn > 0.0f) {
+                    float lim = (dtau_2d > 0.0f) ? max(1.0f, w_ux_dn * (dtau_2d / 0.45f) / dzw_dn) : 1.0f;
+                    vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) / dzw_dn;
+                }
+                if (w_below > 0.0f) {
+                    float lim = (dtau_2d > 0.0f) ? max(1.0f, w_below * (dtau_2d / 0.45f) / dzw_dn) : 1.0f;
+                    vadv_v += (-w_below / lim) * (v_cur - v_prev) / dzw_dn;
+                }
             }
         }
 
@@ -4474,6 +4497,7 @@ kernel void crm_2d_stage_prep_simd(
         r_prev = r_cur; q_prev = q_cur; u_prev = u_cur; v_prev = v_cur;
         thm_prev = thm_cur; rtot_prev = rtot_cur; dp_prev = dp_cur; dz_prev = dz_cur;
         w_ux_dn = w_ux_up;
+        wue_dn = wue_up; wve_dn = wve_up; uf_dn = uf_up; vf_dn = vf_up;
 
         r_cur = r_next; T_cur = T_next; q_cur = q_next; u_cur = u_next; v_cur = v_next;
         thm_cur = thm_next; dp_cur = dp_next; ap_cur = ap_next; rtot_cur = rtot_next; dz_cur = dz_next;
@@ -4723,7 +4747,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
     device float4* stage_buf       [[buffer(25)]],  // [n_tg, nz, 4, 64] block-contiguous
     device float* fx_acc           [[buffer(26)]],
     device float* fz_acc           [[buffer(27)]],
-    constant ulong4& u_p0          [[buffer(28)]],  // [nz, n_col, (has_fcor<<30)|(n_workers<<16)|nx, (dz_cols<<18)|(n_ac0<<12)|(n_ac1<<6)|n_ac2]
+    constant ulong4& u_p0          [[buffer(28)]],  // [nz, n_col, (ws3_v<<31)|(has_fcor<<30)|(n_workers<<16)|nx, (dz_cols<<18)|(n_ac0<<12)|(n_ac1<<6)|n_ac2]
     constant float4& f_p0          [[buffer(29)]],  // [p_ref, r_d, gamma_d, dx]
     constant float4& f_p1          [[buffer(30)]],  // [dt_dyn, beta_hevi, gravity, n_sub_grp_f]
     uint lid                       [[thread_position_in_threadgroup]],
@@ -4736,6 +4760,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
     uint nx = nx_pk & 0xFFFFu;
     uint n_workers_in = (nx_pk >> 16u) & 0x3FFFu;
     bool has_fcor = ((nx_pk >> 30u) & 1u) != 0u;
+    bool ws3_v = (nx_pk >> 31u) != 0u;  // enable_crm_ws3_vertical_momentum
     uint dz_cols = uint(u_p0.w >> 18u);
     uint pk = uint(u_p0.w & 0x3FFFFu);
     uint n_sub_grp = uint(f_p1.w + 0.5f);
@@ -4834,6 +4859,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
             float r_prev = 0.0f, T_prev = 0.0f, q_prev = 0.0f, u_prev = 0.0f, v_prev = 0.0f;
             float thm_prev = 0.0f, rtot_prev = 0.0f, dp_prev = 0.0f, inv_dz_prev = 1.0f;
             float w_ux_dn = 0.0f;
+            float wue_dn = 0.0f, wve_dn = 0.0f, uf_dn = 0.0f, vf_dn = 0.0f;
             float thw_prev_m = 0.0f;
             float c_prev = 0.0f;
             float v_new_prev = 0.0f;
@@ -4903,28 +4929,49 @@ kernel void crm_2d_rk3_stage_fused_simd(
                 float w_ux_up = 0.0f;
                 float vadv_u = 0.0f;
                 float vadv_v = 0.0f;
-                if (k + 1u < nz) {
-                    float idzw_up = inv_dz_w[k * dz_cols + col_dz];
-                    float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
-                    w_ux_up = 0.5f * (w_cur + w_cur_xp1);
-                    if (w_ux_up < 0.0f) {
-                        float lim = max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) * idzw_up);
-                        vadv_u += (-w_ux_up / lim) * (u_next - u_cur) * idzw_up;
+                float wue_up = 0.0f, wve_up = 0.0f, uf_up = 0.0f, vf_up = 0.0f;
+                if (ws3_v) {
+                    if (k + 1u < nz) {
+                        float idzw_up = inv_dz_w[k * dz_cols + col_dz];
+                        float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
+                        wue_up = 0.5f * (w_cur + w_cur_xp1);
+                        wve_up = w_cur;
+                        wue_up /= max(1.0f, fabs(wue_up) * (dtau_2d / 0.45f) * idzw_up);
+                        wve_up /= max(1.0f, fabs(wve_up) * (dtau_2d / 0.45f) * idzw_up);
+                        if (k > 0u && k + 2u < nz) {
+                            uf_up = ws3_face(u_prev, u_cur, u_next, ((stg == 0u) ? u_base[(k + 2u) * M + tid] : u_loc[k + 2u]), wue_up);
+                            vf_up = ws3_face(v_prev, v_cur, v_next, v_in[(k + 2u) * M + tid], wve_up);
+                        } else {
+                            uf_up = 0.5f * (u_cur + u_next);
+                            vf_up = 0.5f * (v_cur + v_next);
+                        }
                     }
-                    if (w_cur < 0.0f) {
-                        float lim = max(1.0f, (-w_cur) * (dtau_2d / 0.45f) * idzw_up);
-                        vadv_v += (-w_cur / lim) * (v_next - v_cur) * idzw_up;
+                    vadv_u = -(wue_up * (uf_up - u_cur) - wue_dn * (uf_dn - u_cur)) * inv_dz_cur;
+                    vadv_v = -(wve_up * (vf_up - v_cur) - wve_dn * (vf_dn - v_cur)) * inv_dz_cur;
+                } else {
+                    if (k + 1u < nz) {
+                        float idzw_up = inv_dz_w[k * dz_cols + col_dz];
+                        float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
+                        w_ux_up = 0.5f * (w_cur + w_cur_xp1);
+                        if (w_ux_up < 0.0f) {
+                            float lim = max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) * idzw_up);
+                            vadv_u += (-w_ux_up / lim) * (u_next - u_cur) * idzw_up;
+                        }
+                        if (w_cur < 0.0f) {
+                            float lim = max(1.0f, (-w_cur) * (dtau_2d / 0.45f) * idzw_up);
+                            vadv_v += (-w_cur / lim) * (v_next - v_cur) * idzw_up;
+                        }
                     }
-                }
-                if (k > 0u) {
-                    float idzw_dn = inv_dz_w[(k - 1u) * dz_cols + col_dz];
-                    if (w_ux_dn > 0.0f) {
-                        float lim = max(1.0f, w_ux_dn * (dtau_2d / 0.45f) * idzw_dn);
-                        vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) * idzw_dn;
-                    }
-                    if (w_below > 0.0f) {
-                        float lim = max(1.0f, w_below * (dtau_2d / 0.45f) * idzw_dn);
-                        vadv_v += (-w_below / lim) * (v_cur - v_prev) * idzw_dn;
+                    if (k > 0u) {
+                        float idzw_dn = inv_dz_w[(k - 1u) * dz_cols + col_dz];
+                        if (w_ux_dn > 0.0f) {
+                            float lim = max(1.0f, w_ux_dn * (dtau_2d / 0.45f) * idzw_dn);
+                            vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) * idzw_dn;
+                        }
+                        if (w_below > 0.0f) {
+                            float lim = max(1.0f, w_below * (dtau_2d / 0.45f) * idzw_dn);
+                            vadv_v += (-w_below / lim) * (v_cur - v_prev) * idzw_dn;
+                        }
                     }
                 }
 
@@ -5089,6 +5136,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                 r_prev = r_cur; T_prev = T_cur; q_prev = q_cur; u_prev = u_cur; v_prev = v_cur;
                 thm_prev = thm_cur; rtot_prev = rtot_cur; dp_prev = dp_cur; inv_dz_prev = inv_dz_cur;
                 w_ux_dn = w_ux_up;
+                wue_dn = wue_up; wve_dn = wve_up; uf_dn = uf_up; vf_dn = vf_up;
 
                 r_cur = r_next; T_cur = T_next; q_cur = q_next; u_cur = u_next; v_cur = v_next;
                 thm_cur = thm_next; dp_cur = dp_next; ap_cur = ap_next; rtot_cur = rtot_next; inv_dz_cur = inv_dz_next;
@@ -5282,6 +5330,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
     uint nx = nx_pk & 0xFFFFu; \
     uint n_workers_in = (nx_pk >> 16u) & 0x3FFFu; \
     bool has_fcor = ((nx_pk >> 30u) & 1u) != 0u; \
+    bool ws3_v = (nx_pk >> 31u) != 0u; \
     uint dz_cols = uint(u_p0.w >> 18u); \
     uint pk = uint(u_p0.w & 0x3FFFFu); \
     uint n_sub_grp = uint(f_p1.w + 0.5f); \
@@ -5355,6 +5404,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
             float r_prev = 0.0f, T_prev = 0.0f, q_prev = 0.0f, u_prev = 0.0f, v_prev = 0.0f; \
             float thm_prev = 0.0f, rtot_prev = 0.0f, dp_prev = 0.0f, inv_dz_prev = 1.0f; \
             float w_ux_dn = 0.0f; \
+            float wue_dn = 0.0f, wve_dn = 0.0f, uf_dn = 0.0f, vf_dn = 0.0f; \
             float thw_prev_m = 0.0f; \
             float c_prev = 0.0f; \
             float v_new_prev = 0.0f; \
@@ -5407,28 +5457,49 @@ kernel void crm_2d_rk3_stage_fused_simd(
                 float w_ux_up = 0.0f; \
                 float vadv_u = 0.0f; \
                 float vadv_v = 0.0f; \
-                if (k + 1u < nz) { \
-                    float idzw_up = inv_dz_w[k * dz_cols + col_dz]; \
-                    float w_cur_xp1 = simd_shuffle(w_cur, l_xp1); \
-                    w_ux_up = 0.5f * (w_cur + w_cur_xp1); \
-                    if (w_ux_up < 0.0f) { \
-                        float lim = max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) * idzw_up); \
-                        vadv_u += (-w_ux_up / lim) * (u_next - u_cur) * idzw_up; \
+                float wue_up = 0.0f, wve_up = 0.0f, uf_up = 0.0f, vf_up = 0.0f; \
+                if (ws3_v) { \
+                    if (k + 1u < nz) { \
+                        float idzw_up = inv_dz_w[k * dz_cols + col_dz]; \
+                        float w_cur_xp1 = simd_shuffle(w_cur, l_xp1); \
+                        wue_up = 0.5f * (w_cur + w_cur_xp1); \
+                        wve_up = w_cur; \
+                        wue_up /= max(1.0f, fabs(wue_up) * (dtau_2d / 0.45f) * idzw_up); \
+                        wve_up /= max(1.0f, fabs(wve_up) * (dtau_2d / 0.45f) * idzw_up); \
+                        if (k > 0u && k + 2u < nz) { \
+                            uf_up = ws3_face(u_prev, u_cur, u_next, ((stg == 0u) ? u_base[(k + 2u) * M + tid] : u_loc_s[(k + 2u) * 32u + lid]), wue_up); \
+                            vf_up = ws3_face(v_prev, v_cur, v_next, v_in[(k + 2u) * M + tid], wve_up); \
+                        } else { \
+                            uf_up = 0.5f * (u_cur + u_next); \
+                            vf_up = 0.5f * (v_cur + v_next); \
+                        } \
                     } \
-                    if (w_cur < 0.0f) { \
-                        float lim = max(1.0f, (-w_cur) * (dtau_2d / 0.45f) * idzw_up); \
-                        vadv_v += (-w_cur / lim) * (v_next - v_cur) * idzw_up; \
+                    vadv_u = -(wue_up * (uf_up - u_cur) - wue_dn * (uf_dn - u_cur)) * inv_dz_cur; \
+                    vadv_v = -(wve_up * (vf_up - v_cur) - wve_dn * (vf_dn - v_cur)) * inv_dz_cur; \
+                } else { \
+                    if (k + 1u < nz) { \
+                        float idzw_up = inv_dz_w[k * dz_cols + col_dz]; \
+                        float w_cur_xp1 = simd_shuffle(w_cur, l_xp1); \
+                        w_ux_up = 0.5f * (w_cur + w_cur_xp1); \
+                        if (w_ux_up < 0.0f) { \
+                            float lim = max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) * idzw_up); \
+                            vadv_u += (-w_ux_up / lim) * (u_next - u_cur) * idzw_up; \
+                        } \
+                        if (w_cur < 0.0f) { \
+                            float lim = max(1.0f, (-w_cur) * (dtau_2d / 0.45f) * idzw_up); \
+                            vadv_v += (-w_cur / lim) * (v_next - v_cur) * idzw_up; \
+                        } \
                     } \
-                } \
-                if (k > 0u) { \
-                    float idzw_dn = inv_dz_w[(k - 1u) * dz_cols + col_dz]; \
-                    if (w_ux_dn > 0.0f) { \
-                        float lim = max(1.0f, w_ux_dn * (dtau_2d / 0.45f) * idzw_dn); \
-                        vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) * idzw_dn; \
-                    } \
-                    if (w_below > 0.0f) { \
-                        float lim = max(1.0f, w_below * (dtau_2d / 0.45f) * idzw_dn); \
-                        vadv_v += (-w_below / lim) * (v_cur - v_prev) * idzw_dn; \
+                    if (k > 0u) { \
+                        float idzw_dn = inv_dz_w[(k - 1u) * dz_cols + col_dz]; \
+                        if (w_ux_dn > 0.0f) { \
+                            float lim = max(1.0f, w_ux_dn * (dtau_2d / 0.45f) * idzw_dn); \
+                            vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) * idzw_dn; \
+                        } \
+                        if (w_below > 0.0f) { \
+                            float lim = max(1.0f, w_below * (dtau_2d / 0.45f) * idzw_dn); \
+                            vadv_v += (-w_below / lim) * (v_cur - v_prev) * idzw_dn; \
+                        } \
                     } \
                 } \
                 float sp = sponge_cw[k]; \
@@ -5563,6 +5634,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                 r_prev = r_cur; T_prev = T_cur; q_prev = q_cur; u_prev = u_cur; v_prev = v_cur; \
                 thm_prev = thm_cur; rtot_prev = rtot_cur; dp_prev = dp_cur; inv_dz_prev = inv_dz_cur; \
                 w_ux_dn = w_ux_up; \
+                wue_dn = wue_up; wve_dn = wve_up; uf_dn = uf_up; vf_dn = vf_up; \
                 r_cur = r_next; T_cur = T_next; q_cur = q_next; u_cur = u_next; v_cur = v_next; \
                 thm_cur = thm_next; dp_cur = dp_next; ap_cur = ap_next; rtot_cur = rtot_next; inv_dz_cur = inv_dz_next; \
                 w_prev2 = w_below; \
@@ -11762,7 +11834,7 @@ kernel void crm_3d_stage_prep_tg(
     device float* prep_w_trid      [[buffer(18)]], // [4, nz-1, M]: tend_w_slow, dl, diag, du (fp32)
     device float* Thm_ref          [[buffer(19)]],
     constant ulong4& u_p0          [[buffer(20)]], // [nz, n_col, ny, nx]
-    constant ulong4& u_p1          [[buffer(21)]], // [dz_cols, has_cor, k_sp0, 0]
+    constant ulong4& u_p1          [[buffer(21)]], // [dz_cols, has_cor, k_sp0, ws3_v]
     constant float4& f_p0          [[buffer(22)]], // [p_ref, r_d, gamma_d, dx]
     constant float4& f_p1          [[buffer(23)]], // [dy, dtau, dt_ac, beta_hevi]
     constant float4& f_p2          [[buffer(24)]], // [gravity, 0, 0, 0]
@@ -11776,6 +11848,7 @@ kernel void crm_3d_stage_prep_tg(
     ulong dz_cols_u = u_p1.x;
     uint has_cor = uint(u_p1.y);
     uint k_sp0 = uint(u_p1.z);
+    bool ws3_v = (u_p1.w != 0ul);  // enable_crm_ws3_vertical_momentum
     uint stride_c = ny * nx;
     if (col >= n_col || nz < 2u || stride_c > 1600u) return;
 
@@ -11838,6 +11911,8 @@ kernel void crm_3d_stage_prep_tg(
 
     float w_ux_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float w_vy_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float uwf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vwf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float uf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float thw_prev_m[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float c_prev[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     uint n_int = nz - 1u;
@@ -12154,23 +12229,40 @@ kernel void crm_3d_stage_prep_tg(
                     thw_prev_m[p] = thw;
 
                     float vadv_u = 0.0f, vadv_v = 0.0f;
-                    if (w_ux_up < 0.0f) {
-                        float lim = (dtau > 0.0f) ? max(1.0f, (-w_ux_up) * (dtau / 0.45f) / dz_wm) : 1.0f;
-                        vadv_u += (-w_ux_up / lim) * (u_next - u_c) / dz_wm;
-                    }
-                    if (w_vy_up < 0.0f) {
-                        float lim = (dtau > 0.0f) ? max(1.0f, (-w_vy_up) * (dtau / 0.45f) / dz_wm) : 1.0f;
-                        vadv_v += (-w_vy_up / lim) * (v_next - v_c) / dz_wm;
-                    }
-                    if (k > 0u) {
-                        float dzw_dn = dz_w_int[ulong(k - 1u) * dz_cols_u + col_dz_u];
-                        if (w_ux_dn[p] > 0.0f) {
-                            float lim = (dtau > 0.0f) ? max(1.0f, w_ux_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
-                            vadv_u += (-w_ux_dn[p] / lim) * (u_c - u_s[idx - M_u]) / dzw_dn;
+                    if (ws3_v) {
+                        float wue = w_ux_up / (((dtau) > 0.0f) ? max(1.0f, fabs(w_ux_up) * (dtau / 0.45f) / dz_wm) : 1.0f);
+                        float fu = (k > 0u && k + 2u < nz)
+                            ? ws3_face(u_s[idx - M_u], u_c, u_next, u_s[idx + 2ul * M_u], wue)
+                            : 0.5f * (u_c + u_next);
+                        vadv_u = -(wue * (fu - u_c) - uwf_dn[p] * (uf_dn[p] - u_c)) / dz_c[ulong(k) * dz_cols_u + col_dz_u];
+                        uwf_dn[p] = wue;
+                        uf_dn[p] = fu;
+                        float wve = w_vy_up / (((dtau) > 0.0f) ? max(1.0f, fabs(w_vy_up) * (dtau / 0.45f) / dz_wm) : 1.0f);
+                        float fv = (k > 0u && k + 2u < nz)
+                            ? ws3_face(v_s[idx - M_u], v_c, v_next, v_s[idx + 2ul * M_u], wve)
+                            : 0.5f * (v_c + v_next);
+                        vadv_v = -(wve * (fv - v_c) - vwf_dn[p] * (vf_dn[p] - v_c)) / dz_c[ulong(k) * dz_cols_u + col_dz_u];
+                        vwf_dn[p] = wve;
+                        vf_dn[p] = fv;
+                    } else {
+                        if (w_ux_up < 0.0f) {
+                            float lim = (dtau > 0.0f) ? max(1.0f, (-w_ux_up) * (dtau / 0.45f) / dz_wm) : 1.0f;
+                            vadv_u += (-w_ux_up / lim) * (u_next - u_c) / dz_wm;
                         }
-                        if (w_vy_dn[p] > 0.0f) {
-                            float lim = (dtau > 0.0f) ? max(1.0f, w_vy_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
-                            vadv_v += (-w_vy_dn[p] / lim) * (v_c - v_s[idx - M_u]) / dzw_dn;
+                        if (w_vy_up < 0.0f) {
+                            float lim = (dtau > 0.0f) ? max(1.0f, (-w_vy_up) * (dtau / 0.45f) / dz_wm) : 1.0f;
+                            vadv_v += (-w_vy_up / lim) * (v_next - v_c) / dz_wm;
+                        }
+                        if (k > 0u) {
+                            float dzw_dn = dz_w_int[ulong(k - 1u) * dz_cols_u + col_dz_u];
+                            if (w_ux_dn[p] > 0.0f) {
+                                float lim = (dtau > 0.0f) ? max(1.0f, w_ux_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                                vadv_u += (-w_ux_dn[p] / lim) * (u_c - u_s[idx - M_u]) / dzw_dn;
+                            }
+                            if (w_vy_dn[p] > 0.0f) {
+                                float lim = (dtau > 0.0f) ? max(1.0f, w_vy_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                                vadv_v += (-w_vy_dn[p] / lim) * (v_c - v_s[idx - M_u]) / dzw_dn;
+                            }
                         }
                     }
 
@@ -12197,13 +12289,18 @@ kernel void crm_3d_stage_prep_tg(
                     float u_c = u_s[idx];
                     float v_c = v_s[idx];
                     float vadv_u = 0.0f, vadv_v = 0.0f;
-                    if (w_ux_dn[p] > 0.0f) {
-                        float lim = (dtau > 0.0f) ? max(1.0f, w_ux_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
-                        vadv_u = (-w_ux_dn[p] / lim) * (u_c - u_s[idx - M_u]) / dzw_dn;
-                    }
-                    if (w_vy_dn[p] > 0.0f) {
-                        float lim = (dtau > 0.0f) ? max(1.0f, w_vy_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
-                        vadv_v = (-w_vy_dn[p] / lim) * (v_c - v_s[idx - M_u]) / dzw_dn;
+                    if (ws3_v) {
+                        vadv_u = uwf_dn[p] * (uf_dn[p] - u_c) / dz_c[ulong(k) * dz_cols_u + col_dz_u];
+                        vadv_v = vwf_dn[p] * (vf_dn[p] - v_c) / dz_c[ulong(k) * dz_cols_u + col_dz_u];
+                    } else {
+                        if (w_ux_dn[p] > 0.0f) {
+                            float lim = (dtau > 0.0f) ? max(1.0f, w_ux_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                            vadv_u = (-w_ux_dn[p] / lim) * (u_c - u_s[idx - M_u]) / dzw_dn;
+                        }
+                        if (w_vy_dn[p] > 0.0f) {
+                            float lim = (dtau > 0.0f) ? max(1.0f, w_vy_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                            vadv_v = (-w_vy_dn[p] / lim) * (v_c - v_s[idx - M_u]) / dzw_dn;
+                        }
                     }
                     float damp_u = (sp > 0.0f) ? (sp * (u_c - um_k)) : 0.0f;
                     float damp_v = (sp > 0.0f) ? (sp * (v_c - vm_k)) : 0.0f;
@@ -12619,7 +12716,7 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
     device const float* sponge_w      [[buffer(19)]],
     device const float* f_cor         [[buffer(20)]],
     constant ulong4& u_p0             [[buffer(21)]], // [nz, n_col, ny, nx]
-    constant ulong4& u_p1             [[buffer(22)]], // [dz_cols, has_cor, k_sp0, 0]
+    constant ulong4& u_p1             [[buffer(22)]], // [dz_cols, has_cor, k_sp0, ws3_v]
     constant float4& f_p0             [[buffer(23)]], // [p_ref, r_d, gamma_d, dx]
     constant float4& f_p1             [[buffer(24)]], // [dy, dt_ac, beta_hevi, gravity]
     uint lid                          [[thread_position_in_threadgroup]],
@@ -12632,6 +12729,7 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
     ulong dz_cols_u = u_p1.x;
     uint has_cor = uint(u_p1.y);
     uint k_sp0 = uint(u_p1.z);
+    bool ws3_v = (u_p1.w != 0ul);  // enable_crm_ws3_vertical_momentum
     uint stride_c = ny * nx;
     if (col >= n_col || K < 2u || K > 64u || stride_c > 1600u) return;
 
@@ -12670,6 +12768,8 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
     float r_prev[4], q_prev[4], dp_prev[4], p_prev[4], rt_prev[4];
     float thm_km[4], thm_k[4];
     float w_ux_dn[4], w_vy_dn[4], u_prev[4], v_prev[4];
+    float uwf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vwf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float uf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vf_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float adv_w_h_um[4], thw_prev_m[4], c_prev_tr[4], d_prev_tr[4];
 
     #pragma unroll
@@ -12937,22 +13037,39 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
                     );
 
                     float vadv_u = 0.0f, vadv_v = 0.0f;
-                    if (w_ux_up < 0.0f) {
-                        float lim = (dt_ac > 0.0f) ? max(1.0f, (-w_ux_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f;
-                        vadv_u += (-w_ux_up / lim) * (u_next - u_c) / dz_wu;
-                    }
-                    if (w_vy_up < 0.0f) {
-                        float lim = (dt_ac > 0.0f) ? max(1.0f, (-w_vy_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f;
-                        vadv_v += (-w_vy_up / lim) * (v_next - v_c) / dz_wu;
-                    }
-                    if (k > 0u) {
-                        if (w_ux_dn[p] > 0.0f) {
-                            float lim = (dt_ac > 0.0f) ? max(1.0f, w_ux_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
-                            vadv_u += (-w_ux_dn[p] / lim) * (u_c - u_prev[p]) / dz_wd;
+                    if (ws3_v) {
+                        float wue = w_ux_up / (((dt_ac) > 0.0f) ? max(1.0f, fabs(w_ux_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f);
+                        float fu = (k > 0u && k + 2u < K)
+                            ? ws3_face(u0[idx - M_u], u_c, u_next, u0[idx + 2ul * M_u], wue)
+                            : 0.5f * (u_c + u_next);
+                        vadv_u = -(wue * (fu - u_c) - uwf_dn[p] * (uf_dn[p] - u_c)) / dz_val;
+                        uwf_dn[p] = wue;
+                        uf_dn[p] = fu;
+                        float wve = w_vy_up / (((dt_ac) > 0.0f) ? max(1.0f, fabs(w_vy_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f);
+                        float fv = (k > 0u && k + 2u < K)
+                            ? ws3_face(v0[idx - M_u], v_c, v_next, v0[idx + 2ul * M_u], wve)
+                            : 0.5f * (v_c + v_next);
+                        vadv_v = -(wve * (fv - v_c) - vwf_dn[p] * (vf_dn[p] - v_c)) / dz_val;
+                        vwf_dn[p] = wve;
+                        vf_dn[p] = fv;
+                    } else {
+                        if (w_ux_up < 0.0f) {
+                            float lim = (dt_ac > 0.0f) ? max(1.0f, (-w_ux_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f;
+                            vadv_u += (-w_ux_up / lim) * (u_next - u_c) / dz_wu;
                         }
-                        if (w_vy_dn[p] > 0.0f) {
-                            float lim = (dt_ac > 0.0f) ? max(1.0f, w_vy_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
-                            vadv_v += (-w_vy_dn[p] / lim) * (v_c - v_prev[p]) / dz_wd;
+                        if (w_vy_up < 0.0f) {
+                            float lim = (dt_ac > 0.0f) ? max(1.0f, (-w_vy_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f;
+                            vadv_v += (-w_vy_up / lim) * (v_next - v_c) / dz_wu;
+                        }
+                        if (k > 0u) {
+                            if (w_ux_dn[p] > 0.0f) {
+                                float lim = (dt_ac > 0.0f) ? max(1.0f, w_ux_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                                vadv_u += (-w_ux_dn[p] / lim) * (u_c - u_prev[p]) / dz_wd;
+                            }
+                            if (w_vy_dn[p] > 0.0f) {
+                                float lim = (dt_ac > 0.0f) ? max(1.0f, w_vy_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                                vadv_v += (-w_vy_dn[p] / lim) * (v_c - v_prev[p]) / dz_wd;
+                            }
                         }
                     }
 
@@ -12982,13 +13099,18 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
                     float u_c = uc_p[p];
                     float v_c = vc_p[p];
                     float vadv_u = 0.0f, vadv_v = 0.0f;
-                    if (w_ux_dn[p] > 0.0f) {
-                        float lim = (dt_ac > 0.0f) ? max(1.0f, w_ux_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
-                        vadv_u = (-w_ux_dn[p] / lim) * (u_c - u_prev[p]) / dz_wd;
-                    }
-                    if (w_vy_dn[p] > 0.0f) {
-                        float lim = (dt_ac > 0.0f) ? max(1.0f, w_vy_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
-                        vadv_v = (-w_vy_dn[p] / lim) * (v_c - v_prev[p]) / dz_wd;
+                    if (ws3_v) {
+                        vadv_u = uwf_dn[p] * (uf_dn[p] - u_c) / dz_val;
+                        vadv_v = vwf_dn[p] * (vf_dn[p] - v_c) / dz_val;
+                    } else {
+                        if (w_ux_dn[p] > 0.0f) {
+                            float lim = (dt_ac > 0.0f) ? max(1.0f, w_ux_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                            vadv_u = (-w_ux_dn[p] / lim) * (u_c - u_prev[p]) / dz_wd;
+                        }
+                        if (w_vy_dn[p] > 0.0f) {
+                            float lim = (dt_ac > 0.0f) ? max(1.0f, w_vy_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                            vadv_v = (-w_vy_dn[p] / lim) * (v_c - v_prev[p]) / dz_wd;
+                        }
                     }
                     float damp_u = (sp > 0.0f) ? (sp * (u_c - um_k)) : 0.0f;
                     float damp_v = (sp > 0.0f) ? (sp * (v_c - vm_k)) : 0.0f;
