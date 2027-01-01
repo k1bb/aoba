@@ -680,6 +680,8 @@ def test_ogcm_voronoi_and_waves_cuda_graph_capture_no_fallback() -> None:
         enable_ocean_o2_omz=True,
         enable_seaice_evp_itd=True,
         enable_wave_coupling=True,
+        enable_crm_self_distill=False,
+        enable_rad_self_distill=False,
         use_earth2014=False,
     )
     model = init_aoba_model(cfg, device=dev)
@@ -688,8 +690,8 @@ def test_ogcm_voronoi_and_waves_cuda_graph_capture_no_fallback() -> None:
     torch.cuda.synchronize(dev)
 
     if can_use_cuda_graph(dev):
-        vor_slots = [v for k, v in _CUDA_GRAPH_CACHE.items() if len(k) >= 2 and k[1] == "ogcm_voronoi"]
-        wav_slots = [v for k, v in _CUDA_GRAPH_CACHE.items() if len(k) >= 2 and k[1] == "ocean_waves"]
+        vor_slots = [v for k, v in _CUDA_GRAPH_CACHE.items() if len(k) >= 3 and k[2] == "ogcm_voronoi"]
+        wav_slots = [v for k, v in _CUDA_GRAPH_CACHE.items() if len(k) >= 3 and k[2] == "ocean_waves"]
         assert vor_slots and any(s.get("graph") is not None for s in vor_slots)
         assert wav_slots and any(s.get("graph") is not None for s in wav_slots)
         failed = [k for k, v in _CUDA_GRAPH_CACHE.items() if bool(v.get("failed", False))]
