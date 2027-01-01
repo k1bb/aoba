@@ -3273,7 +3273,7 @@ K_{v,\mathrm{tot}}(z) &= \max\!\big(K_{v,\mathrm{bg}}(z) + K_{v,\mathrm{tide}}(z
 \end{aligned} \tag{9.5}
 $$
 
-ここで $\mathrm{Ri}_g = N^2/(S^2 + 10^{-10})$、$\nu_{\mathrm{PP}}$（`kpp_pp_tail_nu0`、既定 $1.8\times 10^{-3}\ \mathrm{m^2\ s^{-1}}$；$0$ で Pacanowski & Philander, 1981 の内部シアーテールを含まない Large et al., 1994 KPP）、$\overline{w'\psi'}_0 = (\psi_0^{\mathrm{post}} - \psi_0^{\mathrm{prev}})h_{0,\mathrm{eff}}/\Delta t$ は水温・塩分の表層運動学的フラックスである。
+ここで $\mathrm{Ri}_g = N^2/(S^2 + 10^{-10})$、$\nu_{\mathrm{PP}}$（`kpp_pp_tail_nu0`、既定 $0.0\ \mathrm{m^2\ s^{-1}}$ で Pacanowski & Philander, 1981 の内部シアーテールを含まない純粋な Large et al., 1994 KPP）、$\overline{w'\psi'}_0 = (\psi_0^{\mathrm{post}} - \psi_0^{\mathrm{prev}})h_{0,\mathrm{eff}}/\Delta t$ は水温・塩分の表層運動学的フラックスである。
 
 #### 9.4.6 渦パラメータ化・回転 Redi 拡散・2 サブステップ $z^*$ Zalesak FCT・深層加速・ボロノイ断面 AMOC/OHT
 

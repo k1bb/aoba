@@ -1433,6 +1433,56 @@ def test_ogcm_bc_divergence_damping_active() -> None:
         assert float((og_g.u_edge.cpu() - og_cpu_run.u_edge).abs().max().item()) < 1.0e-4
 
 
+def test_convective_adjustment_float32_roundoff_guard() -> None:
+    """Tiny float32 residual inversions (~-2e-6 kg m^-4) must not lock KAPPA_V_CONV = 1.0 m^2 s^-1,
+    while genuine cooling inversions (~-3e-4 kg m^-4) still trigger full convective adjustment."""
+    from aoba.kernels import get_active_gpu_backend
+    from aoba.ocean_ogcm import init_ogcm_state, step_ogcm_voronoi
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.surface import SURF_OCEAN, init_surface_state
+
+    devs = ["cpu"]
+    if torch.cuda.is_available():
+        devs.append("cuda")
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        devs.append("mps")
+
+    for dev_str in devs:
+        dev = torch.device(dev_str)
+        if dev_str != "cpu" and get_active_gpu_backend(dev) not in ("mps", "cuda"):
+            continue
+        mesh = build_scvt_mesh(glevel=2, device=dev)
+        mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8, device=dev)
+        mesh.z_bed = torch.full((mesh.n_cells,), -4000.0, device=dev)
+        sfc = init_surface_state(mesh.surf_type, t_init=283.25, h_ml_ocean=10.0)
+        ogcm = init_ogcm_state(sfc, mesh, nz_ocn=18)
+        # Uniform salinity + tiny -2e-6 kg m^-4 residual inversion between k=1 and k=2
+        ogcm.sal[:] = 34.7
+        ogcm.temp[:] = 283.25
+        ogcm.temp[0] = 286.0
+        ogcm.temp[1] = 283.2500
+        ogcm.temp[2] = 283.2505  # dT = +5e-4 K across 50 m -> drho_dz ~ -1.7e-6 kg m^-4 (inside -2e-5 guard)
+        ogcm.temp[3:] = 280.0
+        sfc.t_ocean_ml[:] = ogcm.temp[0]
+        z0 = torch.zeros(mesh.n_cells, device=dev)
+        step_ogcm_voronoi(
+            ogcm, sfc, mesh, z0, z0, z0, z0, z0, z0, z0,
+            dt=4320.0, enable_seaice_drift=False, enable_fct_zstar=True, step_bgc=False,
+        )
+        kv_mid = float(ogcm.kv_last[1].max().item())
+        assert kv_mid < 0.05, f"Spurious convective lock on {dev_str} for -1.7e-6 kg/m4 residual: kv={kv_mid:.4f}"
+
+        # Genuine unstable inversion (-0.05 K across 50 m -> drho_dz ~ -1.7e-4 kg m^-4 << -2e-5) must still mix
+        ogcm.temp[1] = 283.20
+        ogcm.temp[2] = 283.25
+        step_ogcm_voronoi(
+            ogcm, sfc, mesh, z0, z0, z0, z0, z0, z0, z0,
+            dt=4320.0, enable_seaice_drift=False, enable_fct_zstar=True, step_bgc=False,
+        )
+        kv_conv = float(ogcm.kv_last[1].mean().item())
+        assert kv_conv > 0.5, f"Genuine convective inversion suppressed on {dev_str}: kv={kv_conv:.4f}"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

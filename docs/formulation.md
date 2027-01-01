@@ -3275,7 +3275,7 @@ K_{v,\mathrm{tot}}(z) &= \max\!\big(K_{v,\mathrm{bg}}(z) + K_{v,\mathrm{tide}}(z
 \end{aligned} \tag{9.5}
 $$
 
-where $\mathrm{Ri}_g = N^2/(S^2 + 10^{-10})$, $\nu_{\mathrm{PP}}$ (`kpp_pp_tail_nu0`, default $1.8\times 10^{-3}\ \mathrm{m^2\ s^{-1}}$; $0$ recovers Large et al., 1994 without the Pacanowski & Philander, 1981 interior shear tail), and $\overline{w'\psi'}_0 = (\psi_0^{\mathrm{post}} - \psi_0^{\mathrm{prev}})h_{0,\mathrm{eff}}/\Delta t$ are kinematic surface fluxes of temperature and salinity.
+where $\mathrm{Ri}_g = N^2/(S^2 + 10^{-10})$, $\nu_{\mathrm{PP}}$ (`kpp_pp_tail_nu0`, default $0.0\ \mathrm{m^2\ s^{-1}}$ recovering pure Large et al., 1994 without the Pacanowski & Philander, 1981 interior shear tail), and $\overline{w'\psi'}_0 = (\psi_0^{\mathrm{post}} - \psi_0^{\mathrm{prev}})h_{0,\mathrm{eff}}/\Delta t$ are kinematic surface fluxes of temperature and salinity.
 
 #### 9.4.6 Eddy Parameterizations, Rotated Redi, 2-Substep $z^*$ Zalesak FCT, Deep Acceleration & Voronoi Edge-Cut AMOC/OHT
 

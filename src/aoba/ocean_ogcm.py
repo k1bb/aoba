@@ -250,7 +250,7 @@ KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coeffic
 KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
 SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]
 SHEAR_NU_0: float = 5.0e-3          # Peak interior shear diffusivity/viscosity at Ri -> 0 [m^2 s^-1]
-KPP_PP_TAIL_NU0: float = 1.8e-3     # Pacanowski & Philander (1981) interior shear tail diffusivity [m^2 s^-1] (0.0 = pure Large et al., 1994 KPP)
+KPP_PP_TAIL_NU0: float = 0.0       # Pacanowski & Philander (1981) interior shear tail diffusivity [m^2 s^-1] (0.0 = pure Large et al., 1994 KPP)
 TIDAL_E0_WM2: float = 3.5e-3        # Reference internal-tide energy flux over ridge slope (Simmons 2004) [W m^-2]
 TIDAL_SLOPE_REF: float = 4.0e-3     # Reference topographic slope |grad H| for tidal drag [-]
 TIDAL_ZETA_M: float = 500.0         # Vertical e-folding decay scale above seafloor [m]
@@ -258,7 +258,8 @@ TIDAL_KV_MAX: float = 5.0e-3        # Upper cap on abyssal topographic tidal dif
 
 KAPPA_V_BG: float = 1.5e-5          # Upper-ocean background diapycnal diffusivity [m^2 s^-1]
 KAPPA_V_ABYSS: float = 3.0e-5       # Background abyssal floor (supplemented by tidal mixing) [m^2 s^-1]
-KAPPA_V_CONV: float = 1.0           # Convective adjustment diffusivity when drho/dz < 0 [m^2 s^-1]
+KAPPA_V_CONV: float = 1.0           # Convective adjustment diffusivity when drho/dz < -tol [m^2 s^-1]
+_DRHO_DZ_CONV_TOL: float = 2.0e-5   # Float32 roundoff tolerance (~1e-3 K / 10 m) preventing asymptotic -eps/61 locking of KAPPA_V_CONV [kg m^-4]
 A_V_MOM: float = 1.0e-4             # Background interior vertical momentum viscosity [m^2 s^-1]
 C_DRAG_BOT: float = 2.5e-3          # Quadratic bottom friction drag coefficient [-]
 R_RAYLEIGH_OCN: float = 1.0 / (1800.0 * C.SECONDS_PER_DAY)  # Weak background drag [s^-1]
@@ -994,7 +995,7 @@ def _ogcm_kpp_mixing_core(
     kv_tide = torch.clamp(kv_tide_num / torch.clamp(n2_int, min=1.0e-7), min=0.0, max=TIDAL_KV_MAX) * wet_int_cf
 
     kv_total = kv_bg + kv_tide + kv_kpp + kv_shear
-    kv_total = torch.where(drho_dz < 0.0, torch.clamp(kv_total, min=KAPPA_V_CONV), kv_total) * wet_int_cf
+    kv_total = torch.where(drho_dz < -_DRHO_DZ_CONV_TOL, torch.clamp(kv_total, min=KAPPA_V_CONV), kv_total) * wet_int_cf
     av_total = (A_V_MOM + kv_kpp + kv_shear) * wet_int_cf
     return kv_total, av_total, h_bl, f_nl_t, f_nl_s
 
@@ -1545,7 +1546,7 @@ def _ogcm_vdiff_prep_core(
         torch.ones_like(dz_c_int),
     )
     kv = kv_diag + kv_redi
-    kv = torch.where(drho_dz_post < 0.0, torch.clamp(kv, min=KAPPA_V_CONV), kv) * wet_int_cf
+    kv = torch.where(drho_dz_post < -_DRHO_DZ_CONV_TOL, torch.clamp(kv, min=KAPPA_V_CONV), kv) * wet_int_cf
 
     c_dif = (dt * kv / dz_c_int) * wet_int_cf
     h_eff = torch.cat([h0_new.unsqueeze(0), h_c_safe[1:]], dim=0)

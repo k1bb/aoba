@@ -1173,7 +1173,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "kpp_ri_crit": {"ja": "KPP 海洋境界層深さ (MLD) を決める臨界バルクリチャードソン数 Ri_c [-]（既定 0.30）。", "en": "Critical bulk Richardson number Ri_c [-] (0.30) determining KPP ocean mixed-layer depth."},
     "kpp_cs_nonlocal": {"ja": "KPP 不安定成層時の非局所対流輸送係数 c_s [-]（6.33; Large et al., 1994）。", "en": "KPP convective non-local transport coefficient c_s [-] (6.33; Large et al., 1994)."},
     "shear_nu_0": {"ja": "海洋内部シアー不安定混合の最大拡散係数 ν₀ [m² s⁻¹]（5×10⁻³）。赤道潜流下の混合を表現。", "en": "Maximum interior shear-instability diffusivity ν₀ [m² s⁻¹] (5e-3) beneath equatorial currents."},
-    "kpp_pp_tail_nu0": {"ja": "海洋内部シアー混合に付加する Pacanowski & Philander (1981) テール拡散係数 ν_PP [m² s⁻¹]（既定 1.8×10⁻³；0.0 で純粋な Large et al., 1994 KPP）。", "en": "Pacanowski & Philander (1981) interior shear tail diffusivity ν_PP [m² s⁻¹] (default 1.8e-3; 0.0 gives pure Large et al., 1994 KPP)."},
+    "kpp_pp_tail_nu0": {"ja": "海洋内部シアー混合に付加する Pacanowski & Philander (1981) テール拡散係数 ν_PP [m² s⁻¹]（既定 0.0 = 純粋な Large et al., 1994 KPP）。", "en": "Pacanowski & Philander (1981) interior shear tail diffusivity ν_PP [m² s⁻¹] (default 0.0 = pure Large et al., 1994 KPP)."},
     "tidal_e0_wm2": {"ja": "深海内部潮汐エネルギー散逸基準フラックス E₀ [W m⁻²]（8×10⁻³）。", "en": "Abyssal internal tidal energy dissipation flux scale E₀ [W m⁻²] (8e-3)."},
     "sw_pen_zeta2_m": {"ja": "海洋表層への短波透過 e-folding 深さ ζ₂ [m]（既定 23.0 m、Jerlov Type I 清浄海水）。", "en": "Shortwave solar penetration e-folding depth ζ₂ [m] (23.0 m, Jerlov Type I water)."},
     "kappa_v_bg": {"ja": "海洋上部〜中層の背景鉛直拡散係数 κ_v,bg [m² s⁻¹]（1.5×10⁻⁵）。", "en": "Background interior diapycnal diffusivity κ_v,bg [m² s⁻¹] (1.5e-5)."},

@@ -6067,7 +6067,8 @@ kernel void ogcm_tracer_vdiff_freeze_col(
                 float rho_bot_mid = rho_sw * (-(eos_a0 + (eos_at - 4.50e-8f * dTn) * dTn + eos_az * z_mid + eos_as * dSn) * dTn + eos_b0 * dSn);
                 float drho_dz = (rho_bot_mid - rho_top_mid) / dz_i;
                 kv_k = kv_diag[idx] + kv_redi[idx];
-                if (drho_dz < 0.0f) kv_k = max(kv_k, kappa_conv);
+                // Float32 roundoff tolerance (-2e-5 kg/m^4 ~ -1e-3 K/10 m) prevents asymptotic -eps/61 locking
+                if (drho_dz < -2.0e-5f) kv_k = max(kv_k, kappa_conv);
                 kv_k *= wic;
                 c_dif_k = (dt * kv_k / dz_i) * wic;
                 f_exp_t_k = c_dif_k * (T_next - T_cur);
@@ -6451,7 +6452,8 @@ kernel void ogcm_kpp_vdiff_col(
 
         float kv_tide = clamp(kv_tide_num[midx] / max(n2_m, 1.0e-7f), 0.0f, tide_max);
         float kv_tot = kv_bg[m] + kv_tide + kv_kpp + kv_shear;
-        if (drho_r[m] < 0.0f) kv_tot = max(kv_tot, kappa_conv);
+        // Float32 roundoff tolerance (-2e-5 kg/m^4 ~ -1e-3 K/10 m) prevents asymptotic -eps/61 locking
+        if (drho_r[m] < -2.0e-5f) kv_tot = max(kv_tot, kappa_conv);
 
         kv_out[midx] = kv_tot;
         av_out[midx] = av_mom + kv_kpp + kv_shear;
@@ -16286,7 +16288,7 @@ def run_ogcm_kpp_vdiff_metal(
     eos_az: float,
     eos_as: float,
     eos_b0: float,
-    kpp_pp_tail_nu0: float = 1.8e-3,
+    kpp_pp_tail_nu0: float = 0.0,
     s2_edge_c: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     nzo, nc = T.shape
