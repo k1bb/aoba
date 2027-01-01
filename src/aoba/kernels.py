@@ -226,6 +226,20 @@ def get_crm_ws3_vertical_momentum() -> bool:
     return _CRM_WS3_VERTICAL_MOMENTUM
 
 
+_SCVT_WS3_VERTICAL_MOMENTUM: bool = False
+
+
+def set_scvt_ws3_vertical_momentum(enabled: bool) -> None:
+    """Select host SCVT vertical momentum advection: non-uniform 3-pt quadratic upwind (True) or baseline upwind-biased (False)."""
+    global _SCVT_WS3_VERTICAL_MOMENTUM
+    _SCVT_WS3_VERTICAL_MOMENTUM = bool(enabled)
+
+
+def get_scvt_ws3_vertical_momentum() -> bool:
+    """Return whether host SCVT advects `u_xyz`, `u_edge`, and `w` vertically with the 3-pt quadratic upwind scheme."""
+    return _SCVT_WS3_VERTICAL_MOMENTUM
+
+
 _METAL_THOMAS_SRC = """
 #include <metal_stdlib>
 using namespace metal;
@@ -5079,6 +5093,7 @@ def dispatch_scvt_rk3_prep_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
+    kwargs.setdefault("use_ws3_vadv", _SCVT_WS3_VERTICAL_MOMENTUM)
     return run_scvt_rk3_prep_metal(lib, mc, **kwargs)
 
 
@@ -5646,6 +5661,7 @@ def dispatch_scvt_ac_rk3_stage_prep_metal(mesh: Any, **kwargs: Any) -> tuple[tor
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
+    kwargs.setdefault("use_ws3_vadv", _SCVT_WS3_VERTICAL_MOMENTUM)
     return run_scvt_ac_rk3_stage_prep_metal(lib, mesh, mc, **kwargs)
 
 

@@ -2507,6 +2507,18 @@ F_{z,k} &= \frac{1}{2}\Big[(1 - \beta_{\mathrm{upw},k})\tilde{w}_{\mathrm{eff},k
 \end{aligned} \tag{8.7d}
 $$
 
+When `enable_scvt_ws3_vertical_momentum = true` (default false), vertical momentum advection for host SCVT horizontal velocity ($\mathbf{u}_A$ in modes a and ac, edge velocity $u_C$ in mode c) and interface vertical velocity $w$ replaces the upwind-biased first-order difference above with non-uniform three-point Lagrange quadratic upwind reconstruction at the midpoint faces (following Wicker & Skamarock, 2002; Skamarock et al., 2012), reducing numerical vertical diffusion of shear, upper-tropospheric jets, and stratospheric waves:
+
+$$
+\begin{aligned}
+L_d &= \frac{0.5\,s_1 + s_2}{2(s_1 + s_2)}, \qquad L_u = \frac{0.5\,s_1 + s_2}{2\,s_2}, \qquad L_{u2} = 1 - L_d - L_u, \\
+q_f &= L_d\,q_d + L_u\,q_u + L_{u2}\,q_{u2}, \\
+\left(\frac{\partial q}{\partial t}\right)_{\mathrm{adv},z} &= -\frac{\tilde{w}_{\mathrm{eff},u}(q_{f,u} - q_k) + \tilde{w}_{\mathrm{eff},d}(q_k - q_{f,d})}{0.5(s_u + s_d)}
+\end{aligned} \tag{8.7k}
+$$
+
+where $s_1$ is the vertical spacing across the target face between the first upwind node $q_u$ and downwind node $q_d$, $s_2$ is the spacing between $q_u$ and the second upwind node $q_{u2}$, and $q_f$ falls back to the two-point midpoint average $0.5(q_d + q_u)$ at boundary faces lacking a second upwind level. On uniform grids, $(L_d, L_u, L_{u2}) = (3/8, 6/8, -1/8)$; on arbitrary stretched vertical grids, $q_f$ reproduces quadratic profiles identically. Interface vertical velocity $w$ applies the same stencil across cell-center faces with directional Courant cap $0.45$, while horizontal velocity uses $0.40$ and one-sided inflow advection at the bottom ($k = 0$) and top ($k = N_z - 1$) boundaries.
+
 In pure collocated `"a"` mode (`step_scvt_agrid_rk3_hevi`), mass and potential-temperature fluxes during each of the $n_{\mathrm{ac}}$ acoustic substeps are driven by a Rhie and Chow (1983) fourth-order pressure-stabilized edge velocity ($\alpha_{\mathrm{RC}} = 1.0$) that eliminates checkerboard pressure–velocity decoupling:
 
 $$

@@ -58,6 +58,7 @@ from aoba.kernels import (
     dispatch_scvt_ac_stage_u_xyz_metal,
     dispatch_scvt_agrid_biharm_metal,
     dispatch_scvt_agrid_fast_acoustic_metal,
+    get_scvt_ws3_vertical_momentum,
     dispatch_scvt_en_to_xyz_cell_metal,
     dispatch_scvt_fast_acoustic_metal,
     dispatch_scvt_post_rho_thm_metal,
@@ -501,16 +502,21 @@ def _compute_agrid_inviscid_slow_tendencies(
     div_uf = compute_scvt_divergence(mesh, uf_eff).unsqueeze(0)
     adv_h_xyz = -project_tangent_xyz(mesh, div_u_u - u_xyz_s * div_uf)
 
-    cfl_z = torch.abs(w_tilde_s) * (dtau / torch.clamp(dz_w_int, min=1.0))
-    wt_eff = w_tilde_s / torch.clamp(cfl_z / 0.40, min=1.0)
-    beta_upw = torch.clamp(0.35 + 1.5 * cfl_z, max=1.0)
-    du_dz_int = (u_xyz_s[:, 1:, :] - u_xyz_s[:, :-1, :]) / dz_w_int.unsqueeze(0)
-    wt_3 = wt_eff.unsqueeze(0)
-    bu_3 = beta_upw.unsqueeze(0)
-    vadv_up = -0.5 * (wt_3 - bu_3 * torch.abs(wt_3)) * du_dz_int
-    vadv_dn = -0.5 * (wt_3 + bu_3 * torch.abs(wt_3)) * du_dz_int
-    z_row = torch.zeros_like(u_xyz_s[:, 0:1, :])
-    vadv_xyz = torch.cat([vadv_up, z_row], dim=1) + torch.cat([z_row, vadv_dn], dim=1)
+    if get_scvt_ws3_vertical_momentum():
+        from aoba.scvt_dynamics import _compute_scvt_cell_vadv_ws3
+
+        vadv_xyz = _compute_scvt_cell_vadv_ws3(u_xyz_s, w_tilde_s, dz_w_int, dtau)
+    else:
+        cfl_z = torch.abs(w_tilde_s) * (dtau / torch.clamp(dz_w_int, min=1.0))
+        wt_eff = w_tilde_s / torch.clamp(cfl_z / 0.40, min=1.0)
+        beta_upw = torch.clamp(0.35 + 1.5 * cfl_z, max=1.0)
+        du_dz_int = (u_xyz_s[:, 1:, :] - u_xyz_s[:, :-1, :]) / dz_w_int.unsqueeze(0)
+        wt_3 = wt_eff.unsqueeze(0)
+        bu_3 = beta_upw.unsqueeze(0)
+        vadv_up = -0.5 * (wt_3 - bu_3 * torch.abs(wt_3)) * du_dz_int
+        vadv_dn = -0.5 * (wt_3 + bu_3 * torch.abs(wt_3)) * du_dz_int
+        z_row = torch.zeros_like(u_xyz_s[:, 0:1, :])
+        vadv_xyz = torch.cat([vadv_up, z_row], dim=1) + torch.cat([z_row, vadv_dn], dim=1)
 
     cor_xyz = coriolis_xyz_cell(mesh, u_xyz_s)
     return project_tangent_xyz(mesh, adv_h_xyz + vadv_xyz + cor_xyz)
@@ -744,6 +750,7 @@ def step_scvt_agrid_rk3_hevi(
             has_qv,
             has_qc,
             has_qi,
+            bool(get_scvt_ws3_vertical_momentum()),
         )
 
         def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -941,13 +948,18 @@ def _step_scvt_agrid_rk3_hevi_impl(
             div_uw = compute_scvt_divergence(mesh, u_int_e * w_e)
             div_u_w = compute_scvt_divergence(mesh, u_int_e)
             adv_w_h = -div_uw + w_int_s * div_u_w
-            dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
-            dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
-            wp_w = torch.clamp(w_tilde_s, min=0.0)
-            wn_w = torch.clamp(w_tilde_s, max=0.0)
-            wp_w_eff = wp_w / torch.clamp(wp_w * (dtau / 0.45) / dz_c[:-1], min=1.0)
-            wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau / 0.45) / dz_c[1:], min=1.0)
-            tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
+            if get_scvt_ws3_vertical_momentum():
+                from aoba.scvt_dynamics import _compute_scvt_w_vadv_ws3
+
+                tend_w_slow = adv_w_h + _compute_scvt_w_vadv_ws3(w_s, w_tilde_s, dz_c, dtau)
+            else:
+                dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
+                dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
+                wp_w = torch.clamp(w_tilde_s, min=0.0)
+                wn_w = torch.clamp(w_tilde_s, max=0.0)
+                wp_w_eff = wp_w / torch.clamp(wp_w * (dtau / 0.45) / dz_c[:-1], min=1.0)
+                wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau / 0.45) / dz_c[1:], min=1.0)
+                tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
 
             n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
             dt_ac = dtau / float(n_ac)
@@ -1226,6 +1238,7 @@ def step_scvt_ac_rk3_hevi(
             has_qv,
             has_qc,
             has_qi,
+            bool(get_scvt_ws3_vertical_momentum()),
             bool(du_phys_xyz_is_tangent),
             bool(compute_rms),
         )
@@ -1498,13 +1511,18 @@ def _step_scvt_ac_rk3_hevi_impl(
             div_uw = compute_scvt_divergence(mesh, u_int_e * w_e)
             div_u_w = compute_scvt_divergence(mesh, u_int_e)
             adv_w_h = -div_uw + w_int_s * div_u_w
-            dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
-            dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
-            wp_w = torch.clamp(w_tilde_s, min=0.0)
-            wn_w = torch.clamp(w_tilde_s, max=0.0)
-            wp_w_eff = wp_w / torch.clamp(wp_w * (dtau / 0.45) / dz_c[:-1], min=1.0)
-            wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau / 0.45) / dz_c[1:], min=1.0)
-            tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
+            if get_scvt_ws3_vertical_momentum():
+                from aoba.scvt_dynamics import _compute_scvt_w_vadv_ws3
+
+                tend_w_slow = adv_w_h + _compute_scvt_w_vadv_ws3(w_s, w_tilde_s, dz_c, dtau)
+            else:
+                dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
+                dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
+                wp_w = torch.clamp(w_tilde_s, min=0.0)
+                wn_w = torch.clamp(w_tilde_s, max=0.0)
+                wp_w_eff = wp_w / torch.clamp(wp_w * (dtau / 0.45) / dz_c[:-1], min=1.0)
+                wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau / 0.45) / dz_c[1:], min=1.0)
+                tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
 
             n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
             dt_ac = dtau / float(n_ac)

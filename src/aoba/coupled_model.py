@@ -66,6 +66,7 @@ from aoba.kernels import (
     mean_2d,
     set_crm_ws3_vertical_momentum,
     set_fp16_fast_dynamics_default,
+    set_scvt_ws3_vertical_momentum,
 )
 from aoba.kernels_extra import set_crm_rk3_tracer_transport
 from aoba.koppen import classify_koppen_geiger
@@ -318,6 +319,7 @@ class AOBAConfig:
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
     enable_crm_rk3_tracer_transport: bool = True   # 3-D CRM tracers: RK3 high-order fluxes with a positivity-only limit (Eq. 8.7j)
     enable_crm_ws3_vertical_momentum: bool = False  # CRM u, v: third-order Wicker-Skamarock vertical advection instead of first-order upwind (2-D and 3-D CRMs)
+    enable_scvt_ws3_vertical_momentum: bool = False  # Host SCVT u_xyz, u_edge, w: non-uniform 3-pt Lagrange quadratic upwind vertical advection
     enable_conv_cmt: bool = True             # Unified isotropic downgradient CMT (Gregory 1997; Wu & Yanai 1994) applied identically across 2D CRM teachers & OSSP students
     cmt_pg_factor: float = 0.40              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
     crm_orientation_mode: str = "shear"      # 2D CRM curtain azimuth orientation: "fixed" (E-W), "random" (per-column quasi-random), or "shear" (local deep tropospheric shear)
@@ -4013,6 +4015,7 @@ def step_aoba_model(
     cfg = model.cfg
     set_fp16_fast_dynamics_default(bool(getattr(cfg, "enable_fp16_fast_dynamics", True)))
     set_crm_ws3_vertical_momentum(bool(cfg.enable_crm_ws3_vertical_momentum))
+    set_scvt_ws3_vertical_momentum(bool(cfg.enable_scvt_ws3_vertical_momentum))
     use_rk3_3d = bool(cfg.enable_crm_rk3_tracer_transport) and int(cfg.crm_ny) > 1
     set_crm_rk3_tracer_transport(use_rk3_3d)
     if str(cfg.ocean_mode).strip().lower() == "ogcm_only":

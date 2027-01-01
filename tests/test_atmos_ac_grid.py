@@ -503,4 +503,90 @@ def test_ac_high_top_pentagon_sponge_lid_stability() -> None:
             assert float(net_c.pow(2).mean().sqrt().item()) < 1.0e-7
 
 
+def test_scvt_ws3_vertical_momentum_accuracy_and_parity() -> None:
+    """Verify non-uniform 3-pt Lagrange quadratic upwind vertical momentum advection (Eq. 8.7k)."""
+    from aoba.kernels import set_scvt_ws3_vertical_momentum
+    from aoba.scvt_dynamics import _compute_scvt_cell_vadv_ws3, _compute_scvt_w_vadv_ws3
+
+    try:
+        set_scvt_ws3_vertical_momentum(True)
+        # 1. Exact constant preservation & stretched-grid quadratic accuracy (both signs of w)
+        nz = 16
+        dz_c = torch.tensor([120.0 * (1.10 ** k) for k in range(nz)], dtype=torch.float64).unsqueeze(1)
+        zw = torch.zeros((nz + 1, 1), dtype=torch.float64)
+        zw[1:] = torch.cumsum(dz_c, dim=0)
+        zc = 0.5 * (zw[:-1] + zw[1:])
+        dz_w = zc[1:] - zc[:-1]
+
+        a, b, c0 = -2.0e-7, 1.5e-3, 12.0
+        q_const = torch.full((nz, 1), 7.5, dtype=torch.float64)
+        q_quad = a * zc * zc + b * zc + c0
+        q_vec_quad = torch.stack([q_quad, -0.5 * q_quad, 0.25 * q_quad], dim=0)
+        w_const_val = 1.2
+        for sgn in (1.0, -1.0):
+            wt_f = torch.full((nz - 1, 1), sgn * w_const_val, dtype=torch.float64)
+            assert float(_compute_scvt_cell_vadv_ws3(q_const, wt_f, dz_w, 10.0).abs().max().item()) < 1.0e-12
+            vadv_q = _compute_scvt_cell_vadv_ws3(q_quad, wt_f, dz_w, 10.0)
+            vadv_v = _compute_scvt_cell_vadv_ws3(q_vec_quad, wt_f, dz_w, 10.0)
+            z_mid = 0.5 * (0.5 * (zc[1:-1] + zc[2:]) + 0.5 * (zc[:-2] + zc[1:-1]))
+            exact_q = -(sgn * w_const_val) * (2.0 * a * z_mid + b)
+            sl = slice(2, nz - 2) if sgn > 0 else slice(1, nz - 3)
+            # Align z_mid index (z_mid[i] corresponds to interior cell k = i + 1)
+            idx_m = slice(1, nz - 3) if sgn > 0 else slice(0, nz - 4)
+            assert float((vadv_q[sl] - exact_q[idx_m]).abs().max().item()) < 1.0e-12
+            assert float((vadv_v[0, sl] - exact_q[idx_m]).abs().max().item()) < 1.0e-12
+            assert float((vadv_v[1, sl] + 0.5 * exact_q[idx_m]).abs().max().item()) < 1.0e-12
+
+            # Interface w advection exactness on stretched dz_c
+            w_const_prof = torch.full((nz + 1, 1), 3.3, dtype=torch.float64)
+            wt_w = torch.full((nz - 1, 1), sgn * w_const_val, dtype=torch.float64)
+            assert float(_compute_scvt_w_vadv_ws3(w_const_prof, wt_w, dz_c, 10.0).abs().max().item()) < 1.0e-12
+            w_quad = a * zw * zw + b * zw + c0
+            vadv_w = _compute_scvt_w_vadv_ws3(w_quad, wt_w, dz_c, 10.0)
+            z_wmid = 0.5 * (zc[:-1] + zc[1:])
+            exact_w = -(sgn * w_const_val) * (2.0 * a * z_wmid + b)
+            sl_w = slice(1, nz - 2) if sgn > 0 else slice(0, nz - 3)
+            assert float((vadv_w[sl_w] - exact_w[sl_w]).abs().max().item()) < 1.0e-12
+
+        # 2. End-to-end CPU (and GPU when available) parity for 'ac' and 'c' modes
+        mesh_cpu = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+        vgrid_cpu = build_vertical_grid(nz=12, z_top=36000.0, dz_min=300.0, device="cpu", dtype=torch.float32)
+        dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else None)
+        for gm in ("ac", "c"):
+            st_c = init_global_hydrostatic_atmosphere(
+                mesh_cpu, vgrid_cpu, moist=True, baroclinic_pert=True, grid_mode=gm
+            )
+            st_c.w = st_c.w.clone()
+            st_c.w[1:-1] = 0.8 * torch.sin(torch.linspace(0.0, 3.14159, vgrid_cpu.nz - 1)).unsqueeze(1)
+            st_ref = copy.deepcopy(st_c)
+            uh_c, om_c = step_scvt_rk3_hevi(st_c, mesh_cpu, vgrid_cpu, dt_dyn=180.0, grid_mode=gm)
+            assert torch.isfinite(st_c.u_edge).all() and torch.isfinite(st_c.w).all()
+            assert torch.isfinite(uh_c).all() and torch.isfinite(om_c).all()
+            if gm == "ac":
+                assert st_c.u_xyz is not None and torch.isfinite(st_c.u_xyz).all()
+
+            if dev is not None:
+                mesh_g = mesh_cpu.to(dev, dtype=torch.float32)
+                vgrid_g = build_vertical_grid(nz=12, z_top=36000.0, dz_min=300.0, device=dev, dtype=torch.float32)
+                st_g = copy.deepcopy(st_ref)
+                st_g.rho_d = st_ref.rho_d.to(dev)
+                st_g.u_edge = st_ref.u_edge.to(dev)
+                st_g.w = st_ref.w.to(dev)
+                st_g.theta_m = st_ref.theta_m.to(dev)
+                st_g.q_n = st_ref.q_n.to(dev)
+                st_g.q_p = st_ref.q_p.to(dev)
+                st_g.z_w = st_ref.z_w.to(dev)
+                st_g.z_c = st_ref.z_c.to(dev)
+                st_g.dz_c = st_ref.dz_c.to(dev)
+                st_g.u_xyz = st_ref.u_xyz.to(dev) if st_ref.u_xyz is not None else None
+                step_scvt_rk3_hevi(st_g, mesh_g, vgrid_g, dt_dyn=180.0, grid_mode=gm)
+                assert float((st_g.u_edge.cpu() - st_c.u_edge).abs().max().item()) < 5.0e-4
+                assert float((st_g.w.cpu() - st_c.w).abs().max().item()) < 5.0e-4
+                if gm == "ac":
+                    assert st_g.u_xyz is not None and st_c.u_xyz is not None
+                    assert float((st_g.u_xyz.cpu() - st_c.u_xyz).abs().max().item()) < 5.0e-4
+    finally:
+        set_scvt_ws3_vertical_momentum(False)
+
+
 

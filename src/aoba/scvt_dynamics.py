@@ -46,6 +46,7 @@ from aoba.kernels import (
     dispatch_scvt_trisk_rot_metal,
     dispatch_scvt_vec_lap_metal,
     dispatch_scvt_vorticity_metal,
+    get_scvt_ws3_vertical_momentum,
     solve_tridiagonal_batched,
 )
 from aoba.runtime import can_use_cuda_graph, get_obj_cuda_graph_uid, maybe_cuda_compile, run_cuda_graph_cached
@@ -1201,6 +1202,122 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
     return m_k, Thm_k, u_k, w_k, uh_accum, om_accum
 
 
+def _compute_scvt_cell_vadv_ws3(
+    q: torch.Tensor,
+    w_tilde_s: torch.Tensor,
+    dz_w: torch.Tensor,
+    dtau_v: float,
+) -> torch.Tensor:
+    """Non-uniform 3-point Lagrange quadratic upwind vertical advection for cell/edge velocity.
+
+    Supports ``q`` with shape ``[nz, n]`` (C-grid ``u_edge``) or ``[3, nz, nc]`` (A/AC-grid ``u_xyz``).
+    Falls back to 2-point linear midpoint interpolation at boundary faces lacking a second upwind level.
+    AOBA Formulation Eq. (8.7k); Wicker & Skamarock (2002); Skamarock et al. (2012).
+    """
+    is_vec = q.ndim == 3
+    nz = int(q.shape[-2])
+    if nz < 2:
+        return torch.zeros_like(q)
+    dz_s = torch.clamp(dz_w, min=1.0)
+    cfl_f = torch.abs(w_tilde_s) * (float(dtau_v) / dz_s)
+    wte_f = w_tilde_s / torch.clamp(cfl_f / 0.40, min=1.0)
+    q_lin = 0.5 * (q[..., 1:, :] + q[..., :-1, :])
+
+    # Positive (upward) branch at interface k+1/2 (k = 0..nz-2): upwind k, 2nd upwind k-1 (k >= 1).
+    q_face_p = q_lin.clone()
+    if nz >= 3:
+        s1_p = dz_s[1:]
+        s2_p = dz_s[:-1]
+        ld_p = (0.5 * s1_p + s2_p) / (2.0 * (s1_p + s2_p))
+        lu_p = (0.5 * s1_p + s2_p) / (2.0 * s2_p)
+        lu2_p = 1.0 - ld_p - lu_p
+        if is_vec:
+            ld_p, lu_p, lu2_p = ld_p.unsqueeze(0), lu_p.unsqueeze(0), lu2_p.unsqueeze(0)
+        q_face_p[..., 1:, :] = ld_p * q[..., 2:, :] + lu_p * q[..., 1:-1, :] + lu2_p * q[..., :-2, :]
+
+    # Negative (downward) branch at interface k+1/2 (k = 0..nz-2): upwind k+1, 2nd upwind k+2 (k <= nz-3).
+    q_face_n = q_lin.clone()
+    if nz >= 3:
+        s1_n = dz_s[:-1]
+        s2_n = dz_s[1:]
+        ld_n = (0.5 * s1_n + s2_n) / (2.0 * (s1_n + s2_n))
+        lu_n = (0.5 * s1_n + s2_n) / (2.0 * s2_n)
+        lu2_n = 1.0 - ld_n - lu_n
+        if is_vec:
+            ld_n, lu_n, lu2_n = ld_n.unsqueeze(0), lu_n.unsqueeze(0), lu2_n.unsqueeze(0)
+        q_face_n[..., :-1, :] = ld_n * q[..., :-2, :] + lu_n * q[..., 1:-1, :] + lu2_n * q[..., 2:, :]
+
+    wt_cmp = wte_f.unsqueeze(0) if is_vec else wte_f
+    q_face = torch.where(wt_cmp >= 0.0, q_face_p, q_face_n)
+    out = torch.zeros_like(q)
+    dz0 = dz_s[0:1].unsqueeze(0) if is_vec else dz_s[0:1]
+    dzn = dz_s[-1:].unsqueeze(0) if is_vec else dz_s[-1:]
+    out[..., 0, :] = -torch.clamp(wt_cmp[..., 0, :], max=0.0) * (q_face[..., 0, :] - q[..., 0, :]) / (0.5 * dz0.squeeze(-2))
+    out[..., -1, :] = -torch.clamp(wt_cmp[..., -1, :], min=0.0) * (q[..., -1, :] - q_face[..., -1, :]) / (0.5 * dzn.squeeze(-2))
+    if nz > 2:
+        dz_cv = 0.5 * (dz_s[1:] + dz_s[:-1])
+        if is_vec:
+            dz_cv = dz_cv.unsqueeze(0)
+        out[..., 1:-1, :] = -(
+            wt_cmp[..., 1:, :] * (q_face[..., 1:, :] - q[..., 1:-1, :])
+            + wt_cmp[..., :-1, :] * (q[..., 1:-1, :] - q_face[..., :-1, :])
+        ) / dz_cv
+    return out
+
+
+def _compute_scvt_w_vadv_ws3(
+    w_s: torch.Tensor,
+    w_tilde_s: torch.Tensor,
+    dz_c: torch.Tensor,
+    dtau_v: float,
+) -> torch.Tensor:
+    """Non-uniform 3-point Lagrange quadratic upwind vertical advection for interface ``w``.
+
+    Reconstructs ``w`` at cell centers ``z_c[m]`` and ``z_c[m+1]`` around interior interface ``m+1``.
+    AOBA Formulation Eq. (8.7k); Wicker & Skamarock (2002); Skamarock et al. (2012).
+    """
+    n_int = int(w_tilde_s.shape[0])
+    s_dn = torch.clamp(dz_c[:-1], min=1.0)
+    s_up = torch.clamp(dz_c[1:], min=1.0)
+    dz_upw = torch.where(w_tilde_s >= 0.0, s_dn, s_up)
+    cfl_w = torch.abs(w_tilde_s) * (float(dtau_v) / dz_upw)
+    wt_eff = w_tilde_s / torch.clamp(cfl_w / 0.45, min=1.0)
+
+    w_m = w_s[:-2]
+    w_c = w_s[1:-1]
+    w_p2 = w_s[2:]
+
+    # Positive (upward) branch: upper face always has m >= 0 -> 2nd upwind w_m exists.
+    ld_up_p = (0.5 * s_up + s_dn) / (2.0 * (s_up + s_dn))
+    lu_up_p = (0.5 * s_up + s_dn) / (2.0 * s_dn)
+    w_f_up_p = ld_up_p * w_p2 + lu_up_p * w_c + (1.0 - ld_up_p - lu_up_p) * w_m
+    w_f_dn_p = 0.5 * (w_m + w_c)
+    if n_int >= 2:
+        s1_dp = s_dn[1:]
+        s2_dp = torch.clamp(dz_c[:-2], min=1.0)
+        ld_dp = (0.5 * s1_dp + s2_dp) / (2.0 * (s1_dp + s2_dp))
+        lu_dp = (0.5 * s1_dp + s2_dp) / (2.0 * s2_dp)
+        w_f_dn_p = w_f_dn_p.clone()
+        w_f_dn_p[1:] = ld_dp * w_c[1:] + lu_dp * w_m[1:] + (1.0 - ld_dp - lu_dp) * w_s[:-3]
+
+    # Negative (downward) branch: lower face always has m <= n_int-1 -> 2nd upwind w_p2 exists.
+    w_f_up_n = 0.5 * (w_c + w_p2)
+    if n_int >= 2:
+        s1_un = s_up[:-1]
+        s2_un = torch.clamp(dz_c[2:], min=1.0)
+        ld_un = (0.5 * s1_un + s2_un) / (2.0 * (s1_un + s2_un))
+        lu_un = (0.5 * s1_un + s2_un) / (2.0 * s2_un)
+        w_f_up_n = w_f_up_n.clone()
+        w_f_up_n[:-1] = ld_un * w_c[:-1] + lu_un * w_p2[:-1] + (1.0 - ld_un - lu_un) * w_s[3:]
+    ld_dn_n = (0.5 * s_dn + s_up) / (2.0 * (s_dn + s_up))
+    lu_dn_n = (0.5 * s_dn + s_up) / (2.0 * s_up)
+    w_f_dn_n = ld_dn_n * w_m + lu_dn_n * w_c + (1.0 - ld_dn_n - lu_dn_n) * w_p2
+
+    w_f_up = torch.where(w_tilde_s >= 0.0, w_f_up_p, w_f_up_n)
+    w_f_dn = torch.where(w_tilde_s >= 0.0, w_f_dn_p, w_f_dn_n)
+    return -wt_eff * (w_f_up - w_f_dn) / (0.5 * (s_dn + s_up))
+
+
 def _scvt_rk3_stage_prep_core(
     m_s: torch.Tensor,
     Thm_s: torch.Tensor,
@@ -1265,14 +1382,18 @@ def _scvt_rk3_stage_prep_core(
     w_tilde_s = w_s[1:-1] - u_dot_gradz_s
     wt_e = 0.5 * (w_tilde_s[:, c0] + w_tilde_s[:, c1])
     dtau_v = dtau_stage if dtau_stage > 0.0 else dt_ac
-    cfl_z = torch.abs(wt_e) * (dtau_v / torch.clamp(dz_w_e, min=1.0))
-    wt_eff = wt_e / torch.clamp(cfl_z / 0.40, min=1.0)
-    beta_upw = torch.clamp(0.35 + 1.5 * cfl_z, max=1.0)
-    du_dz_int = (u_s[1:] - u_s[:-1]) / dz_w_e
-    vadv_up = -0.5 * (wt_eff - beta_upw * torch.abs(wt_eff)) * du_dz_int
-    vadv_dn = -0.5 * (wt_eff + beta_upw * torch.abs(wt_eff)) * du_dz_int
-    z_row_u = torch.zeros_like(u_s[0:1])
-    vadv_u = torch.cat([vadv_up, z_row_u], dim=0) + torch.cat([z_row_u, vadv_dn], dim=0)
+    use_ws3_vadv = get_scvt_ws3_vertical_momentum()
+    if use_ws3_vadv:
+        vadv_u = _compute_scvt_cell_vadv_ws3(u_s, wt_e, dz_w_e, dtau_v)
+    else:
+        cfl_z = torch.abs(wt_e) * (dtau_v / torch.clamp(dz_w_e, min=1.0))
+        wt_eff = wt_e / torch.clamp(cfl_z / 0.40, min=1.0)
+        beta_upw = torch.clamp(0.35 + 1.5 * cfl_z, max=1.0)
+        du_dz_int = (u_s[1:] - u_s[:-1]) / dz_w_e
+        vadv_up = -0.5 * (wt_eff - beta_upw * torch.abs(wt_eff)) * du_dz_int
+        vadv_dn = -0.5 * (wt_eff + beta_upw * torch.abs(wt_eff)) * du_dz_int
+        z_row_u = torch.zeros_like(u_s[0:1])
+        vadv_u = torch.cat([vadv_up, z_row_u], dim=0) + torch.cat([z_row_u, vadv_dn], dim=0)
 
     tend_u_slow = rot_acc - grad_ke + vadv_u + visc_u + du_ext
 
@@ -1284,13 +1405,17 @@ def _scvt_rk3_stage_prep_core(
     div_uw = (((u_int_e * w_e * dv_edge)[:, edges_on_cell]) * edge_sign_on_cell).sum(dim=-1) / area_cell
     div_u_w = (((u_int_e * dv_edge)[:, edges_on_cell]) * edge_sign_on_cell).sum(dim=-1) / area_cell
     adv_w_h = -div_uw + w_int_s * div_u_w
-    dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
-    dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
-    wp_w = torch.clamp(w_tilde_s, min=0.0)
-    wn_w = torch.clamp(w_tilde_s, max=0.0)
-    wp_w_eff = wp_w / torch.clamp(wp_w * (dtau_v / 0.45) / dz_c[:-1], min=1.0)
-    wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau_v / 0.45) / dz_c[1:], min=1.0)
-    tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
+    if use_ws3_vadv:
+        adv_w_v = _compute_scvt_w_vadv_ws3(w_s, w_tilde_s, dz_c, dtau_v)
+    else:
+        dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
+        dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
+        wp_w = torch.clamp(w_tilde_s, min=0.0)
+        wn_w = torch.clamp(w_tilde_s, max=0.0)
+        wp_w_eff = wp_w / torch.clamp(wp_w * (dtau_v / 0.45) / dz_c[:-1], min=1.0)
+        wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau_v / 0.45) / dz_c[1:], min=1.0)
+        adv_w_v = -(wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
+    tend_w_slow = adv_w_h + adv_w_v
 
     rho_dw = 0.5 * (rho_s[:-1] + rho_s[1:])
     rtot_w = torch.clamp(0.5 * (rtot_s[:-1] + rtot_s[1:]), min=1.0e-8)
@@ -1405,7 +1530,7 @@ def step_scvt_rk3_hevi(
             tuple(tuple(t.shape) for t in live_in),
             tuple(t.dtype for t in live_in),
             float(dt_dyn), float(beta_hevi), round(float(nu_div_floor), 1),
-            has_du, has_dth, has_qv, has_qc, has_qi,
+            has_du, has_dth, has_qv, has_qc, has_qi, bool(get_scvt_ws3_vertical_momentum()),
         )
 
         def _body(ins: list[torch.Tensor]) -> list[torch.Tensor]:

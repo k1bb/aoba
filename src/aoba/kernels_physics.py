@@ -5647,13 +5647,14 @@ kernel void scvt_w_adv_cell(
     device const float* dz_c        [[buffer(8)]],   // [nz, nc]
     device const float* u_dot_gradz [[buffer(9)]],   // [nz-1, nc]
     device float* tend_w_slow       [[buffer(10)]],  // [nz-1, nc]
-    constant ulong4& u_dim          [[buffer(11)]],  // [nz, nc, ne, 0]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nz, nc, ne, use_ws3]
     constant float& dtau_v          [[buffer(12)]],
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
     uint nc = uint(u_dim.y);
     uint ne = uint(u_dim.z);
+    bool use_ws3 = (uint(u_dim.w) != 0u);
     uint n_int = nz - 1u;
     if (gid >= n_int * nc) return;
     uint m = gid / nc;
@@ -5678,14 +5679,55 @@ kernel void scvt_w_adv_cell(
 
     float dz_dn = dz_c[m * nc + c];
     float dz_up = dz_c[(m + 1u) * nc + c];
-    float dw_dz_dn = (w_c - w_s[m * nc + c]) / dz_dn;
-    float dw_dz_up = (w_s[(m + 2u) * nc + c] - w_c) / dz_up;
     float wt = w_c - u_dot_gradz[gid];
-    float wp = max(wt, 0.0f);
-    float wn = min(wt, 0.0f);
-    float wp_eff = wp / max(wp * (dtau_v / 0.45f) / dz_dn, 1.0f);
-    float wn_eff = wn / max((-wn) * (dtau_v / 0.45f) / dz_up, 1.0f);
-    float adv_w_v = -(wp_eff * dw_dz_dn + wn_eff * dw_dz_up);
+    float adv_w_v = 0.0f;
+    if (use_ws3) {
+        // Non-uniform 3-point Lagrange quadratic upwind reconstruction at cell centers z_c[m], z_c[m+1]
+        // (AOBA Formulation Eq. 8.7k; Wicker & Skamarock, 2002; Skamarock et al., 2012).
+        float w_m = w_s[m * nc + c];
+        float w_p2 = w_s[(m + 2u) * nc + c];
+        float s_dn = max(dz_dn, 1.0f);
+        float s_up = max(dz_up, 1.0f);
+        float dz_upw = (wt >= 0.0f) ? s_dn : s_up;
+        float cfl_w = fabs(wt) * (dtau_v / dz_upw);
+        float wt_eff = wt / max(cfl_w / 0.45f, 1.0f);
+        float w_f_up = 0.5f * (w_c + w_p2);
+        float w_f_dn = 0.5f * (w_m + w_c);
+        if (wt >= 0.0f) {
+            float ld_u = (0.5f * s_up + s_dn) / (2.0f * (s_up + s_dn));
+            float lu_u = (0.5f * s_up + s_dn) / (2.0f * s_dn);
+            float lu2_u = 1.0f - ld_u - lu_u;
+            w_f_up = ld_u * w_p2 + lu_u * w_c + lu2_u * w_m;
+            if (m >= 1u) {
+                float s2_d = max(dz_c[(m - 1u) * nc + c], 1.0f);
+                float ld_d = (0.5f * s_dn + s2_d) / (2.0f * (s_dn + s2_d));
+                float lu_d = (0.5f * s_dn + s2_d) / (2.0f * s2_d);
+                float lu2_d = 1.0f - ld_d - lu_d;
+                w_f_dn = ld_d * w_c + lu_d * w_m + lu2_d * w_s[(m - 1u) * nc + c];
+            }
+        } else {
+            if (m + 2u < n_int) {
+                float s2_u = max(dz_c[(m + 2u) * nc + c], 1.0f);
+                float ld_u = (0.5f * s_up + s2_u) / (2.0f * (s_up + s2_u));
+                float lu_u = (0.5f * s_up + s2_u) / (2.0f * s2_u);
+                float lu2_u = 1.0f - ld_u - lu_u;
+                w_f_up = ld_u * w_c + lu_u * w_p2 + lu2_u * w_s[(m + 3u) * nc + c];
+            }
+            float ld_d = (0.5f * s_dn + s_up) / (2.0f * (s_dn + s_up));
+            float lu_d = (0.5f * s_dn + s_up) / (2.0f * s_up);
+            float lu2_d = 1.0f - ld_d - lu_d;
+            w_f_dn = ld_d * w_m + lu_d * w_c + lu2_d * w_p2;
+        }
+        adv_w_v = -wt_eff * (w_f_up - w_f_dn) / (0.5f * (s_dn + s_up));
+    } else {
+        float dw_dz_dn = (w_c - w_s[m * nc + c]) / dz_dn;
+        float dw_dz_up = (w_s[(m + 2u) * nc + c] - w_c) / dz_up;
+        float wp = max(wt, 0.0f);
+        float wn = min(wt, 0.0f);
+        float wp_eff = wp / max(wp * (dtau_v / 0.45f) / dz_dn, 1.0f);
+        float wn_eff = wn / max((-wn) * (dtau_v / 0.45f) / dz_up, 1.0f);
+        adv_w_v = -(wp_eff * dw_dz_dn + wn_eff * dw_dz_up);
+    }
     tend_w_slow[gid] = adv_w_h + adv_w_v;
 }
 
@@ -5709,7 +5751,7 @@ kernel void scvt_rk3_prep_edge(
     device float4* edge_c4          [[buffer(16)]],  // [nz, ne]: (fz0/(rtot*dc), fz1/(rtot*dc), m_edge, thm_e)
     device float* tend_u_slow       [[buffer(17)]],  // [nz, ne]
     constant ulong4& u_dim          [[buffer(18)]],  // [nz, nc, ne, 0]
-    constant float4& f_par          [[buffer(19)]],  // [gravity, dtau_stage, 0, 0]
+    constant float4& f_par          [[buffer(19)]],  // [gravity, dtau_stage, use_ws3, 0]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -5719,6 +5761,7 @@ kernel void scvt_rk3_prep_edge(
 
     float gravity = f_par.x;
     float dtau_v = f_par.y;
+    bool use_ws3 = (f_par.z > 0.5f);
 
     uint k = gid / ne;
     uint e = gid - k * ne;
@@ -5755,36 +5798,99 @@ kernel void scvt_rk3_prep_edge(
     float grad_ke = (ke_cell[i1] - ke_cell[i0]) * idc;
 
     float vadv = 0.0f;
-    if (k + 1u < nz) {
-        uint midx0 = k * nc + cell0;
-        uint midx1 = k * nc + cell1;
-        uint widx0 = (k + 1u) * nc + cell0;
-        uint widx1 = (k + 1u) * nc + cell1;
-        float wt0 = w_s[widx0] - u_dot_gradz[midx0];
-        float wt1 = w_s[widx1] - u_dot_gradz[midx1];
-        float wt_e = 0.5f * (wt0 + wt1);
-        float dz_up = dz_w_e[k * ne + e];
-        float cfl_z = fabs(wt_e) * (dtau_v / max(dz_up, 1.0f));
-        float wt_eff = wt_e / max(1.0f, cfl_z / 0.40f);
-        float beta_upw = min(1.0f, 0.35f + 1.5f * cfl_z);
-        float du_dz = (u_s[(k + 1u) * ne + e] - u_v) / dz_up;
-        vadv += -0.5f * (wt_eff - beta_upw * fabs(wt_eff)) * du_dz;
-    }
-    if (k > 0u) {
-        uint m = k - 1u;
-        uint midx0 = m * nc + cell0;
-        uint midx1 = m * nc + cell1;
-        uint widx0 = k * nc + cell0;
-        uint widx1 = k * nc + cell1;
-        float wt0 = w_s[widx0] - u_dot_gradz[midx0];
-        float wt1 = w_s[widx1] - u_dot_gradz[midx1];
-        float wt_e = 0.5f * (wt0 + wt1);
-        float dz_dn = dz_w_e[m * ne + e];
-        float cfl_z = fabs(wt_e) * (dtau_v / max(dz_dn, 1.0f));
-        float wt_eff = wt_e / max(1.0f, cfl_z / 0.40f);
-        float beta_upw = min(1.0f, 0.35f + 1.5f * cfl_z);
-        float du_dz = (u_v - u_s[(k - 1u) * ne + e]) / dz_dn;
-        vadv += -0.5f * (wt_eff + beta_upw * fabs(wt_eff)) * du_dz;
+    if (use_ws3 && nz >= 2u) {
+        // Non-uniform 3-point Lagrange quadratic upwind reconstruction at midpoint faces
+        // (AOBA Formulation Eq. 8.7k; Wicker & Skamarock, 2002; Skamarock et al., 2012).
+        float wte_u = 0.0f;
+        float dz_u = 1.0f;
+        float u_f_up = u_v;
+        if (k + 1u < nz) {
+            float wt_u = 0.5f * ((w_s[(k + 1u) * nc + cell0] - u_dot_gradz[k * nc + cell0])
+                               + (w_s[(k + 1u) * nc + cell1] - u_dot_gradz[k * nc + cell1]));
+            dz_u = max(dz_w_e[k * ne + e], 1.0f);
+            float cfl_u = fabs(wt_u) * (dtau_v / dz_u);
+            wte_u = wt_u / max(1.0f, cfl_u / 0.40f);
+            float u_p1 = u_s[(k + 1u) * ne + e];
+            u_f_up = 0.5f * (u_v + u_p1);
+            if (wte_u >= 0.0f) {
+                if (k >= 1u) {
+                    float s2 = max(dz_w_e[(k - 1u) * ne + e], 1.0f);
+                    float ld = (0.5f * dz_u + s2) / (2.0f * (dz_u + s2));
+                    float lu = (0.5f * dz_u + s2) / (2.0f * s2);
+                    u_f_up = ld * u_p1 + lu * u_v + (1.0f - ld - lu) * u_s[(k - 1u) * ne + e];
+                }
+            } else if (k + 2u < nz) {
+                float s2 = max(dz_w_e[(k + 1u) * ne + e], 1.0f);
+                float ld = (0.5f * dz_u + s2) / (2.0f * (dz_u + s2));
+                float lu = (0.5f * dz_u + s2) / (2.0f * s2);
+                u_f_up = ld * u_v + lu * u_p1 + (1.0f - ld - lu) * u_s[(k + 2u) * ne + e];
+            }
+        }
+        float wte_d = 0.0f;
+        float dz_d = 1.0f;
+        float u_f_dn = u_v;
+        if (k > 0u) {
+            uint m = k - 1u;
+            float wt_d = 0.5f * ((w_s[k * nc + cell0] - u_dot_gradz[m * nc + cell0])
+                               + (w_s[k * nc + cell1] - u_dot_gradz[m * nc + cell1]));
+            dz_d = max(dz_w_e[m * ne + e], 1.0f);
+            float cfl_d = fabs(wt_d) * (dtau_v / dz_d);
+            wte_d = wt_d / max(1.0f, cfl_d / 0.40f);
+            float u_m1 = u_s[(k - 1u) * ne + e];
+            u_f_dn = 0.5f * (u_m1 + u_v);
+            if (wte_d >= 0.0f) {
+                if (k >= 2u) {
+                    float s2 = max(dz_w_e[(k - 2u) * ne + e], 1.0f);
+                    float ld = (0.5f * dz_d + s2) / (2.0f * (dz_d + s2));
+                    float lu = (0.5f * dz_d + s2) / (2.0f * s2);
+                    u_f_dn = ld * u_v + lu * u_m1 + (1.0f - ld - lu) * u_s[(k - 2u) * ne + e];
+                }
+            } else if (k + 1u < nz) {
+                float s2 = max(dz_w_e[k * ne + e], 1.0f);
+                float ld = (0.5f * dz_d + s2) / (2.0f * (dz_d + s2));
+                float lu = (0.5f * dz_d + s2) / (2.0f * s2);
+                u_f_dn = ld * u_m1 + lu * u_v + (1.0f - ld - lu) * u_s[(k + 1u) * ne + e];
+            }
+        }
+        if (k == 0u) {
+            vadv = -min(wte_u, 0.0f) * (u_f_up - u_v) / (0.5f * dz_u);
+        } else if (k + 1u == nz) {
+            vadv = -max(wte_d, 0.0f) * (u_v - u_f_dn) / (0.5f * dz_d);
+        } else {
+            vadv = -(wte_u * (u_f_up - u_v) + wte_d * (u_v - u_f_dn)) / (0.5f * (dz_u + dz_d));
+        }
+    } else {
+        if (k + 1u < nz) {
+            uint midx0 = k * nc + cell0;
+            uint midx1 = k * nc + cell1;
+            uint widx0 = (k + 1u) * nc + cell0;
+            uint widx1 = (k + 1u) * nc + cell1;
+            float wt0 = w_s[widx0] - u_dot_gradz[midx0];
+            float wt1 = w_s[widx1] - u_dot_gradz[midx1];
+            float wt_e = 0.5f * (wt0 + wt1);
+            float dz_up = dz_w_e[k * ne + e];
+            float cfl_z = fabs(wt_e) * (dtau_v / max(dz_up, 1.0f));
+            float wt_eff = wt_e / max(1.0f, cfl_z / 0.40f);
+            float beta_upw = min(1.0f, 0.35f + 1.5f * cfl_z);
+            float du_dz = (u_s[(k + 1u) * ne + e] - u_v) / dz_up;
+            vadv += -0.5f * (wt_eff - beta_upw * fabs(wt_eff)) * du_dz;
+        }
+        if (k > 0u) {
+            uint m = k - 1u;
+            uint midx0 = m * nc + cell0;
+            uint midx1 = m * nc + cell1;
+            uint widx0 = k * nc + cell0;
+            uint widx1 = k * nc + cell1;
+            float wt0 = w_s[widx0] - u_dot_gradz[midx0];
+            float wt1 = w_s[widx1] - u_dot_gradz[midx1];
+            float wt_e = 0.5f * (wt0 + wt1);
+            float dz_dn = dz_w_e[m * ne + e];
+            float cfl_z = fabs(wt_e) * (dtau_v / max(dz_dn, 1.0f));
+            float wt_eff = wt_e / max(1.0f, cfl_z / 0.40f);
+            float beta_upw = min(1.0f, 0.35f + 1.5f * cfl_z);
+            float du_dz = (u_v - u_s[(k - 1u) * ne + e]) / dz_dn;
+            vadv += -0.5f * (wt_eff + beta_upw * fabs(wt_eff)) * du_dz;
+        }
     }
 
     tend_u_slow[gid] = rot_acc[gid] - grad_ke + vadv + visc_u[gid] + du_ext[gid];
@@ -15840,6 +15946,7 @@ def run_scvt_rk3_prep_metal(
     dt_ac: float,
     beta_hevi: float,
     dtau_stage: float = 0.0,
+    use_ws3_vadv: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Fused GPU SCVT RK3 stage prep (`scvt_rk3_prep_cell` float4 + `scvt_rk3_prep_edge` float4)."""
     nz, nc = m_s.shape
@@ -15925,19 +16032,20 @@ def run_scvt_rk3_prep_metal(
     tend_w_slow = ws["tend_w_slow"]
 
     dtau_v = float(dtau_stage) if float(dtau_stage) > 0.0 else float(dt_ac)
+    ws3_flag = 1 if use_ws3_vadv else 0
     lib.scvt_rk3_prep_edge(
         mc["c0"], mc["c1"], mc["inv_dc"],
         m_s.contiguous(), thm_s, rtot_s, pres_s, z_c.contiguous(), ke_cell,
         u_s.contiguous(), w_s.contiguous(), u_dot_gradz_s, dz_w_e.contiguous(),
         rot_acc.contiguous(), visc_u.contiguous(), du_ext.contiguous(),
         edge_c4, tend_u_slow,
-        u_dim, [float(C.GRAVITY), dtau_v, 0.0, 0.0],
+        u_dim, [float(C.GRAVITY), dtau_v, float(ws3_flag), 0.0],
         threads=nz * ne,
     )
     lib.scvt_w_adv_cell(
         mc["eoc"], mc["esgn"], mc["c0"], mc["c1"], mc["dv_edge"], mc["area_cell"],
         u_s.contiguous(), w_s.contiguous(), dz_c.contiguous(), u_dot_gradz_s,
-        tend_w_slow, u_dim, float(dtau_v), threads=(nz - 1) * nc,
+        tend_w_slow, [nz, nc, ne, ws3_flag], float(dtau_v), threads=(nz - 1) * nc,
     )
     return (
         edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_slow, tend_w_slow,

@@ -490,6 +490,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "enable_2d_crm_cmt",
     "enable_crm_rk3_tracer_transport",
     "enable_crm_ws3_vertical_momentum",
+    "enable_scvt_ws3_vertical_momentum",
     "enable_conv_cmt",
     "cmt_pg_factor",
     "crm_orientation_mode",

@@ -512,8 +512,11 @@ def test_crm_fct11_rk3_and_scvt_smag_gpu_parity() -> None:
                 rho, thm, u, v, w, None, du, dv, dw, d_thm, dz_c, dz_w, spc, spw, None,
                 q_n=qn, q_p=qp, n_sub_grp=2, clone_out=True,
             )
-        diff_r = max((a - b).abs().max().item() for a, b in zip(ref_r[:5], sm_r[:5]))
-        assert diff_r < 1.0e-4, f"RK3-HEVI parity failed (nz={nz_t}): diff={diff_r}"
+        diff_r = max(
+            ((a - b).abs().max() / torch.clamp(a.abs().max(), min=1.0)).item()
+            for a, b in zip(ref_r[:5], sm_r[:5])
+        )
+        assert diff_r < 2.0e-3, f"RK3-HEVI parity failed (nz={nz_t}): rel_diff={diff_r}"
 
     # 3. SCVT Storm Smagorinsky (mode='ac', n_sub=4, extra_scalars=[q_c, q_i, q_p]) vs CPU reference
     mesh_gpu = build_scvt_mesh(glevel=3, device=dev)

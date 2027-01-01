@@ -2505,6 +2505,18 @@ F_{z,k} &= \frac{1}{2}\Big[(1 - \beta_{\mathrm{upw},k})\tilde{w}_{\mathrm{eff},k
 \end{aligned} \tag{8.7d}
 $$
 
+`enable_scvt_ws3_vertical_momentum = true`（既定 false）では、親格子 SCVT の水平速度（`"a"` および `"ac"` モードの $\mathbf{u}_A$、`"c"` モードの辺法線速度 $u_C$）および界面鉛直速度 $w$ の鉛直移流において、上記の 1 次風上バイアス差分に替えて中点界面に対する非一様 3 点ラグランジュ 2 次上風再構成を用い（Wicker & Skamarock, 2002; Skamarock et al., 2012）、鉛直シア・上部対流圏ジェット・成層圏波動に対する過剰な数値鉛直拡散を低減する：
+
+$$
+\begin{aligned}
+L_d &= \frac{0.5\,s_1 + s_2}{2(s_1 + s_2)}, \qquad L_u = \frac{0.5\,s_1 + s_2}{2\,s_2}, \qquad L_{u2} = 1 - L_d - L_u, \\
+q_f &= L_d\,q_d + L_u\,q_u + L_{u2}\,q_{u2}, \\
+\left(\frac{\partial q}{\partial t}\right)_{\mathrm{adv},z} &= -\frac{\tilde{w}_{\mathrm{eff},u}(q_{f,u} - q_k) + \tilde{w}_{\mathrm{eff},d}(q_k - q_{f,d})}{0.5(s_u + s_d)}
+\end{aligned} \tag{8.7k}
+$$
+
+ここで $s_1$ は第 1 風上ノード $q_u$ と風下ノード $q_d$ を隔てる対象界面の鉛直間隔、$s_2$ は $q_u$ と第 2 風上ノード $q_{u2}$ の間隔であり、第 2 風上ノードが存在しない境界付近の界面では 2 点線形平均 $0.5(q_d + q_u)$ に切り替える。一様格子上では $(L_d, L_u, L_{u2}) = (3/8, 6/8, -1/8)$ に一致し、任意の非一様伸縮鉛直格子上で 2 次プロファイルを厳密に再現する。界面鉛直速度 $w$ はセル中心界面上で方向別クーラン上限 $0.45$ により同一ステンシルを適用し、水平速度は上限 $0.40$ および最下層（$k = 0$）・最上層（$k = N_z - 1$）の片側流入移流を適用する。
+
 純粋共配置 `"a"` モード（`step_scvt_agrid_rk3_hevi`）では、各音波サブステップにおける質量および温位の水平流束を Rhie and Chow (1983) 型の 4 階圧力安定化辺速度（$\alpha_{\mathrm{RC}} = 1.0$）で駆動し、チェッカーボード型圧力・速度分離を排除する：
 
 $$
