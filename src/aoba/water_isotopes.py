@@ -97,7 +97,7 @@ DD_CH4_WATER: float = -86.0
 EPS_SEAICE_18O: float = 2.91e-3
 EPS_SEAICE_HDO: float = 21.2e-3
 
-# Planes of the host closure's `water_flux` `[13, Nz, N_cells]` (interface planes: face between layers k and k + 1)
+# Planes of the host closure's `water_flux` `[14, Nz, N_cells]` (interface planes: face between layers k and k + 1)
 WATER_FLUX_PLANES: tuple[str, ...] = (
     "q_tot",         # total non-precipitating water after turbulent mixing [kg kg^-1]
     "m_up",          # updraft air mass crossing the interface per step [kg m^-2]
@@ -112,6 +112,7 @@ WATER_FLUX_PLANES: tuple[str, ...] = (
     "t_cond",        # temperature at which the layer condensate forms [K]
     "f_cld",         # layer cloud fraction [-]
     "m_sed_i",       # cloud-ice mass settling downward across bottom face of layer k per step [kg m^-2] (0 at k=0)
+    "m_sed_p",       # suspended-only precipitation mass settling downward across bottom face of layer k per step [kg m^-2] (0 at k=0)
 )
 
 # Planes of `land_water` `[34, N_cells]`: stores in kg m^-2 before and after the host surface step, and fluxes per step
@@ -912,7 +913,7 @@ def _step_convective_isotopes_core(
     dz_c: torch.Tensor,
     rain_cell: torch.Tensor,
     snow_cell: torch.Tensor,
-    water_flux: torch.Tensor,     # [13, Nz, N] (11/12-plane legacy accepted), see WATER_FLUX_PLANES
+    water_flux: torch.Tensor,     # [14, Nz, N] (11/12/13-plane legacy accepted), see WATER_FLUX_PLANES
     dt: float,
     q_p_old: torch.Tensor | None = None,  # [Nz, N] suspended precipitation before the closure
     q_p_new: torch.Tensor | None = None,  # [Nz, N] suspended precipitation after the closure
@@ -929,10 +930,12 @@ def _step_convective_isotopes_core(
     """
     q_tot, m_up, w_keep, dq_cond_u, dq_out_u, t_up, q_cond, q_out, p_fall, dq_evap, t_cond = water_flux[:11].unbind(0)
     m_sed_out = water_flux[12] if int(water_flux.shape[0]) >= 13 else torch.zeros_like(q_tot)
+    m_sed_p_out = water_flux[13] if int(water_flux.shape[0]) >= 14 else torch.zeros_like(q_tot)
     nz = int(q_tot.shape[0])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     z0 = torch.zeros_like(q_tot[0])
     m_sed_in = torch.cat([m_sed_out[1:], z0.unsqueeze(0)], dim=0) if nz > 1 else torch.zeros_like(q_tot)
+    m_sed_p_in = torch.cat([m_sed_p_out[1:], z0.unsqueeze(0)], dim=0) if nz > 1 else torch.zeros_like(q_tot)
     a18, ad, _, _ = equilibrium_fractionation_factors(t_cond)
     a18_u, ad_u, _, _ = equilibrium_fractionation_factors(t_up)
 
@@ -1023,13 +1026,24 @@ def _step_convective_isotopes_core(
             w_s = torch.clamp(p_fall - w_o, min=0.0)
             a_s = w_s * x_v
         w_a = w_o + w_s
-        x_p = torch.where(w_a > 1.0e-12, (q_out * dm * x_c + a_pl + a_s) / torch.clamp(w_a, min=1.0e-12), x_v)
-        ap_fall = p_fall * x_p
-        qp_iso_new = torch.clamp(q_p_new, min=0.0) * torch.clamp(1.0 + x_p, min=0.0) if q_p_new is not None and qp_iso is not None else None
+        x_p_loc = torch.where(w_a > 1.0e-12, (q_out * dm * x_c + a_pl + a_s) / torch.clamp(w_a, min=1.0e-12), x_v)
+        ap_fall = p_fall * x_p_loc
+        qp_iso_new = torch.zeros_like(q_tot) if q_p_new is not None and qp_iso is not None else None
         p, ap = z0, z0
         a_sed_in = z0
+        a_sed_p_in = z0
         x_new = x_v.clone()
         for k in range(nz - 1, -1, -1):
+            if qp_iso_new is not None and q_p_new is not None:
+                w_p_stay_loc = torch.clamp(w_a[k] - p_fall[k], min=0.0)
+                w_p_avail = w_p_stay_loc + m_sed_p_in[k]
+                x_p_mix = torch.where(
+                    w_p_avail > 1.0e-15 * dm[k],
+                    (w_p_stay_loc * x_p_loc[k] + a_sed_p_in) / torch.clamp(w_p_avail, min=1.0e-15 * dm[k]),
+                    x_p_loc[k],
+                )
+                a_sed_p_in = m_sed_p_out[k] * x_p_mix
+                qp_iso_new[k] = torch.clamp(q_p_new[k], min=0.0) * torch.clamp(1.0 + x_p_mix, min=0.0)
             p, ap = p + p_fall[k], ap + ap_fall[k]
             e = torch.minimum(dq_evap[k] * dm[k], p)
             pr = p - e
@@ -1136,7 +1150,7 @@ def step_water_isotopes(
     incoming isotope fields) so the column budget closes; uses the fused Metal/CUDA column kernel when available.
     `h_ocn` is the SST-based humidity of `ocean_surface_humidity` for ocean evaporation; without it `rh_sfc` is used.
     `mix_m` is the two-way turbulent exchange of `turbulent_exchange_mass`; without it only net fluxes carry isotopes.
-    `water_flux` `[13, Nz, N_cells]` holds the host closure's own water fluxes (`WATER_FLUX_PLANES`). With it, evaporation
+    `water_flux` `[14, Nz, N_cells]` holds the host closure's own water fluxes (`WATER_FLUX_PLANES`). With it, evaporation
     and turbulence first take `qn_old` to the water after the host's turbulent mixing; convection, condensation and rain
     then follow the host's fluxes layer by layer. Without it, they are inferred from the net column change of `q_n`.
     `land_water` `[34, N_cells]` holds the host's land water budget (`LAND_WATER_PLANES`). With it, the ratios of the land

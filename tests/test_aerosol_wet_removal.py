@@ -152,7 +152,7 @@ def test_rainout_prognostic_l_and_fcld_cap_and_plume_wbf() -> None:
         dz, z_c, rho = _column(nz, nc, dev)
         dm = rho * dz
         wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
-        assert wf.shape[0] == 13
+        assert wf.shape[0] == 14
         wf[6, 5] = 2.0e-4   # prognostic q_cond [kg/kg]
         wf[7, 5] = 5.0e-5   # strong q_out so q_l / k_r >> f_cld
         wf[8, 5] = wf[7, 5] * dm[5]

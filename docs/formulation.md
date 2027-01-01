@@ -2795,6 +2795,19 @@ $$
 
 where $T_{\mathrm{after,sub},k} = T_{\mathrm{base},k} - (L_{v0} + L_{f0})\Delta m_{\mathrm{sub},i,k} / (c_{pd}\Delta m_k)$, $W_{\mathrm{wb},k} = \Delta m_k\max(q_{\mathrm{sat,eq},k} - q_{v,k}^{\mathrm{pre}}, 0)/\gamma_{\mathrm{eq},k}$ is the layer wet-bulb deficit (leaving $W_{\mathrm{wb},k}^{\mathrm{rem}} = \max(W_{\mathrm{wb},k} - \Delta m_{\mathrm{sub},i,k}, 0)$ for subsequent precipitation evaporation), and $F_{i,\mathrm{sed},k}$ is exported as plane `12` (`"m_sed_i"`) of `WATER_FLUX_PLANES`. The final diagnostic cloud fraction $f_{\mathrm{cld},k}$ is evaluated from post-settling condensate $q_{c,k}^{n+1} + q_{i,k}^{n+1}$ via the same straight-through Markov upper bound as Eq. (8.14b).
 
+Suspended precipitation $q_p$ undergoes an implicit top-down sedimentation sweep (open at the surface, $k = 0$) driven by a physical terminal fall speed $v_{\mathrm{fall},k} = \max(\operatorname{softplus}(r_{10,k} + s_0),\ 10^{-4})^2\ [\mathrm{m\ s^{-1}}]$ predicted from the 11th profile channel $r_{10,k}$ and base scalar logit $s_0$, converted to the dimensionless Courant number $c_{\mathrm{sed},p,k} = v_{\mathrm{fall},k}\,\Delta t / \max(\Delta z_k,\ 1.0)$ with a vertical second-difference smoothness penalty (weight $1.0$) on the unit-step factor formed from $v_{\mathrm{fall},k}$:
+
+$$
+\begin{aligned}
+c_{\mathrm{sed},p,k} &= \frac{v_{\mathrm{fall},k}\,\Delta t}{\max(\Delta z_k,\ 1.0)}, \qquad a_{p,k} = \frac{c_{\mathrm{sed},p,k}}{1 + c_{\mathrm{sed},p,k}}, \qquad s_{p,k} = \prod_{j=0}^{k} a_{p,j} = \exp\!\left(\sum_{j=0}^{k}\left[\ln\max(c_{\mathrm{sed},p,j},\ 10^{-12}) - \ln(1 + c_{\mathrm{sed},p,j})\right]\right), \\
+M_{p,\mathrm{loc},k} &= \Delta m_k\,q_{p,k}^{\mathrm{avail}}, \qquad M_{p,\mathrm{avail},k} = M_{p,\mathrm{loc},k} + F_{p,\mathrm{sed},k+1}, \\
+M_{p,\mathrm{stay},k} &= \frac{M_{p,\mathrm{avail},k}}{1 + c_{\mathrm{sed},p,k}}, \qquad F_{p,\mathrm{sed},k} = M_{p,\mathrm{avail},k} - M_{p,\mathrm{stay},k}, \qquad q_{p,k}^{n+1} = \frac{M_{p,\mathrm{stay},k}}{\Delta m_k}, \\
+P_{\mathrm{fall},k} &= s_{p,k}\,M_{p,\mathrm{loc},k}, \qquad F_{p,\mathrm{sed},k}^{\mathrm{susp}} = (1 - s_{p,k-1})\,F_{p,\mathrm{sed},k}
+\end{aligned} \tag{8.14e}
+$$
+
+with $s_{p,-1} = 1$, so that $\sum_k P_{\mathrm{fall},k} = F_{p,\mathrm{sed},0}$ enters the top-down raindrop evaporation and Stefan melting scan while $F_{p,\mathrm{sed},k}^{\mathrm{susp}}$ (identically zero at $k = 0$) is exported as plane `13` (`"m_sed_p"`) of `WATER_FLUX_PLANES` for exact top-down suspended-precipitation water-isotope transport. Online distillation applies full unit weight on high-condensate input-conditioned regime biases ($\mathrm{IWP}_{\mathrm{in}} \ge 100$, $\mathrm{RWP}_{\mathrm{in}} \ge 20$, $\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$), including per-level mass-integrated conditional biases, alongside stratified warm-low-cloud ($\mathrm{LWP}_{\mathrm{in}} \ge 10$, $\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$) and global mean-closure terms.
+
 Sensible enthalpy closes in true temperature space via a top-down scan applying harmonic wet-bulb sub-cloud precipitation evaporation $\Delta m_{\mathrm{evap},k}$ (using efficiency $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$ outside the detached cloud fraction) and Stefan melting $\Delta m_{\mathrm{melt},k}$ capped strictly by layer sensible heat above $T_{\mathrm{freeze}}$, with surface wet-bulb freezing fraction $\sigma(s_1)$ when $T_{w,0} \le T_{\mathrm{freeze}}$ and precipitation fraction $f_{\mathrm{prec}} = \sigma(s_2)$ when surface precipitation is non-zero. All layers at or above the CRM lid ($k \ge k_{\mathrm{top,crm}}$) obey the exact rigid-lid identity (and when `want_flux = true`, `water_flux` planes `0, 5, 10` carry unchanged $(q_n, T, T)$ above $k_{\mathrm{top,crm}}$ so tracer and isotope ratios remain exact):
 
 $$

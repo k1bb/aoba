@@ -23,7 +23,7 @@ def test_exact_column_conservation_closure() -> None:
     nz, n_col = 32, 64
     dt = 600.0
 
-    raw_prof = torch.randn(n_col, 10, nz) * 2.0
+    raw_prof = torch.randn(n_col, 11, nz) * 2.0
     raw_scal = torch.randn(n_col, 3) * 2.0
 
     rho_d = torch.linspace(1.2, 0.05, nz).unsqueeze(1).expand(nz, n_col).clone()
@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1469,7 +1469,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1542,7 +1542,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1694,7 +1694,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1955,7 +1955,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
 
     # 1. Channel 8 unused (o_ret == o_noret) and exact invariance to swapping (q_v, q_c) at fixed (T_li, q_n)
     rho_1 = torch.full((4, 1), 0.9)
@@ -2073,7 +2073,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
 
     # (a) Subsaturated low cloud (RH = 96%, rp[3] = -2.0) grows monotonically with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
@@ -2757,7 +2757,7 @@ def test_closure_warmstart_newton_and_centered_subgrid_pdf() -> None:
     thm_b = (t_pre_b / ex) * (1.0 + C.RV_OVER_RD * qv_b)
 
     # Zero mass flux (rp[1]=-30), zero fallout (rp[2]=-30), near-zero dispersion (rp[3]=-20)
-    raw_prof = torch.full((b, 10, nz), -20.0)
+    raw_prof = torch.full((b, 11, nz), -20.0)
     raw_prof[:, 0, :] = -20.0
     raw_prof[:, 1, :] = -30.0
     raw_prof[:, 2, :] = -30.0
@@ -2888,7 +2888,7 @@ def test_v67_sc_subgrid_condensation_no_gradient_death() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, b = 8, 2
     dt = 720.0
     p_val = 97500.0
@@ -3626,7 +3626,7 @@ def test_implicit_momentum_mixing_conservation_inversion_and_gpu_parity() -> Non
     tau_x = torch.linspace(-0.08, 0.08, n_col)
     tau_y = torch.linspace(0.05, -0.05, n_col)
 
-    raw_prof = torch.zeros((n_col, 10, nz))
+    raw_prof = torch.zeros((n_col, 11, nz))
     raw_prof[:, 1, :] = -10.0  # suppress plume so mixing is purely implicit down-gradient
     raw_prof[:, 5, :] = 5.0    # softplus(5) ~ 5.0 >> 0.49 explicit CFL limit
     raw_prof[:, 6, :] = 5.0
@@ -3683,7 +3683,7 @@ def test_utls_wind_shear_preserved_at_init_and_zero_mixing_training() -> None:
     )
     import torch.nn.functional as F
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, b = 32, 4
     dt = 720.0
     net = CRMSelfDistillNet(nz=nz, hidden_dim=64)
@@ -3716,7 +3716,7 @@ def test_utls_wind_shear_preserved_at_init_and_zero_mixing_training() -> None:
 
     u_cur = u0.clone()
     v_cur = v0.clone()
-    raw_prof_init = torch.zeros((b, 10, nz))
+    raw_prof_init = torch.zeros((b, 11, nz))
     raw_prof_init[:, 1, :] = -10.0
     raw_prof_init[:, 5, :] = -5.0
     raw_prof_init[:, 6, :] = -5.0

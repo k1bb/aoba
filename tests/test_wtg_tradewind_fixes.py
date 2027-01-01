@@ -114,7 +114,7 @@ def _closure_test_inputs(nz: int = 18, n: int = 3, device: torch.device | str = 
     thm = (t_base / ex) * (1.0 + C.RV_OVER_RD * qn)
     u = torch.full_like(qn, -6.0)
     v = torch.zeros_like(qn)
-    raw_prof = torch.zeros((n, 10, nz), device=dev, dtype=torch.float32)
+    raw_prof = torch.zeros((n, 11, nz), device=dev, dtype=torch.float32)
     raw_prof[:, 1, :] = 6.0  # Strong deep convective mass flux logit
     raw_prof[:, 0, :] = 1.0  # Mild upward enthalpy logit
     raw_scal = torch.zeros((n, 3), device=dev, dtype=torch.float32)
@@ -203,7 +203,7 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     qp = torch.zeros_like(qn)
     thm = (t_sc / ex) * (1.0 + C.RV_OVER_RD * qn)
 
-    raw_prof = torch.zeros((n, 10, nz))
+    raw_prof = torch.zeros((n, 11, nz))
     raw_prof[:, 1, :] = -20.0  # disable streamtube mass exchange to isolate local condensation/fallout
     raw_prof[:, 2, :] = -2.5   # weak NN fallout fraction
     raw_prof[:, 3, :] = -10.0  # narrow subgrid moisture PDF (delta -> 0)
@@ -338,7 +338,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -362,12 +362,13 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     u_pre = torch.full_like(qn_post_ls, -5.0)
     v_pre = torch.zeros_like(qn_post_ls)
 
-    raw_prof = torch.zeros((n, 10, nz), dtype=torch.float32)
+    raw_prof = torch.zeros((n, 11, nz), dtype=torch.float32)
     raw_prof[:, 0, :] = 0.5
     raw_prof[:, 1, :] = 4.0
     raw_prof[:, 2, :] = 0.5   # positive alpha_nn -> rapid fallout q_out
     raw_prof[:, 3, :] = -1.5  # moderate logistic subgrid moisture dispersion (~0.20)
     raw_prof[:, 4, :] = 2.0
+    raw_prof[:, 10, :] = 2.0  # active precipitating terminal fall speed (~4.5 m/s)
     raw_scal = torch.zeros((n, 3), dtype=torch.float32)
     shf = torch.full((n,), 15.0)
     evap = torch.full((n,), 4.0e-5)
@@ -417,7 +418,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     t_nofus = (out_nofus["theta_m"] * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * out_nofus["q_v"])
     dt_fus = (t_new - t_nofus)[:, 0]
     melt_mask = torch.abs(t_env - 275.5) < 3.5
-    anvil_mask = (t_env <= 253.15) & (exner[:, 0] > 0.64)
+    anvil_mask = t_env <= 253.15
     assert melt_mask.any() and anvil_mask.any()
     assert dt_fus[melt_mask].mean().item() < -0.005, f"Expected melting cooling around 275.5 K, got {dt_fus[melt_mask]}"
     assert dt_fus[anvil_mask].mean().item() > 0.005, f"Expected freezing heating aloft, got {dt_fus[anvil_mask]}"
@@ -439,7 +440,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -463,7 +464,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     u_pre = torch.full_like(qn_post_ls, -5.0)
     v_pre = torch.zeros_like(qn_post_ls)
 
-    raw_prof = torch.zeros((n, 10, nz), dtype=torch.float32)
+    raw_prof = torch.zeros((n, 11, nz), dtype=torch.float32)
     raw_prof[:, 0, :] = 0.0    # zero NN enthalpy flux to isolate evaporative cooling
     raw_prof[:, 1, :] = -10.0  # suppress plume overturning so sub-cloud moistening isolates E_prec
     raw_prof[:, 2, :] = 2.0    # rapid upper cloud fallout
@@ -532,7 +533,7 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
         reconstruct_subgrid_heterogeneity,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, n = 24, 2
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)

@@ -23,7 +23,7 @@ from aoba.thermodynamics import qsat_mixed_val
 
 def test_v70_log1p_rh_tot_unclamped_and_gpu_parity() -> None:
     """Channel 7 encodes log1p(clamp(qn_tot/qs, 0, 50)), separating RH_tot = 2, 6, 15 with CPU<->GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
     nz, nc = 4, 3
     rho = torch.full((nz, nc), 0.5)
     dz = torch.full((nz, nc), 1000.0)

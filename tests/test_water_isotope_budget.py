@@ -416,7 +416,7 @@ def _closure(nc: int, dtype: torch.dtype = torch.float64, dev: str = "cpu", seed
     qc, qi = 2.0e-4 * (u(nz, nc) - 0.7).clamp(min=0.0) * (temp > 255.0), 5.0e-5 * (u(nz, nc) - 0.6).clamp(min=0.0) * (temp < 265.0)
     exner = (pres / C.P_REF) ** C.KAPPA_D
     f = dict(
-        raw_prof=3.0 * torch.randn(nc, 10, nz, generator=g, dtype=torch.float64), raw_scal=torch.randn(nc, 3, generator=g, dtype=torch.float64),
+        raw_prof=3.0 * torch.randn(nc, 11, nz, generator=g, dtype=torch.float64), raw_scal=torch.randn(nc, 3, generator=g, dtype=torch.float64),
         rho_d=pres / (287.05 * temp), dz_c=dz, exner=exner, temp_sfc=temp[0], thm_post_ls=temp / exner * (1.0 + C.RV_OVER_RD * qv),
         qn_post_ls=qv + qc + qi, qp_pre=q_p * u(nz, nc) ** 4, qc_pre=qc, qi_pre=qi, u_pre=0.0 * qv, v_pre=0.0 * qv,
     )
@@ -441,7 +441,7 @@ def _conv_args(f: dict[str, torch.Tensor], out: dict[str, torch.Tensor], r18=0.9
 def test_closure_water_fluxes_rebuild_the_host_water() -> None:
     """The exported fluxes must give the host's own vapor and precipitation, otherwise isotopes follow other water."""
     f, out = _closure(512)
-    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i = out["water_flux"].unbind(0)
+    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i, m_sed_p = out["water_flux"].unbind(0)
     dm = f["rho_d"] * f["dz_c"]
     assert float(m.max()) > 10.0 and float((m * dqo).sum(0).max()) > 1.0e-3  # the plume is active [kg m^-2]
     q, qu = q_tot.clone(), torch.zeros_like(q_tot[0])
@@ -458,6 +458,7 @@ def test_closure_water_fluxes_rebuild_the_host_water() -> None:
     precip = (p_fall - ev * dm).sum(0) / 720.0
     assert (precip - out["precip_rain"] - out["precip_snow"]).abs().max() < 1.0e-12
     assert float(m_sed_i[0].abs().max()) == 0.0
+    assert float(m_sed_p[0].abs().max()) == 0.0
     assert ((out["q_c"] + out["q_i"]) * dm - cld_stay).max() < 1.0e-12
 
 
@@ -1246,7 +1247,7 @@ def test_closure_water_fluxes_and_convective_isotopes_with_strong_cbl_heating_fl
     f64["shf"] = torch.full_like(f64["shf"], 350.0)
     f64["evap"] = torch.full_like(f64["evap"], 1.5e-4)
     out64 = apply_exact_conservation_closure(**f64, dt=720.0, want_flux=True)
-    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i = out64["water_flux"].unbind(0)
+    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i, m_sed_p = out64["water_flux"].unbind(0)
     dm = f64["rho_d"] * f64["dz_c"]
     q, qu = q_tot.clone(), torch.zeros_like(q_tot[0])
     for k in range(q.shape[0] - 1):

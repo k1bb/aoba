@@ -64,8 +64,8 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
-    assert _N_PROF_OUT == 10
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert _N_PROF_OUT == 11
 
     dt = 720.0
     rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1 = _build_cold_mixed_column()
@@ -99,7 +99,7 @@ def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation()
     out_hi = apply_exact_conservation_closure(
         rp_hi, rs, rho, dz, ex, tsfc, thm_dry, qn_dry, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt, want_flux=True,
     )
-    assert out_hi["water_flux"].shape[0] == 13
+    assert out_hi["water_flux"].shape[0] == 14
     # Higher rp[8] strictly lowers upper-layer cloud ice and increases downward m_sed_i flux
     assert float(out_hi["q_i"][5].mean()) < float(out_lo["q_i"][5].mean())
     assert float(out_hi["water_flux"][12, 5].mean()) > float(out_lo["water_flux"][12, 5].mean())
@@ -365,8 +365,8 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
 
 def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 75
-    assert _N_PROF_OUT == 10
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 6, 2
     rho = torch.tensor([[1.15], [1.05], [0.95], [0.85], [0.75], [0.65]]).expand(nz, nc).contiguous()
@@ -418,19 +418,19 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     _, h_hi, _, _ = _total_water_enthalpy_momentum(out_hi, rho, dz, ex, dt)
     assert torch.allclose(h_hi, h_lo, rtol=1.0e-4, atol=5.0e1)
 
-    # 2. Column-uniform f_sed = sigmoid(raw_scal[:, 0]): aloft q_p drains identically across levels (no aloft q_p trapping).
+    # 2. Top-down implicit q_p sedimentation driven by raw_scal[:, 0] + rp[10] (replaces v75 column-uniform f_sed).
     qp_unif = torch.full((nz, nc), 2.0e-4)
-    rp_fs = torch.full((nc, 10, nz), -10.0)
-    rs_fs = torch.tensor([[0.0, -2.0, 0.0], [1.5, -2.0, 0.0]])  # sigmoid(0)=0.5, sigmoid(1.5)~0.8176
+    rp_fs = torch.full((nc, 11, nz), -10.0)
+    rp_fs[:, 10, :] = 0.0
+    rs_fs = torch.tensor([[0.0, -2.0, 0.0], [1.5, -2.0, 0.0]])
     out_fs = apply_exact_conservation_closure(rp_fs, rs_fs, rho, dz, ex, tsfc, thm0, qv0, qp_unif, qc0, qi0, u0, v0, z1, z1, z1, z1, dt)
-    exp_0 = 2.0e-4 * (1.0 - float(torch.sigmoid(rs_fs[0, 0])))
-    exp_1 = 2.0e-4 * (1.0 - float(torch.sigmoid(rs_fs[1, 0])))
-    assert torch.allclose(out_fs["q_p"][:, 0], torch.full((nz,), exp_0), rtol=1.0e-5, atol=1.0e-7)
-    assert torch.allclose(out_fs["q_p"][:, 1], torch.full((nz,), exp_1), rtol=1.0e-5, atol=1.0e-7)
+    assert float((dm[:, 1] * out_fs["q_p"][:, 1]).sum()) < float((dm[:, 0] * out_fs["q_p"][:, 0]).sum())
+    assert float(out_fs["q_p"][-1, 0]) < float(out_fs["q_p"][0, 0])
+    assert float(out_fs["q_p"][-1, 1]) < float(out_fs["q_p"][0, 1])
 
-    # 3. Exact water, enthalpy, and momentum conservation on randomized 10-ch inputs + GPU parity
+    # 3. Exact water, enthalpy, and momentum conservation on randomized 11-ch inputs + GPU parity
     torch.manual_seed(75)
-    rp_rnd = torch.randn((nc, 10, nz)) * 2.0
+    rp_rnd = torch.randn((nc, 11, nz)) * 2.0
     rs_rnd = torch.randn((nc, 3)) * 1.5
     u_sh = torch.linspace(-4.0, 8.0, nz).unsqueeze(1).expand(nz, nc).contiguous()
     v_sh = torch.linspace(3.0, -3.0, nz).unsqueeze(1).expand(nz, nc).contiguous()
@@ -445,9 +445,9 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
 
     if torch.cuda.is_available() or torch.backends.mps.is_available():
         dev = torch.device("cuda" if torch.cuda.is_available() else "mps")
-        rp_b = torch.randn((nc, 10, nz)) * 2.0
+        rp_b = torch.randn((nc, 11, nz)) * 2.0
         rs_b = torch.randn((nc, 3)) * 1.5
-        p_mean_soa = torch.empty((10, nz, nc), device=dev, dtype=torch.float32)
+        p_mean_soa = torch.empty((11, nz, nc), device=dev, dtype=torch.float32)
         s_mean = torch.empty((nc, 3), device=dev, dtype=torch.float32)
         unc_out = torch.empty((nc,), device=dev, dtype=torch.float32)
         dispatch_crm_ens_mean_unc_transpose_metal(
@@ -467,3 +467,130 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
         for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec", "water_flux"):
             atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
             assert torch.allclose(out_g[k].cpu(), out_c[k], rtol=1.0e-3, atol=atol), f"GPU mismatch in {k}"
+
+
+def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> None:
+    """Verify v76 top-down q_p settling, exact m_sed_p plane 13 budget, GPU parity, and B2 DAgger/low-cloud losses."""
+    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert _N_PROF_OUT == 11
+    dt = 720.0
+    nz, nc = 8, 2
+    rho = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    dz = torch.full((nz, nc), 1200.0)
+    ex = torch.linspace(0.99, 0.55, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    temp = torch.linspace(292.0, 222.0, nz).unsqueeze(1).expand(nz, nc).contiguous()
+    qv0 = torch.full((nz, nc), 2.0e-3)
+    qc0 = torch.zeros_like(qv0)
+    qi0 = torch.zeros_like(qv0)
+    # Place suspended precipitation aloft so top-down settling fills mid/low levels
+    qp0 = torch.zeros_like(qv0)
+    qp0[6, :] = 4.0e-4
+    qp0[7, :] = 3.0e-4
+    thm0 = (temp * (1.0 + C.RV_OVER_RD * qv0)) / ex
+    u0 = torch.zeros_like(qv0)
+    v0 = torch.zeros_like(qv0)
+    tsfc = torch.full((nc,), 292.0)
+    z1 = torch.zeros((nc,))
+    dm = rho * dz
+
+    rp = torch.full((nc, 11, nz), -10.0)
+    rp[:, 10, :] = 0.0
+    rs = torch.tensor([[-0.5, -2.0, 0.0], [1.0, -2.0, 0.0]])
+    out_c = apply_exact_conservation_closure(
+        rp, rs, rho, dz, ex, tsfc, thm0, qv0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1, dt, want_flux=True,
+    )
+    wf = out_c["water_flux"]
+    assert wf.shape[0] == 14
+    m_sed_p = wf[13]
+    p_fall = wf[8]
+    # Surface suspended-settling flux is identically zero; aloft precipitation moves downward into k=0..5
+    assert float(m_sed_p[0].abs().max()) == 0.0
+    assert float(m_sed_p[1:].max()) > 0.0
+    assert float(out_c["q_p"][:6, 0].sum()) > 1.0e-5
+    # Column suspended-only q_p budget closes exactly: sum(dm * q_p_new) + sum(p_fall) == sum(dm * (q_p_0 + q_out_strat))
+    w_p_in = (dm * (qp0 + wf[7])).sum(dim=0)
+    w_p_out = (dm * out_c["q_p"]).sum(dim=0) + p_fall.sum(dim=0)
+    assert float((dm * wf[1]).abs().max()) < 1.0e-3  # plume suppressed so q_out_plume ~ 0
+    assert torch.allclose(w_p_out, w_p_in, rtol=1.0e-5, atol=1.0e-5)
+
+    # Full conservation of water, enthalpy, momentum
+    w_in = (dm * (qv0 + qp0)).sum(dim=0)
+    h_in = (dm * (C.CP_D * temp - C.L_V0 * qp0)).sum(dim=0)
+    w_out, h_out, u_out, v_out = _total_water_enthalpy_momentum(out_c, rho, dz, ex, dt)
+    assert torch.allclose(w_out, w_in, rtol=1.0e-5, atol=1.0e-5)
+    assert torch.allclose(h_out, h_in, rtol=1.0e-4, atol=5.0e1)
+    assert torch.allclose(u_out, (dm * u0).sum(dim=0), rtol=1.0e-5, atol=1.0e-4)
+    assert torch.allclose(v_out, (dm * v0).sum(dim=0), rtol=1.0e-5, atol=1.0e-4)
+
+    # CPU <-> GPU parity across all 14 water_flux planes
+    if torch.cuda.is_available() or torch.backends.mps.is_available():
+        dev = torch.device("cuda" if torch.cuda.is_available() else "mps")
+        out_g = dispatch_crm_distill_closure_metal(
+            raw_prof=rp.to(dev), raw_scal=rs.to(dev),
+            rho_d=rho.to(dev), dz_c=dz.to(dev), exner=ex.to(dev), temp_sfc=tsfc.to(dev),
+            thm_post_ls=thm0.to(dev), qn_post_ls=qv0.to(dev),
+            qp_pre=qp0.to(dev), qc_pre=qc0.to(dev), qi_pre=qi0.to(dev),
+            u_pre=u0.to(dev), v_pre=v0.to(dev),
+            shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev),
+            dt=dt, is_soa=False, want_flux=True,
+        )
+        for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec", "water_flux"):
+            atol = 1.0e-2 if k == "theta_m" else (5.0e-5 if k == "water_flux" else 1.0e-5)
+            assert torch.allclose(out_g[k].cpu(), out_c[k], rtol=1.0e-3, atol=atol), f"v76 GPU mismatch in {k}"
+
+    # Verify B2 DAgger high-condensate per-level loss + stratified low-cloud regime loss & sed_p smoothness
+    b = 4
+    rho_b = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dz_b = torch.full((nz, b), 1200.0)
+    ex_b = torch.linspace(0.99, 0.55, nz).unsqueeze(1).expand(nz, b).contiguous()
+    t_b = torch.linspace(292.0, 222.0, nz).unsqueeze(1).expand(nz, b).contiguous()
+    p_b = C.P_REF * torch.pow(ex_b, 3.5)
+    qs_b = torch.clamp(qsat_mixed_val(t_b, p_b), min=1.0e-7, max=0.1)
+    qc_b = torch.zeros((nz, b))
+    qi_b = torch.zeros((nz, b))
+    qp_b = torch.zeros((nz, b))
+    # Cols 0,1: stratified warm low-cloud (LWP >= 10, IWP < 10); Cols 2,3: non-strat DAgger high-condensate
+    qc_b[:2, 0:2] = 2.0e-5
+    qc_b[:3, 2:4] = 1.0e-4
+    qi_b[5:7, 2:4] = 2.0e-4
+    qp_b[2:5, 2:4] = 6.0e-5
+    qv_b = torch.clamp(0.92 * qs_b, min=1.0e-6)
+    qn_b = qv_b + qc_b + qi_b
+    thm_b = (t_b * (1.0 + C.RV_OVER_RD * qv_b)) / ex_b
+    u_b = torch.zeros((nz, b))
+    v_b = torch.zeros((nz, b))
+    tsfc_b = torch.full((b,), 292.0)
+    z1_b = torch.zeros((b,))
+    dm_b = rho_b * dz_b
+    strat_mask = torch.tensor([1.0, 1.0, 0.0, 0.0])
+
+    with torch.no_grad():
+        rp_t = torch.zeros((b, 11, nz))
+        rs_t = torch.zeros((b, 3))
+        o_t = apply_exact_conservation_closure(rp_t, rs_t, rho_b, dz_b, ex_b, tsfc_b, thm_b, qn_b, qp_b, qc_b, qi_b, u_b, v_b, z1_b, z1_b, z1_b, z1_b, dt)
+        tgt_p = torch.stack([o_t["theta_m"], o_t["q_n"], o_t["q_p"], o_t["q_c"], o_t["q_i"], o_t["u"], o_t["v"], o_t["f_cld"]], dim=0).permute(2, 0, 1).contiguous()
+        tgt_s = torch.stack([o_t["precip_rain"], o_t["precip_snow"], o_t["f_prec"]], dim=1).contiguous()
+
+    rp_p = torch.zeros((2 * b, 11, nz), requires_grad=True)
+    rs_p = torch.zeros((2 * b, 3), requires_grad=True)
+    pred_b = apply_exact_conservation_closure(rp_p, rs_p, rho_b, dz_b, ex_b, tsfc_b, thm_b, qn_b, qp_b, qc_b, qi_b, u_b, v_b, z1_b, z1_b, z1_b, z1_b, dt)
+    pred_err = {k: v.clone() for k, v in pred_b.items()}
+    # Inject error strictly into non-stratified DAgger high-condensate cols 2,3
+    pred_err["q_p"] = pred_err["q_p"].clone()
+    pred_err["q_p"][4, 2:4] = pred_err["q_p"][4, 2:4] + 2.0e-5
+    pred_err["q_p"][4, b + 2 : b + 4] = pred_err["q_p"][4, b + 2 : b + 4] + 2.0e-5
+    l_0, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex_b, dt, dm=dm_b, qn_in=qn_b, t_in=t_b, qsat_in=qs_b,
+        pred_both=pred_b, strat_mask=strat_mask, qi_in=qi_b, qp_in=qp_b, qc_in=qc_b,
+        sed_p_logit_both=(rp_p[:, 10, :] + rs_p[:, 0:1]).transpose(0, 1).contiguous(),
+    )
+    l_e, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex_b, dt, dm=dm_b, qn_in=qn_b, t_in=t_b, qsat_in=qs_b,
+        pred_both=pred_err, strat_mask=strat_mask, qi_in=qi_b, qp_in=qp_b, qc_in=qc_b,
+        sed_p_logit_both=(rp_p[:, 10, :] + rs_p[:, 0:1]).transpose(0, 1).contiguous(),
+    )
+    assert float((l_e - l_0).detach()) > 1.0, f"B2 DAgger hi-condensate per-level loss too weak: {float((l_e - l_0).detach()):.3f}"
+    l_e.backward()
+    assert rp_p.grad is not None and torch.isfinite(rp_p.grad).all()
+    assert rs_p.grad is not None and torch.isfinite(rs_p.grad).all()
+    assert float(rp_p.grad[2:4, 10, :].abs().sum().detach()) > 0.0
