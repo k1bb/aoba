@@ -8975,7 +8975,12 @@ kernel void crm_distill_closure_col(
     ulong rp_base = c_u * ulong(n_prof_u) * nz_u;
     ulong rs_base = c_u * 3ul;
     ulong plane = nz_u * N_u;
-#define RP_LOAD(f_idx, k_idx) (is_soa ? raw_prof[(ulong(f_idx) * nz_u + ulong(k_idx)) * N_u + c_u] : raw_prof[rp_base + ulong(f_idx) * nz_u + ulong(k_idx)])
+    // Hoist SoA/AoS layout strides once per column (avoids per-load ternary branches
+    // and avoids CUDA 13.0.2 ptxas 64-bit uniform-register negative-stride miscompilation).
+    ulong rp_col_base = is_soa ? c_u : rp_base;
+    ulong rp_f_stride = is_soa ? plane : nz_u;
+    ulong rp_k_stride = is_soa ? N_u : 1ul;
+#define RP_LOAD(f_idx, k_idx) (raw_prof[rp_col_base + ulong(f_idx) * rp_f_stride + ulong(k_idx) * rp_k_stride])
 
     float shf   = sfc_7[N_u + c_u];
     float evap  = sfc_7[2ul * N_u + c_u];
