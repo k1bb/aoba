@@ -805,11 +805,22 @@ def step_radionuclides_column(
     return emis, dry, wet
 
 
+def _suspended_and_melt_planes(water_flux: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Settling of suspended precipitation through the bottom face of each layer (`m_sed_p`) and melted falling cloud ice
+    (`dm_melt_i`) per step [kg m^-2]; zero for a closure that does not export them."""
+    n = int(water_flux.shape[0])
+    zero = torch.zeros_like(water_flux[8])
+    return (
+        torch.clamp(water_flux[13], min=0.0) if n >= 14 else zero,
+        torch.clamp(water_flux[14], min=0.0) if n >= 15 else zero,
+    )
+
+
 def _aerosol_plume_transport_core(
     q: torch.Tensor,             # [n_tr, Nz, N] tracer mixing ratios
     rho_d: torch.Tensor,
     dz_c: torch.Tensor,
-    water_flux: torch.Tensor,    # [11, Nz, N] host closure fluxes (water_isotopes.WATER_FLUX_PLANES)
+    water_flux: torch.Tensor,    # [11-15, Nz, N] host closure fluxes (water_isotopes.WATER_FLUX_PLANES)
     r_scav: torch.Tensor,        # [n_tr, N] in-plume scavenging ratio R
     max_substeps: int = MAX_AEROSOL_PLUME_SUBSTEPS,
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -819,11 +830,13 @@ def _aerosol_plume_transport_core(
     layer, sheds it into the layer above and sinks the same air mass back down (compensating subsidence), as the water
     of `water_isotopes._step_convective_isotopes_core` does. Inside the updraft the share `R * E` of the tracer goes
     into precipitation, with `E = dq_out_u / dq_cond_u` the share of the updraft condensate that rains out (Stier et
-    al., 2005, Eq. 6-7). That tracer falls with the precipitation; evaporation in a layer releases the evaporated share
-    of it (Stier et al., 2005, Eq. 11-12), and the rest reaches the ground. The column closes to round-off.
+    al., 2005, Eq. 6-7). That tracer falls with the precipitation, both the part that reaches the ground within the step
+    and the part that settles through the layer (`m_sed_p`); evaporation in a layer releases the evaporated share of it
+    (Stier et al., 2005, Eq. 11-12), and the rest reaches the ground. The column closes to round-off.
     """
     m_up, w_keep, dq_cond_u, dq_out_u, t_up = water_flux[1], water_flux[2], water_flux[3], water_flux[4], water_flux[5]
     p_fall, dq_evap = water_flux[8], water_flux[9]
+    p_sed, p_melt = _suspended_and_melt_planes(water_flux)
     n_tr, nz = int(q.shape[0]), int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     fp = torch.where(dq_cond_u > 1.0e-6, torch.clamp(dq_out_u / torch.clamp(dq_cond_u, min=1.0e-6), 0.0, 1.0),
@@ -863,15 +876,16 @@ def _aerosol_plume_transport_core(
     p = torch.zeros_like(dm[0])
     a = z0.clone()
     for k in range(nz - 1, -1, -1):
-        p = p + torch.clamp(p_fall[k], min=0.0)
+        p = p + torch.clamp(p_fall[k], min=0.0) + p_melt[k]
         a = a + sc[:, k]
         e_raw = torch.clamp(dq_evap[k], min=0.0) * dm[k]
         e = torch.minimum(e_raw, p)
         evap_active = (e_raw > 0.0) & (a > 0.0)
-        full_evap = (p <= 1.0e-12) | ((p - e) <= 1.0e-12)
+        p_car = p + p_sed[k]  # All the precipitation that carries the tracer through this layer
+        full_evap = (p_car <= 1.0e-12) | ((p_car - e) <= 1.0e-12)
         rel = torch.where(
             evap_active,
-            torch.where(full_evap, a, a * e / torch.clamp(p, min=1.0e-12)),
+            torch.where(full_evap, a, a * e / torch.clamp(p_car, min=1.0e-12)),
             torch.zeros_like(a),
         )
         chi[:, k] = chi[:, k] + rel / dm[k]
@@ -908,7 +922,7 @@ def _aerosol_rainout_core(
     q: torch.Tensor,             # [n_tr, Nz, N] tracer mixing ratios
     rho_d: torch.Tensor,
     dz_c: torch.Tensor,
-    water_flux: torch.Tensor,    # [11, Nz, N] host closure fluxes (water_isotopes.WATER_FLUX_PLANES)
+    water_flux: torch.Tensor,    # [11-15, Nz, N] host closure fluxes (water_isotopes.WATER_FLUX_PLANES)
     r_phase: torch.Tensor,       # [3, n_tr, N] scavenged share R in liquid, mixed-phase and ice cloud
     c_wash: torch.Tensor,        # [2, n_tr] below-cloud coefficients for rain and snow [m^2 kg^-1]
     dt: float,
@@ -917,13 +931,16 @@ def _aerosol_rainout_core(
 
     PyTorch twin of the `aerosol_rainout_col` GPU kernel. In-cloud: with Q the precipitation a layer cloud forms
     (`q_out`), the layer loses `R f (1 - exp(-k dt))`, `k = k_min + Q / L`, over the precipitating share
-    `f = Q / (k L)`. Below-cloud: `1 - exp(-c P dt)` with the layer-mean precipitation flux P. The tracer falls with
-    the precipitation, and evaporation in a layer releases the evaporated share of it (Stier et al., 2005, Eq. 11-12).
+    `f = Q / (k L)`. Below-cloud: `1 - exp(-c P dt)` with the layer-mean precipitation flux P. P is the precipitation
+    that reaches the ground within the step (`p_fall` and melted cloud ice, less evaporation) plus the suspended
+    precipitation that settles through the layer (`m_sed_p`). The tracer falls with both, and evaporation in a layer
+    releases the evaporated share of it (Stier et al., 2005, Eq. 11-12).
     The column closes to round-off. Rain formed inside the convective plume is left to `aerosol_plume_transport`.
     """
     q_cond, q_out, p_fall, dq_evap, t_cond = water_flux[6], water_flux[7], water_flux[8], water_flux[9], water_flux[10]
     has_fcld = int(water_flux.shape[0]) >= 12
     f_cld = water_flux[11] if has_fcld else torch.zeros_like(q_cond)
+    p_sed, p_melt = _suspended_and_melt_planes(water_flux)
     nz = int(q.shape[1])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     l_fit = rainout_cloud_water(t_cond)
@@ -947,10 +964,11 @@ def _aerosol_rainout_core(
     p = torch.zeros_like(dm[0])
     a = torch.zeros_like(chi[:, 0])
     for k in range(nz - 1, -1, -1):
-        p_in = p + torch.clamp(p_fall[k], min=0.0)
+        p_in = p + torch.clamp(p_fall[k], min=0.0) + p_melt[k]
         e_raw = torch.clamp(dq_evap[k], min=0.0) * dm[k]
         e = torch.minimum(e_raw, p_in)
-        p_mean = 0.5 * (p + p_in - e)
+        p_mean = 0.5 * (p + p_in - e + p_sed[k] + (p_sed[k + 1] if k + 1 < nz else 0.0))
+        p_car = p_in + p_sed[k]  # All the precipitation that carries the tracer through this layer
         fi_k = f_ice[k].unsqueeze(0)
         r = (1.0 - fi_k) * r_phase[0] + fi_k * r_phase[2]
         c = torch.where(liquid[k], c_wash[0].unsqueeze(1), c_wash[1].unsqueeze(1))
@@ -959,10 +977,10 @@ def _aerosol_rainout_core(
         lost = chi[:, k] * (r * f_in[k] * ew + om_ew)
         a = a + lost * dm[k]
         evap_active = (e_raw > 0.0) & (a > 0.0)
-        full_evap = (p_in <= 1.0e-12) | ((p_in - e) <= 1.0e-12)
+        full_evap = (p_car <= 1.0e-12) | ((p_car - e) <= 1.0e-12)
         rel = torch.where(
             evap_active,
-            torch.where(full_evap, a, a * e / torch.clamp(p_in, min=1.0e-12)),
+            torch.where(full_evap, a, a * e / torch.clamp(p_car, min=1.0e-12)),
             torch.zeros_like(a),
         )
         chi[:, k] = chi[:, k] - lost + rel / dm[k]

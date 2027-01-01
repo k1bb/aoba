@@ -483,3 +483,68 @@ def test_wet_removal_edge_case_fixes_cpu_and_gpu() -> None:
         assert float(wet_fc[0, 1]) < float(wet_fc[0, 0]) * 1.05
 
 
+
+
+def test_wet_removal_follows_suspended_precipitation_and_melted_ice() -> None:
+    """Planes 13/14 (`m_sed_p`, `dm_melt_i`): settling precipitation washes out and carries tracer, melted ice is rain."""
+    nz, nc, dt = 12, 3, 720.0
+    i_sed, i_melt = WATER_FLUX_PLANES.index("m_sed_p"), WATER_FLUX_PLANES.index("dm_melt_i")
+    for dev in _DEVS:
+        dz, _, rho = _column(nz, nc, dev)
+        dm = rho * dz
+        q = torch.full((1, nz, nc), 1.0e-9, device=dev)
+        r_ph = torch.stack([torch.full((1, nc), x, device=dev) for x in (0.85, 0.75, 0.10)], dim=0)
+        c = torch.full((2, 1), 1.0e-1, device=dev)
+        r_s = torch.full((1, nc), PLUME_R_SOLUBLE, device=dev)
+
+        def rain(wf: torch.Tensor, c_w: torch.Tensor = c) -> tuple[torch.Tensor, torch.Tensor]:
+            q_new, wet = aerosol_rainout(q, rho, dz, wf, r_ph, c_w, dt)
+            q_ref, wet_ref = _aerosol_rainout_core(q, rho, dz, wf, r_ph, c_w, dt)
+            assert torch.allclose((q_new * dm).sum(1) + wet, (q * dm).sum(1), rtol=2.0e-5)
+            assert torch.allclose(q_new, q_ref, rtol=1.0e-5) and torch.allclose(wet, wet_ref, rtol=1.0e-4, atol=1.0e-17)
+            return q_new, wet
+
+        def plume(wf: torch.Tensor) -> torch.Tensor:
+            q_new, wet = aerosol_plume_transport(q, rho, dz, wf, r_s)
+            q_ref, wet_ref = _aerosol_plume_transport_core(q, rho, dz, wf, r_s)
+            assert torch.allclose((q_new * dm).sum(1) + wet, (q * dm).sum(1), rtol=2.0e-5)
+            assert torch.allclose(q_new, q_ref, rtol=1.0e-5) and torch.allclose(wet, wet_ref, rtol=1.0e-4, atol=1.0e-17)
+            return wet
+
+        wf = torch.zeros((len(WATER_FLUX_PLANES), nz, nc), device=dev)
+        wf[10] = 285.0
+        wf[7, 8] = 1.0e-5  # layer cloud in layer 8
+        wf[1, 7], wf[3, 7], wf[4, 7] = 0.3 * dm[7], 1.0e-3, 5.0e-4  # plume rain released into layer 8
+        wf[8, 8] = 1.0e-2
+        wf[9, 3] = 2.5e-3 / dm[3]  # a quarter of it evaporates in layer 3
+
+        # The same rain as melted ice instead of through-falling precipitation gives the same removal
+        as_melt = wf.clone()
+        as_melt[i_melt, 8], as_melt[8, 8] = wf[8, 8], 0.0
+        for a, b in zip(rain(wf), rain(as_melt)):
+            assert torch.allclose(a, b, rtol=1.0e-6)
+        assert torch.allclose(plume(wf), plume(as_melt), rtol=1.0e-6)
+
+        # Evaporation releases its share of all the precipitation in the layer (2.5 of 10 + 15 units), not of the rain alone
+        c_zero = torch.zeros((2, 1), device=dev)
+        settling = wf.clone()
+        settling[i_sed, 1:9] = 1.5e-2
+        no_evap = wf.clone()
+        no_evap[9] = 0.0
+        assert torch.allclose(rain(wf, c_zero)[1], 0.75 * rain(no_evap, c_zero)[1], rtol=1.0e-4)
+        assert torch.allclose(rain(settling, c_zero)[1], 0.90 * rain(no_evap, c_zero)[1], rtol=1.0e-4)
+        assert torch.allclose(plume(settling), plume(no_evap) * 0.90, rtol=1.0e-4)
+
+        # Settling precipitation alone washes out the layers it crosses, with the mean of its two face fluxes
+        only_sed = torch.zeros_like(wf)
+        only_sed[10] = 285.0
+        only_sed[i_sed, 4:7] = 2.0e-2
+        q_sed, _ = rain(only_sed)
+        keep = torch.exp(-1.0e-1 * 2.0e-2 * torch.tensor([0.5, 1.0, 1.0, 0.5], device=dev))
+        assert torch.allclose(q_sed[0, 3:7, 0], q[0, 3:7, 0] * keep, rtol=1.0e-5)
+        assert torch.equal(q_sed[0, :3], q[0, :3]) and torch.equal(q_sed[0, 7:], q[0, 7:])
+
+        # A closure without the two planes behaves as if both were zero
+        for a, b in zip(rain(wf), rain(wf[:12])):
+            assert torch.equal(a, b)
+        assert torch.equal(plume(wf), plume(wf[:12]))
