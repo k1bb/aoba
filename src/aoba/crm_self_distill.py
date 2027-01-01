@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 76  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 77  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23

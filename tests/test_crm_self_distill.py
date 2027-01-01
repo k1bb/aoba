@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1469,7 +1469,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1542,7 +1542,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1694,7 +1694,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1955,7 +1955,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
 
     # 1. Channel 8 unused (o_ret == o_noret) and exact invariance to swapping (q_v, q_c) at fixed (T_li, q_n)
     rho_1 = torch.full((4, 1), 0.9)
@@ -2073,7 +2073,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
 
     # (a) Subsaturated low cloud (RH = 96%, rp[3] = -2.0) grows monotonically with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
@@ -2888,7 +2888,7 @@ def test_v67_sc_subgrid_condensation_no_gradient_death() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     nz, b = 8, 2
     dt = 720.0
     p_val = 97500.0
@@ -3683,7 +3683,7 @@ def test_utls_wind_shear_preserved_at_init_and_zero_mixing_training() -> None:
     )
     import torch.nn.functional as F
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     nz, b = 32, 4
     dt = 720.0
     net = CRMSelfDistillNet(nz=nz, hidden_dim=64)

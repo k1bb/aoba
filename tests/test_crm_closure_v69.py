@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     assert _N_PROF_OUT == 11
 
     dt = 720.0
@@ -365,7 +365,7 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
 
 def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 6, 2
@@ -471,7 +471,7 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
 
 def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> None:
     """Verify v76 top-down q_p settling, exact m_sed_p plane 13 budget, GPU parity, and B2 DAgger/low-cloud losses."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 76
+    assert CRM_DISTILL_CLOSURE_VERSION == 77
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 8, 2
