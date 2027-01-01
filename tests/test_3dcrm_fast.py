@@ -124,10 +124,12 @@ def test_3d_fct_11_gpu_cpu_parity_and_conservation(device: str, shape_xy: tuple[
 @pytest.mark.parametrize("device", _gpu_devices())
 @pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (24, 24), (32, 32), (40, 40)])
 @pytest.mark.parametrize("with_coriolis", [False, True])
+@pytest.mark.parametrize("ws3", [False, True])
 def test_3d_rk3_hevi_gpu_cpu_parity(
-    device: str, shape_xy: tuple[int, int], with_coriolis: bool
+    device: str, shape_xy: tuple[int, int], with_coriolis: bool, ws3: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify fused 3D stage-prep & HEVI acoustic kernels match CPU RK3-HEVI across substeps."""
+    monkeypatch.setattr("aoba.kernels._CRM_WS3_VERTICAL_MOMENTUM", ws3)
     ny, nx = shape_xy
     nz, ncol = 24, 3
     dx = dy = 4000.0
@@ -1039,8 +1041,9 @@ def test_crm_student_w_qke_nc_ni_fused_parity(
     assert rel_ni < 1.0e-5
 
 
+@pytest.mark.parametrize("ws3", [False, True])
 @pytest.mark.parametrize("device", _gpu_devices())
-def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
+def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str, ws3: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify L2-chunked multi-column (`n_col=11` across `[0..4), [4..8), [8..11)`) stage prep,
     `tile8x4x8` RK3-HEVI, and `crm_3d_fct_quad_*` kernels match unchunked GPU and CPU references."""
     import copy as _copy
@@ -1049,6 +1052,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
     from aoba import constants as C
     from aoba.crm import _compute_3d_sgs_tendencies
 
+    monkeypatch.setattr("aoba.kernels._CRM_WS3_VERTICAL_MOMENTUM", ws3)
     dev = torch.device(device)
     lib = _get_gpu_lib(dev)
     assert lib is not None
@@ -1208,7 +1212,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
             lib.crm_stage_uv_tile16x8(
                 r_st, rho_tot_s, thm_s, a_p_s, ql_c, u_st, v_st, w_st, du_s, dv_s, tTh_c,
                 u_mean, v_mean, dzw_c, spc_c, fcor_c, uv_tot2, c_anom_h4, th_slow_h4, prep_scale,
-                u_dim4, [1, 1, k_sp0, (col_0 << 16) | cur_b], [dx, dy, dt_dyn, 0.0],
+                u_dim4, [1, 1, k_sp0, (col_0 << 16) | cur_b], [dx, dy, dt_dyn, float(ws3)], dzc_c,
                 threads=(nz * cur_b * tiles_uv * 128,), group_size=(128,),
             )
             lib.crm_stage_w_hevi_tile16x8(

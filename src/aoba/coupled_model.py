@@ -64,6 +64,7 @@ from aoba.kernels import (
     dispatch_crm_student_w_qke_nc_ni_metal,
     dispatch_q_conv_diag_metal,
     mean_2d,
+    set_crm_ws3_vertical_momentum,
     set_fp16_fast_dynamics_default,
 )
 from aoba.kernels_extra import set_crm_rk3_tracer_transport
@@ -314,6 +315,7 @@ class AOBAConfig:
     crm_sfc_tiles: int = 4                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; 4 = 2x2 square tiles for 24x24 3D CRM)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
     enable_crm_rk3_tracer_transport: bool = True   # 3-D CRM tracers: RK3 high-order fluxes with a positivity-only limit (Eq. 8.7j)
+    enable_crm_ws3_vertical_momentum: bool = False  # CRM u, v: third-order Wicker-Skamarock vertical advection instead of first-order upwind (2-D and 3-D CRMs)
     enable_conv_cmt: bool = True             # Unified isotropic downgradient CMT (Gregory 1997; Wu & Yanai 1994) applied identically across 2D CRM teachers & OSSP students
     cmt_pg_factor: float = 0.40              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
     crm_orientation_mode: str = "shear"      # 2D CRM curtain azimuth orientation: "fixed" (E-W), "random" (per-column quasi-random), or "shear" (local deep tropospheric shear)
@@ -4004,6 +4006,7 @@ def step_aoba_model(
     assert model.sfc_sub is not None and model.clim_sub is not None
     cfg = model.cfg
     set_fp16_fast_dynamics_default(bool(getattr(cfg, "enable_fp16_fast_dynamics", True)))
+    set_crm_ws3_vertical_momentum(bool(cfg.enable_crm_ws3_vertical_momentum))
     use_rk3_3d = bool(cfg.enable_crm_rk3_tracer_transport) and int(cfg.crm_ny) > 1
     set_crm_rk3_tracer_transport(use_rk3_3d)
     if str(cfg.ocean_mode).strip().lower() == "ogcm_only":
@@ -10015,7 +10018,7 @@ def step_aoba_model(
                             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_pool_act, ny_full, nx_full, ny_t, nx_t,
                             round(float(dt), 6), round(float(_shadow_alpha), 6), int(n_crm_dyn_eff), str(cfg.microphysics_scheme), k_top_crm_sp,
                             _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t, _opt_crm_keys,
-                            bool(cfg.enable_2d_crm_cmt), bool(cfg.enable_crm_rk3_tracer_transport), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _use_ms24_t,
+                            bool(cfg.enable_2d_crm_cmt), bool(cfg.enable_crm_rk3_tracer_transport), bool(cfg.enable_crm_ws3_vertical_momentum), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _use_ms24_t,
                         )
                         _do_lt_async = bool(cfg.enable_lightning)
                         _lscheme_async = str(getattr(cfg, "lightning_scheme", "diagnostic")).strip().lower()
@@ -10569,7 +10572,7 @@ def step_aoba_model(
                         id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_pool_act, ny_full, nx_full, ny_t, nx_t,
                         round(float(dt), 6), round(float(_shadow_alpha), 6), str(cfg.microphysics_scheme), k_top_crm_sp,
                         _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t, _opt_crm_keys,
-                        bool(cfg.enable_2d_crm_cmt), bool(cfg.enable_crm_rk3_tracer_transport), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _want_kh_iso, _use_ms24_t,
+                        bool(cfg.enable_2d_crm_cmt), bool(cfg.enable_crm_rk3_tracer_transport), bool(cfg.enable_crm_ws3_vertical_momentum), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(), _want_kh_iso, _use_ms24_t,
                     )
                     ossp_t_out = run_cuda_graph_cached(
                         ossp_t_key, ossp_t_in, _super_ossp_pre_teacher_body,

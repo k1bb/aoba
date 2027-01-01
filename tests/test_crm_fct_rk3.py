@@ -117,3 +117,36 @@ def test_setting_reaches_the_coupled_model() -> None:
     step_aoba_model(model)
     assert crm_rk3_tracer_transport_on() is False
     assert model.crm is not None and torch.isfinite(model.crm.q_n).all()
+
+
+def test_vertical_momentum_advection_does_not_mix_the_mean_wind() -> None:
+    """`_ws3_vertical_advect`: uniform wind, linear shear, and a mean profile under w with zero horizontal mean."""
+    from aoba.crm import _ws3_vertical_advect
+
+    nz, n = 40, 16
+    dz_c = (100.0 * 1.05 ** torch.arange(nz, dtype=torch.float64)).view(nz, 1, 1, 1)
+    dz_w = 0.5 * (dz_c[1:] + dz_c[:-1])
+    z = torch.cumsum(dz_c, 0) - 0.5 * dz_c
+    torch.manual_seed(3)
+    w = torch.randn(nz - 1, 1, n, n, dtype=torch.float64)
+    w = w - w.mean(dim=(2, 3), keepdim=True)
+
+    uniform = torch.full((nz, 1, n, n), 7.0, dtype=torch.float64)
+    assert _ws3_vertical_advect(uniform, w, dz_c, dz_w, dtau=5.0).abs().max() == 0.0
+
+    # Linear shear and uniform w: -w du/dz, also on the stretched grid
+    shear = (2.0e-3 * z).expand(nz, 1, n, n)
+    for w0 in (1.0, -1.0):
+        tend = _ws3_vertical_advect(shear, torch.full_like(w, w0), dz_c, dz_w)
+        assert torch.allclose(tend[2:-2], torch.full_like(tend[2:-2], -w0 * 2.0e-3), rtol=5.0e-3, atol=0.0)
+
+    # <w> = 0: first-order upwind differences diffuse the mean wind with <|w|> dz / 2
+    mean_wind = (20.0 * torch.sin(z / 2500.0)).expand(nz, 1, n, n)
+    du_dz = (mean_wind[1:] - mean_wind[:-1]) / dz_w
+    upwind = torch.zeros_like(mean_wind)
+    upwind[1:] -= w.clamp(min=0.0) * du_dz
+    upwind[:-1] -= w.clamp(max=0.0) * du_dz
+    mid = slice(3, -3)
+    mix_new = _ws3_vertical_advect(mean_wind, w, dz_c, dz_w).mean(dim=(1, 2, 3))[mid]
+    mix_upwind = upwind.mean(dim=(1, 2, 3))[mid]
+    assert mix_new.pow(2).mean().sqrt() < 0.2 * mix_upwind.pow(2).mean().sqrt()

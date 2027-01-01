@@ -1913,6 +1913,7 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
     const unsigned int grd_tl = static_cast<unsigned int>((t_tile + blk_tl - 1) / blk_tl);
 
     const bool enable_fp16_fast = ((init_slot & 0x100) != 0);
+    const float ws3_v = ((init_slot & 0x200) != 0) ? 1.0f : 0.0f;  // third-order vertical advection of u, v
     const int64_t init_raw = init_slot & 0xFF;
     const int64_t safe_init = (init_raw >= 0 && init_raw <= 3) ? init_raw : 3;
     int64_t out_slot = safe_init;
@@ -2124,10 +2125,10 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                             u_st, v_st, um_p, vm_p, umean_dim, umean_chk
                         );
                     }}
-                    const float4 fsuv = make_float4(dx, dy, dt_dyn_f, 0.0f);
+                    const float4 fsuv = make_float4(dx, dy, dt_dyn_f, ws3_v);
                     aoba_k::crm_stage_uv_tile16x8<<<grd_uv_c, 128u, 0, stream>>>(
                         r_st, rts_p, thms_p, aps_p, ql_p, u_st, v_st, w_st, dus_p, dvs_p, tTh_p,
-                        um_p, vm_p, dzw_p, spc_p, fcor_p, uv2_p, cah_p, tsh_p, psc_p, udim4, usuv_c, fsuv
+                        um_p, vm_p, dzw_p, spc_p, fcor_p, uv2_p, cah_p, tsh_p, psc_p, udim4, usuv_c, fsuv, dzc_p
                     );
                     const float4 fwh0 = make_float4(dt_ac_f, beta_hevi, gravity, dx);
                     const float4 fwh1 = make_float4(dy, dt_dyn_f, 0.0f, 0.0f);
@@ -2330,10 +2331,10 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                     u_st, v_st, um_p, vm_p, umean_dim
                 );
             }}
-            const float4 fsuv = make_float4(dx, dy, dt_dyn_f, 0.0f);
+            const float4 fsuv = make_float4(dx, dy, dt_dyn_f, ws3_v);
             aoba_k::crm_stage_uv_pack<<<grd_uv, blk_uv, 0, stream>>>(
                 r_st, rts_p, thms_p, aps_p, ql_p, u_st, v_st, w_st, dus_p, dvs_p, tTh_p,
-                um_p, vm_p, dzw_p, spc_p, fcor_p, uv2_p, cah_p, tsh_p, psc_p, udim4, usuv4, fsuv
+                um_p, vm_p, dzw_p, spc_p, fcor_p, uv2_p, cah_p, tsh_p, psc_p, udim4, usuv4, fsuv, dzc_p
             );
             const float4 fwh0 = make_float4(dt_ac_f, beta_hevi, gravity, dx);
             const float4 fwh1 = make_float4(dy, dt_dyn_f, 0.0f, 0.0f);
