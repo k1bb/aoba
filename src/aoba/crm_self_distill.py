@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 79  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 80  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -831,6 +831,21 @@ def apply_exact_conservation_closure(
         gamma = 1.0 + (l_eff / C.CP_D) * ((l_eff * qs) / (C.R_V * t_c * t_c))
         return qs, om, l_eff, gamma
 
+    def _qsat_hom(t_in: torch.Tensor, p_ref_t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        # 4 K homogeneous-freezing transition matching microphysics_6class.py:865 (pure es_w for T >= T_ICE_ALL + 4 K)
+        t_c = torch.clamp(t_in, min=180.0, max=340.0)
+        es_w = C.E_TRIPLE * torch.exp(torch.clamp(17.67 * (t_c - C.T_FREEZE) / torch.clamp(t_c - 29.65, min=20.0), -25.0, 12.0))
+        es_i = C.E_TRIPLE * torch.exp(torch.clamp(21.875 * (t_c - C.T_FREEZE) / torch.clamp(t_c - 7.66, min=20.0), -25.0, 12.0))
+        om_h = torch.clamp((t_c - C.T_ICE_ALL) * 0.25, min=0.0, max=1.0)
+        es = om_h * es_w + (1.0 - om_h) * es_i
+        qs = torch.clamp(C.EPS_WATER * es / torch.clamp(p_ref_t - es, min=100.0), min=1.0e-7, max=0.10)
+        l_eff = C.L_V0 + (1.0 - om_h) * C.L_F0
+        gamma = 1.0 + (l_eff / C.CP_D) * ((l_eff * qs) / (C.R_V * t_c * t_c))
+        qs_i = torch.clamp(C.EPS_WATER * es_i / torch.clamp(p_ref_t - es_i, min=100.0), min=1.0e-7, max=0.10)
+        l_s0 = C.L_V0 + C.L_F0
+        gamma_i = 1.0 + (l_s0 / C.CP_D) * ((l_s0 * qs_i) / (C.R_V * t_c * t_c))
+        return qs, om_h, l_eff, gamma, qs_i, gamma_i
+
     f_sed_col = torch.sigmoid(raw_scal[:, 0])
     # Column-base terminal fall speed with bounded vertical log-ratio modulation
     # (prevents interior v_fall -> 0 gradient-death traffic jams while preserving rain/snow contrast).
@@ -993,21 +1008,22 @@ def apply_exact_conservation_closure(
         q_ice_plume = torch.zeros_like(q_tot)
         q_cld_det = torch.zeros_like(q_tot)
 
-    # Clausius-Clapeyron grid-mean saturation adjustment + residual-vapor logistic subgrid condensation
-    # gated by exact symmetric non-negativity feasibility (qv_rem > 0.5 * qs_ret, i.e. zero tail for RH <= 50%).
+    # Clausius-Clapeyron grid-mean saturation adjustment over the 4 K homogeneous-freezing transition
+    # (pure liquid saturation for T >= T_ICE_ALL + 4 K, matching Teacher 6-class-2M) + residual-vapor
+    # logistic subgrid condensation gated by exact symmetric non-negativity feasibility (zero for RH <= 50%).
     t_li_star = t_li0 + d_temp_trans + (C.L_V0 * q_out_plume + C.L_F0 * s_p * q_ice_plume) / C.CP_D
     t_g0 = torch.clamp(t_pre + d_temp_trans, min=180.0, max=340.0)
-    qs_g0, _, l_eff_g0, gam_g0 = _qsat_cc(t_g0, p_env)
+    qs_g0, _, l_eff_g0, gam_g0, _, _ = _qsat_hom(t_g0, p_env)
     q_g0 = torch.clamp((t_g0 - t_li_star) * (C.CP_D / l_eff_g0), min=torch.zeros_like(qn_trans), max=qn_trans)
     q_eq1 = torch.clamp(q_g0 + ((qn_trans - q_g0) - qs_g0) / gam_g0, min=torch.zeros_like(qn_trans), max=qn_trans)
     t_1 = torch.clamp(t_li_star + (l_eff_g0 / C.CP_D) * q_eq1, min=180.0, max=340.0)
-    qs1, _, l_eff1, gam1 = _qsat_cc(t_1, p_env)
+    qs1, _, l_eff1, gam1, _, _ = _qsat_hom(t_1, p_env)
     q_eq2 = torch.clamp(q_eq1 + ((qn_trans - q_eq1) - qs1) / gam1, min=torch.zeros_like(qn_trans), max=qn_trans)
     t_2 = torch.clamp(t_li_star + (l_eff1 / C.CP_D) * q_eq2, min=180.0, max=340.0)
-    qs2, _, l_eff2, gam2 = _qsat_cc(t_2, p_env)
+    qs2, _, l_eff2, gam2, _, _ = _qsat_hom(t_2, p_env)
     q_eq = torch.clamp(q_eq2 + ((qn_trans - q_eq2) - qs2) / gam2, min=torch.zeros_like(qn_trans), max=qn_trans)
     t_eq = torch.clamp(t_li_star + (l_eff2 / C.CP_D) * q_eq, min=180.0, max=340.0)
-    qs_eq, _, _, gamma_eq = _qsat_cc(t_eq, p_env)
+    qs_eq, _, _, gamma_eq, qs_i_eq, gamma_i_eq = _qsat_hom(t_eq, p_env)
 
     # Exact convex-hull feasible subgrid condensate interval [q_eq, q_cap] for any non-negative
     # symmetric PDF on [0, 2*q_n] (identically zero for RH <= 50%, C^0 at RH = 50%, Smith 1990
@@ -1058,18 +1074,21 @@ def apply_exact_conservation_closure(
 
     # Implicit top-down cloud-ice sedimentation (open at k=0 for surface ice fallout) with column-base
     # fall speed times bounded vertical log-ratio modulation and resolution-aware (dt / dz_c) scaling,
-    # clear-sky wet-bulb sublimation, and Stefan melting into liquid precipitation (matches Teacher 6-class-2M).
-    w_wb = dm * (torch.clamp(qs_eq - qv_pre_evap, min=0.0) / gamma_eq)
+    # clear-sky ice-saturation wet-bulb sublimation (vs qs_i), and Stefan melting into liquid precipitation
+    # (matches Teacher 6-class-2M).
+    w_wb_rain = dm * (torch.clamp(qs_eq - qv_pre_evap, min=0.0) / gamma_eq)
+    w_wb_ice = dm * (torch.clamp(qs_i_eq - qv_pre_evap, min=0.0) / gamma_i_eq)
     r8_mean = rp[8].mean(dim=0, keepdim=True)
     r8_dev = rp[8] - r8_mean
     sp_i_col = torch.clamp(F.softplus(r8_mean), min=1.0e-4)
     v_col_i = sp_i_col * sp_i_col
     v_fall_i = v_col_i * torch.exp(torch.tanh(r8_dev))
     c_sed_i = v_fall_i * (float(dt) / torch.clamp(dz_c, min=1.0))
-    qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i, dm_melt_i = _solve_ice_sedimentation_blelloch(
-        dm, qi_pre_sed, qc_pre_sed, qv_pre_evap, t_base, f_cld_pre, w_wb, c_sed_i,
+    qi_new, qc_new, qv_after_sed, t_base_sed, _, m_sed_i, dm_melt_i = _solve_ice_sedimentation_blelloch(
+        dm, qi_pre_sed, qc_pre_sed, qv_pre_evap, t_base, f_cld_pre, w_wb_ice, c_sed_i,
         l_v0=float(C.L_V0), l_f0=float(C.L_F0), cp_d=float(C.CP_D), t_freeze=float(C.T_FREEZE),
     )
+    w_wb_rem = torch.clamp(w_wb_rain - (qv_after_sed - qv_pre_evap) * dm, min=0.0)
 
     q_cld_fin = qc_new + qi_new
     f_cap_soft_fin = torch.clamp(q_cld_fin / 3.0e-6, min=0.0, max=1.0)
@@ -2839,6 +2858,8 @@ def _compute_distill_loss(
     qp_in: torch.Tensor | None = None,             # [nz, B] pre-step q_p [kg kg^-1] for input-conditioned regime bias
     qc_in: torch.Tensor | None = None,             # [nz, B] pre-step q_c [kg kg^-1] for input-conditioned regime bias
     m_up_logit_both: torch.Tensor | None = None,   # [nz, 2*B] raw plume mass-flux logit rp[1] for smoothness
+    f_fall_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw fallout fraction logit rp[2] for smoothness
+    alpha_sub_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw subgrid condensation logit rp[3] for smoothness
     sed_i_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw cloud-ice settling logit rp[8] for smoothness
     sed_p_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw precip settling logit rp[10] + s[0] for smoothness
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -2867,6 +2888,8 @@ def _compute_distill_loss(
         qp_in_loc = qp_in[:kl] if qp_in is not None else None
         qc_in_loc = qc_in[:kl] if qc_in is not None else None
         m_up_logit_loc = m_up_logit_both[:kl] if m_up_logit_both is not None else None
+        f_fall_logit_loc = f_fall_logit_both[:kl] if f_fall_logit_both is not None else None
+        alpha_sub_logit_loc = alpha_sub_logit_both[:kl] if alpha_sub_logit_both is not None else None
         sed_i_logit_loc = sed_i_logit_both[:kl] if sed_i_logit_both is not None else None
         sed_p_logit_loc = sed_p_logit_both[:kl] if sed_p_logit_both is not None else None
     else:
@@ -2882,6 +2905,8 @@ def _compute_distill_loss(
         qp_in_loc = qp_in
         qc_in_loc = qc_in
         m_up_logit_loc = m_up_logit_both
+        f_fall_logit_loc = f_fall_logit_both
+        alpha_sub_logit_loc = alpha_sub_logit_both
         sed_i_logit_loc = sed_i_logit_both
         sed_p_logit_loc = sed_p_logit_both
 
@@ -3270,6 +3295,13 @@ def _compute_distill_loss(
         s_up_m = torch.sigmoid(m_up_logit_loc[: max(nz_loc - 1, 1)])
         if int(s_up_m.shape[0]) >= 3:
             loss = loss + 1.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
+    # Vertical 2nd-difference curvature smoothness on fallout fraction and subgrid condensation gates
+    if f_fall_logit_loc is not None and nz_loc >= 4:
+        s_ff = torch.sigmoid(f_fall_logit_loc)
+        loss = loss + 1.0 * _ptmean_2d((s_ff[2:] - 2.0 * s_ff[1:-1] + s_ff[:-2]).square())
+    if alpha_sub_logit_loc is not None and nz_loc >= 4:
+        s_as = torch.sigmoid(alpha_sub_logit_loc)
+        loss = loss + 1.5 * _ptmean_2d((s_as[2:] - 2.0 * s_as[1:-1] + s_as[:-2]).square())
     # Vertical 1st- and 2nd-difference smoothness penalty on bounded log-ratio cloud-ice fall-speed modulation
     if sed_i_logit_loc is not None and nz_loc >= 4:
         r8_s = sed_i_logit_loc
@@ -3495,6 +3527,8 @@ def train_student_online(
             qp_in=qp_b,
             qc_in=qc_b,
             m_up_logit_both=p_both[:, 1, :].transpose(0, 1).contiguous(),
+            f_fall_logit_both=p_both[:, 2, :].transpose(0, 1).contiguous(),
+            alpha_sub_logit_both=p_both[:, 3, :].transpose(0, 1).contiguous(),
             sed_i_logit_both=p_both[:, 8, :].transpose(0, 1).contiguous(),
             sed_p_logit_both=p_both[:, 10, :].transpose(0, 1).contiguous(),
         )

@@ -3670,11 +3670,17 @@ def _compute_crm_dyn_substeps(cfg: AOBAConfig, dt: float) -> int:
     return max(int(cfg.n_crm_dyn_substeps), int(n_cfl), 1)
 
 
-def _get_pool_strat_mask(pool: Any, crm_distill: Any, n_act: int, dev: torch.device) -> torch.Tensor | None:
-    """Zero-sync cached bool mask distinguishing spatially stratified teachers (True) from OOD slots (False)."""
+def _get_pool_strat_mask(
+    pool: Any, crm_distill: Any, n_act: int, dev: torch.device, min_age: int = 0
+) -> torch.Tensor | None:
+    """Zero-sync cached bool mask distinguishing mature spatially stratified teachers (True) from OOD/young slots (False)."""
     strat_flags = getattr(pool, "slot_is_strat_cpu", None) if pool is not None else None
     if strat_flags is not None and len(strat_flags) >= n_act:
-        s_key = tuple(bool(x) for x in strat_flags[:n_act])
+        ages = getattr(pool, "slot_age_cpu", None)
+        if min_age > 0 and ages is not None and len(ages) >= n_act:
+            s_key = tuple(bool(strat_flags[i]) and (int(ages[i]) >= int(min_age)) for i in range(n_act))
+        else:
+            s_key = tuple(bool(x) for x in strat_flags[:n_act])
         sc = getattr(pool, "_strat_mask_cache", None)
         if sc is None or sc[0] != s_key or sc[1].device != dev:
             sm = torch.tensor(s_key, device=dev, dtype=torch.bool)
@@ -3766,21 +3772,19 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
     _sh_loc: torch.Tensor | None = None
     _skip_immature_all = False
     _skip_shadow_immature = False
+    _strat_min_age_eff = 0
     if (
         model.crm_distill.steps_seen >= model.crm_distill.warmup_steps
         and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
     ):
         _min_mature = min(16, max(n_pool_act // 2, 1))
         _strat_min_age = 4 if int(model.crm_distill.dwell_steps) >= 12 else 2
+        _strat_min_age_eff = _strat_min_age
         _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
+        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 0]
         if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
-            _m_list = [
-                i for i in range(n_pool_act)
-                if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 0)
-            ]
             _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
         else:
-            _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= _strat_min_age]
             _sh_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
         _dev_loc = t_idx.device
         if len(_m_list) < _min_mature:
@@ -3837,7 +3841,9 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
     _tea_str_h = _resolve_effective_async_teacher_stride(model.cfg, model.crm_distill)
     _tea_launch_idx = step_count_launch // _tea_str_h
     _sh_div_h = 2 if _tea_str_h >= 3 else max(4 // _tea_str_h, 1)
-    _strat_t_full = _get_pool_strat_mask(pool, model.crm_distill, n_pool_act, t_idx.device)
+    _strat_t_full = _get_pool_strat_mask(
+        pool, model.crm_distill, n_pool_act, t_idx.device, min_age=_strat_min_age_eff
+    )
     if not _skip_shadow_immature and bool(model.cfg.enable_distill_shadow_diag) and (
         step_count_launch < 8 or (_tea_launch_idx % _sh_div_h == 0)
     ):
@@ -11193,6 +11199,7 @@ def step_aoba_model(
                 _sh_loc: torch.Tensor | None = None
                 _skip_immature_all = False
                 _skip_shadow_immature = False
+                _strat_min_age_eff = 0
                 if (
                     has_pool
                     and model.crm_distill.steps_seen >= model.crm_distill.warmup_steps
@@ -11200,15 +11207,12 @@ def step_aoba_model(
                 ):
                     _min_mature = min(16, max(n_pool_act // 2, 1))
                     _strat_min_age = 4 if int(model.crm_distill.dwell_steps) >= 12 else 2
+                    _strat_min_age_eff = _strat_min_age
                     _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
+                    _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 0]
                     if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
-                        _m_list = [
-                            i for i in range(n_pool_act)
-                            if (pool.slot_age_cpu[i] >= _strat_min_age if _strat_flags[i] else pool.slot_age_cpu[i] >= 0)
-                        ]
                         _sh_list = [i for i in range(n_pool_act) if (pool.slot_age_cpu[i] >= 4 and _strat_flags[i])]
                     else:
-                        _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= _strat_min_age]
                         _sh_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
                     _dev_loc = t_idx.device
                     if len(_m_list) < _min_mature:
@@ -11264,7 +11268,11 @@ def step_aoba_model(
                         _sh_loc = _m_loc
 
                 _strat_t_full = _get_pool_strat_mask(
-                    pool if has_pool else None, model.crm_distill, int(t_idx.numel()), t_idx.device
+                    pool if has_pool else None,
+                    model.crm_distill,
+                    int(t_idx.numel()),
+                    t_idx.device,
+                    min_age=_strat_min_age_eff,
                 )
                 if not _skip_shadow_immature and bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
                     _u0_sh_c, _v0_sh_c = _center_crm_uv0(sub_crm_t.u[0], sub_crm_t.v[0])
