@@ -1248,20 +1248,23 @@ def _compute_scvt_cell_vadv_ws3(
         q_face_n[..., :-1, :] = ld_n * q[..., :-2, :] + lu_n * q[..., 1:-1, :] + lu2_n * q[..., 2:, :]
 
     wt_cmp = wte_f.unsqueeze(0) if is_vec else wte_f
-    q_face = torch.where(wt_cmp >= 0.0, q_face_p, q_face_n)
     out = torch.zeros_like(q)
     dz0 = dz_s[0:1].unsqueeze(0) if is_vec else dz_s[0:1]
     dzn = dz_s[-1:].unsqueeze(0) if is_vec else dz_s[-1:]
-    out[..., 0, :] = -torch.clamp(wt_cmp[..., 0, :], max=0.0) * (q_face[..., 0, :] - q[..., 0, :]) / (0.5 * dz0.squeeze(-2))
-    out[..., -1, :] = -torch.clamp(wt_cmp[..., -1, :], min=0.0) * (q[..., -1, :] - q_face[..., -1, :]) / (0.5 * dzn.squeeze(-2))
+    # Boundary cells (one-sided inflow only, strictly damping on 2*dz modes).
+    qf_0 = torch.where(wt_cmp[..., 0, :] >= 0.0, q_face_p[..., 0, :], q_face_n[..., 0, :])
+    qf_n = torch.where(wt_cmp[..., -1, :] >= 0.0, q_face_p[..., -1, :], q_face_n[..., -1, :])
+    out[..., 0, :] = -torch.clamp(wt_cmp[..., 0, :], max=0.0) * (qf_0 - q[..., 0, :]) / (0.5 * dz0.squeeze(-2))
+    out[..., -1, :] = -torch.clamp(wt_cmp[..., -1, :], min=0.0) * (q[..., -1, :] - qf_n) / (0.5 * dzn.squeeze(-2))
     if nz > 2:
+        # Cell-centered velocity upwinds BOTH faces identically so 2*dz growth is <= 0 for all dw/dz.
+        wte_c = 0.5 * (wt_cmp[..., 1:, :] + wt_cmp[..., :-1, :])
+        q_f_up = torch.where(wte_c >= 0.0, q_face_p[..., 1:, :], q_face_n[..., 1:, :])
+        q_f_dn = torch.where(wte_c >= 0.0, q_face_p[..., :-1, :], q_face_n[..., :-1, :])
         dz_cv = 0.5 * (dz_s[1:] + dz_s[:-1])
         if is_vec:
             dz_cv = dz_cv.unsqueeze(0)
-        out[..., 1:-1, :] = -(
-            wt_cmp[..., 1:, :] * (q_face[..., 1:, :] - q[..., 1:-1, :])
-            + wt_cmp[..., :-1, :] * (q[..., 1:-1, :] - q_face[..., :-1, :])
-        ) / dz_cv
+        out[..., 1:-1, :] = -wte_c * (q_f_up - q_f_dn) / dz_cv
     return out
 
 

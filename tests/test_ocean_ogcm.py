@@ -1540,6 +1540,22 @@ def test_ogcm_ws3_vertical_momentum_accuracy_and_parity() -> None:
     err_quad_dn = float((v_quad_dn[2:7] + v_exact[2:7]).abs().max().item())
     assert err_quad_dn < 1.0e-8, f"Downwelling quadratic vertical advection error: {err_quad_dn:.3e}"
 
+    # 1b. Non-positive 2*dz growth under all dw/dz (divergence, updraft-base, convergence)
+    u_2dz = torch.tensor([(-1.0) ** k for k in range(10)], dtype=torch.float32).unsqueeze(1)
+    h_2d = torch.full((10, 1), 30.0)
+    dzi_2d = torch.full((9, 1), 30.0)
+    we_2d = torch.ones((10, 1))
+    wi_2d = torch.ones((9, 1))
+    c0_0 = torch.tensor([0], dtype=torch.long)
+    for w_lo, w_hi in ((1.0e-3, 0.0), (1.0e-3, -1.0e-3), (1.0e-3, 1.0e-3), (0.0, -1.0e-3), (-1.0e-3, 1.0e-3)):
+        w_prof = torch.zeros((11, 1))
+        w_prof[5] = w_lo
+        w_prof[4] = w_hi
+        va_2d = _ogcm_vadv_ws3_edge_pytorch(torch.zeros_like(u_2dz), u_2dz, w_prof, h_2d, dzi_2d, we_2d, wi_2d, c0_0, c0_0, dt=1800.0)
+        assert float((va_2d[4] * u_2dz[4]).item()) <= 1.0e-12, (
+            f"OGCM 2*dz growth under (w_lo={w_lo}, w_hi={w_hi}): {float((va_2d[4] * u_2dz[4]).item()):+.3e}"
+        )
+
     # 2. EUC shear-preservation vs 1st-order upwind & RK3 stability at moderate CFL_w ~ 0.35
     u_jet = torch.exp(-((z_c + 120.0) / 55.0) ** 2)
     h_u = torch.full((10, 1), 30.0)

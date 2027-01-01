@@ -1220,10 +1220,34 @@ def _ogcm_vadv_ws3_edge_pytorch(
         u3_dn = ld * u_s[2:] + lu * u_s[1:-1] + lu2 * u_s[:-2]
         u_dnw = torch.cat([u_lin[:1], torch.where(wet_int_ef[:-1] > 0.5, u3_dn, u_lin[1:])], dim=0)
 
-    u_int = torch.where(w_int >= 0.0, u_upw, u_dnw)
-    vadv = torch.zeros_like(u_s)
-    vadv[:-1] = vadv[:-1] + w_int * ((u_int - u_s[:-1]) / h_m)
-    vadv[1:] = vadv[1:] - w_int * ((u_int - u_s[1:]) / h_mp1)
+    # Cell-centered w_dir upwinds BOTH interfaces identically at interior wet cells
+    # so 2*dz growth is non-positive under all dw/dz; one-sided wet boundary cells are inflow-only.
+    w_dn = torch.zeros_like(u_s)
+    w_up = torch.zeros_like(u_s)
+    has_dn = torch.zeros_like(wet_ef)
+    has_up = torch.zeros_like(wet_ef)
+    w_dn[:-1] = w_int
+    w_up[1:] = w_int
+    has_dn[:-1] = wet_int_ef
+    has_up[1:] = wet_int_ef
+    both = (has_dn > 0.5) & (has_up > 0.5)
+    only_dn = (has_dn > 0.5) & (~both)
+    only_up = (has_up > 0.5) & (~both)
+    w_dir = torch.where(both, 0.5 * (w_dn + w_up), torch.where(only_dn, w_dn, w_up))
+
+    u_dn = u_s.clone()
+    u_dn[:-1] = torch.where(w_dir[:-1] >= 0.0, u_upw, u_dnw)
+    u_up = u_s.clone()
+    u_up[1:] = torch.where(w_dir[1:] >= 0.0, u_upw, u_dnw)
+    vadv = torch.where(
+        both,
+        w_dir * ((u_dn - u_up) / h_e),
+        torch.where(
+            only_dn,
+            torch.clamp(w_dn, min=0.0) * ((u_dn - u_s) / h_e),
+            torch.where(only_up, -torch.clamp(w_up, max=0.0) * ((u_up - u_s) / h_e), torch.zeros_like(u_s)),
+        ),
+    )
     return (f_base + vadv) * wet_ef
 
 

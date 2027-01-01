@@ -419,23 +419,38 @@ kernel void scvt_agrid_slow_tend_cell(
     float vadv_y = 0.0f;
     float vadv_z = 0.0f;
     if (use_ws3 && nz >= 2u) {
-        // Non-uniform 3-point Lagrange quadratic upwind reconstruction at midpoint faces
-        // (AOBA Formulation Eq. 8.7k; Wicker & Skamarock, 2002; Skamarock et al., 2012).
+        // Non-uniform 3-point Lagrange quadratic upwind reconstruction at midpoint faces.
+        // Interior levels use cell-centered wte_c to upwind both faces identically so 2*dz
+        // growth is non-positive under all dw/dz (AOBA Formulation Eq. 8.7k; Wicker & Skamarock, 2002).
         float wte_u = 0.0f;
         float dz_u = 1.0f;
-        float ux_up = ux0, uy_up = uy0, uz_up = uz0;
         if (k + 1u < nz) {
             uint int_up = k * nc + cell;
             float wt_u = w_s[(k + 1u) * nc + cell] - u_dot_gradz[int_up];
             dz_u = max(dz_w_int[int_up], 1.0f);
             float cfl_u = fabs(wt_u) * (dtau / dz_u);
             wte_u = wt_u / max(cfl_u / 0.40f, 1.0f);
+        }
+        float wte_d = 0.0f;
+        float dz_d = 1.0f;
+        if (k > 0u) {
+            uint int_dn = (k - 1u) * nc + cell;
+            float wt_d = w_s[k * nc + cell] - u_dot_gradz[int_dn];
+            dz_d = max(dz_w_int[int_dn], 1.0f);
+            float cfl_d = fabs(wt_d) * (dtau / dz_d);
+            wte_d = wt_d / max(cfl_d / 0.40f, 1.0f);
+        }
+        float w_dir = (k == 0u) ? wte_u : ((k + 1u == nz) ? wte_d : (0.5f * (wte_u + wte_d)));
+        bool up_pos = (w_dir >= 0.0f);
+
+        float ux_up = ux0, uy_up = uy0, uz_up = uz0;
+        if (k + 1u < nz) {
             uint ikp1 = gid + nc;
             float ux_p1 = u_xyz[ikp1], uy_p1 = u_xyz[vol + ikp1], uz_p1 = u_xyz[2u * vol + ikp1];
             ux_up = 0.5f * (ux0 + ux_p1);
             uy_up = 0.5f * (uy0 + uy_p1);
             uz_up = 0.5f * (uz0 + uz_p1);
-            if (wte_u >= 0.0f) {
+            if (up_pos) {
                 if (k >= 1u) {
                     float s2 = max(dz_w_int[(k - 1u) * nc + cell], 1.0f);
                     float ld = (0.5f * dz_u + s2) / (2.0f * (dz_u + s2));
@@ -457,21 +472,14 @@ kernel void scvt_agrid_slow_tend_cell(
                 uz_up = ld * uz0 + lu * uz_p1 + lu2 * u_xyz[2u * vol + ikp2];
             }
         }
-        float wte_d = 0.0f;
-        float dz_d = 1.0f;
         float ux_dn = ux0, uy_dn = uy0, uz_dn = uz0;
         if (k > 0u) {
-            uint int_dn = (k - 1u) * nc + cell;
-            float wt_d = w_s[k * nc + cell] - u_dot_gradz[int_dn];
-            dz_d = max(dz_w_int[int_dn], 1.0f);
-            float cfl_d = fabs(wt_d) * (dtau / dz_d);
-            wte_d = wt_d / max(cfl_d / 0.40f, 1.0f);
             uint ikm1 = gid - nc;
             float ux_m1 = u_xyz[ikm1], uy_m1 = u_xyz[vol + ikm1], uz_m1 = u_xyz[2u * vol + ikm1];
             ux_dn = 0.5f * (ux_m1 + ux0);
             uy_dn = 0.5f * (uy_m1 + uy0);
             uz_dn = 0.5f * (uz_m1 + uz0);
-            if (wte_d >= 0.0f) {
+            if (up_pos) {
                 if (k >= 2u) {
                     float s2 = max(dz_w_int[(k - 2u) * nc + cell], 1.0f);
                     float ld = (0.5f * dz_d + s2) / (2.0f * (dz_d + s2));
@@ -504,10 +512,10 @@ kernel void scvt_agrid_slow_tend_cell(
             vadv_y = fac * (uy0 - uy_dn);
             vadv_z = fac * (uz0 - uz_dn);
         } else {
-            float inv_dz = 1.0f / (0.5f * (dz_u + dz_d));
-            vadv_x = -(wte_u * (ux_up - ux0) + wte_d * (ux0 - ux_dn)) * inv_dz;
-            vadv_y = -(wte_u * (uy_up - uy0) + wte_d * (uy0 - uy_dn)) * inv_dz;
-            vadv_z = -(wte_u * (uz_up - uz0) + wte_d * (uz0 - uz_dn)) * inv_dz;
+            float fac = -w_dir / (0.5f * (dz_u + dz_d));
+            vadv_x = fac * (ux_up - ux_dn);
+            vadv_y = fac * (uy_up - uy_dn);
+            vadv_z = fac * (uz_up - uz_dn);
         }
     } else {
         if (k + 1u < nz) {
@@ -2603,96 +2611,114 @@ kernel void ogcm_vadv_ws3_vert(
     float u0y = u_vert_s[vol + gid];
     float u0z = u_vert_s[2u * vol + gid];
     float ax = 0.0f, ay = 0.0f, az = 0.0f;
-
-    if (nzo > 1u && k + 1u < nzo) {
-        if (wet_int_vf[gid] > 0.5f) {
-            uint wb_off = (k + 1u) * nc;
-            float h_d = hk;
-            float h_u = max(h_v_safe[gid + nv], 0.5f);
-            float w_cap = 0.80f * 0.5f * (h_d + h_u) / dt_s;
-            float w_dn = clamp((w_vel[wb_off + c_a] + w_vel[wb_off + c_b] + w_vel[wb_off + c_c]) / 3.0f, -w_cap, w_cap);
-            float w0 = h_u / (h_d + h_u);
-            float w1 = h_d / (h_d + h_u);
-            float w2 = 0.0f;
-            uint idx0 = gid;
-            uint idx1 = gid + nv;
-            uint idx2 = gid + nv;
-            if (w_dn >= 0.0f) {
-                if (k + 2u < nzo && wet_int_vf[gid + nv] > 0.5f) {
-                    float d1 = 0.5f * h_d;
-                    float d2 = 0.5f * h_u;
-                    float d3 = h_u + 0.5f * max(h_v_safe[gid + 2u * nv], 0.5f);
-                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    w2 = 1.0f - w0 - w1;
-                    idx2 = gid + 2u * nv;
-                }
-            } else {
-                if (k >= 1u && wet_int_vf[gid - nv] > 0.5f) {
-                    float d1 = 0.5f * h_u;
-                    float d2 = 0.5f * h_d;
-                    float d3 = h_d + 0.5f * max(h_v_safe[gid - nv], 0.5f);
-                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    w2 = 1.0f - w0 - w1;
-                    idx0 = gid + nv;
-                    idx1 = gid;
-                    idx2 = gid - nv;
-                }
-            }
-            float udx = w0 * u_vert_s[idx0] + w1 * u_vert_s[idx1] + w2 * u_vert_s[idx2];
-            float udy = w0 * u_vert_s[vol + idx0] + w1 * u_vert_s[vol + idx1] + w2 * u_vert_s[vol + idx2];
-            float udz = w0 * u_vert_s[2u * vol + idx0] + w1 * u_vert_s[2u * vol + idx1] + w2 * u_vert_s[2u * vol + idx2];
-            float sc = w_dn / hk;
-            ax += sc * (udx - u0x);
-            ay += sc * (udy - u0y);
-            az += sc * (udz - u0z);
-        }
+    bool has_dn = (nzo > 1u && k + 1u < nzo && wet_int_vf[gid] > 0.5f);
+    bool has_up = (nzo > 1u && k > 0u && wet_int_vf[gid - nv] > 0.5f);
+    float w_dn = 0.0f;
+    float w_up = 0.0f;
+    if (has_dn) {
+        uint wb_off = (k + 1u) * nc;
+        float h_u = max(h_v_safe[gid + nv], 0.5f);
+        float w_cap = 0.80f * 0.5f * (hk + h_u) / dt_s;
+        w_dn = clamp((w_vel[wb_off + c_a] + w_vel[wb_off + c_b] + w_vel[wb_off + c_c]) / 3.0f, -w_cap, w_cap);
     }
-    if (nzo > 1u && k > 0u) {
-        if (wet_int_vf[gid - nv] > 0.5f) {
-            uint wa_off = k * nc;
-            float h_m = max(h_v_safe[gid - nv], 0.5f);
-            float h_mp1 = hk;
-            float w_cap = 0.80f * 0.5f * (h_m + h_mp1) / dt_s;
-            float w_up = clamp((w_vel[wa_off + c_a] + w_vel[wa_off + c_b] + w_vel[wa_off + c_c]) / 3.0f, -w_cap, w_cap);
-            float w0 = h_mp1 / (h_m + h_mp1);
-            float w1 = h_m / (h_m + h_mp1);
-            float w2 = 0.0f;
-            uint idx0 = gid - nv;
-            uint idx1 = gid;
-            uint idx2 = gid;
-            if (w_up >= 0.0f) {
-                if (k + 1u < nzo && wet_int_vf[gid] > 0.5f) {
-                    float d1 = 0.5f * h_m;
-                    float d2 = 0.5f * h_mp1;
-                    float d3 = h_mp1 + 0.5f * max(h_v_safe[gid + nv], 0.5f);
-                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    w2 = 1.0f - w0 - w1;
-                    idx2 = gid + nv;
-                }
-            } else {
-                if (k >= 2u && wet_int_vf[gid - 2u * nv] > 0.5f) {
-                    float d1 = 0.5f * h_mp1;
-                    float d2 = 0.5f * h_m;
-                    float d3 = h_m + 0.5f * max(h_v_safe[gid - 2u * nv], 0.5f);
-                    w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    w2 = 1.0f - w0 - w1;
-                    idx0 = gid;
-                    idx1 = gid - nv;
-                    idx2 = gid - 2u * nv;
-                }
+    if (has_up) {
+        uint wa_off = k * nc;
+        float h_m = max(h_v_safe[gid - nv], 0.5f);
+        float w_cap = 0.80f * 0.5f * (h_m + hk) / dt_s;
+        w_up = clamp((w_vel[wa_off + c_a] + w_vel[wa_off + c_b] + w_vel[wa_off + c_c]) / 3.0f, -w_cap, w_cap);
+    }
+    float w_dir = (has_dn && has_up) ? (0.5f * (w_dn + w_up)) : (has_dn ? w_dn : w_up);
+    bool up_pos = (w_dir >= 0.0f);
+
+    float udx = u0x, udy = u0y, udz = u0z;
+    if (has_dn) {
+        float h_d = hk;
+        float h_u = max(h_v_safe[gid + nv], 0.5f);
+        float w0 = h_u / (h_d + h_u);
+        float w1 = h_d / (h_d + h_u);
+        float w2 = 0.0f;
+        uint idx0 = gid;
+        uint idx1 = gid + nv;
+        uint idx2 = gid + nv;
+        if (up_pos) {
+            if (k + 2u < nzo && wet_int_vf[gid + nv] > 0.5f) {
+                float d1 = 0.5f * h_d;
+                float d2 = 0.5f * h_u;
+                float d3 = h_u + 0.5f * max(h_v_safe[gid + 2u * nv], 0.5f);
+                w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                w2 = 1.0f - w0 - w1;
+                idx2 = gid + 2u * nv;
             }
-            float uux = w0 * u_vert_s[idx0] + w1 * u_vert_s[idx1] + w2 * u_vert_s[idx2];
-            float uuy = w0 * u_vert_s[vol + idx0] + w1 * u_vert_s[vol + idx1] + w2 * u_vert_s[vol + idx2];
-            float uuz = w0 * u_vert_s[2u * vol + idx0] + w1 * u_vert_s[2u * vol + idx1] + w2 * u_vert_s[2u * vol + idx2];
-            float sc = -w_up / hk;
-            ax += sc * (uux - u0x);
-            ay += sc * (uuy - u0y);
-            az += sc * (uuz - u0z);
+        } else {
+            if (k >= 1u && wet_int_vf[gid - nv] > 0.5f) {
+                float d1 = 0.5f * h_u;
+                float d2 = 0.5f * h_d;
+                float d3 = h_d + 0.5f * max(h_v_safe[gid - nv], 0.5f);
+                w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                w2 = 1.0f - w0 - w1;
+                idx0 = gid + nv;
+                idx1 = gid;
+                idx2 = gid - nv;
+            }
         }
+        udx = w0 * u_vert_s[idx0] + w1 * u_vert_s[idx1] + w2 * u_vert_s[idx2];
+        udy = w0 * u_vert_s[vol + idx0] + w1 * u_vert_s[vol + idx1] + w2 * u_vert_s[vol + idx2];
+        udz = w0 * u_vert_s[2u * vol + idx0] + w1 * u_vert_s[2u * vol + idx1] + w2 * u_vert_s[2u * vol + idx2];
+    }
+    float uux = u0x, uuy = u0y, uuz = u0z;
+    if (has_up) {
+        float h_m = max(h_v_safe[gid - nv], 0.5f);
+        float h_mp1 = hk;
+        float w0 = h_mp1 / (h_m + h_mp1);
+        float w1 = h_m / (h_m + h_mp1);
+        float w2 = 0.0f;
+        uint idx0 = gid - nv;
+        uint idx1 = gid;
+        uint idx2 = gid;
+        if (up_pos) {
+            if (k + 1u < nzo && wet_int_vf[gid] > 0.5f) {
+                float d1 = 0.5f * h_m;
+                float d2 = 0.5f * h_mp1;
+                float d3 = h_mp1 + 0.5f * max(h_v_safe[gid + nv], 0.5f);
+                w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                w2 = 1.0f - w0 - w1;
+                idx2 = gid + nv;
+            }
+        } else {
+            if (k >= 2u && wet_int_vf[gid - 2u * nv] > 0.5f) {
+                float d1 = 0.5f * h_mp1;
+                float d2 = 0.5f * h_m;
+                float d3 = h_m + 0.5f * max(h_v_safe[gid - 2u * nv], 0.5f);
+                w0 = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                w1 = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                w2 = 1.0f - w0 - w1;
+                idx0 = gid;
+                idx1 = gid - nv;
+                idx2 = gid - 2u * nv;
+            }
+        }
+        uux = w0 * u_vert_s[idx0] + w1 * u_vert_s[idx1] + w2 * u_vert_s[idx2];
+        uuy = w0 * u_vert_s[vol + idx0] + w1 * u_vert_s[vol + idx1] + w2 * u_vert_s[vol + idx2];
+        uuz = w0 * u_vert_s[2u * vol + idx0] + w1 * u_vert_s[2u * vol + idx1] + w2 * u_vert_s[2u * vol + idx2];
+    }
+    if (has_dn && has_up) {
+        float sc = w_dir / hk;
+        ax = sc * (udx - uux);
+        ay = sc * (udy - uuy);
+        az = sc * (udz - uuz);
+    } else if (has_dn) {
+        float sc = max(w_dn, 0.0f) / hk;
+        ax = sc * (udx - u0x);
+        ay = sc * (udy - u0y);
+        az = sc * (udz - u0z);
+    } else if (has_up) {
+        float sc = -min(w_up, 0.0f) / hk;
+        ax = sc * (uux - u0x);
+        ay = sc * (uuy - u0y);
+        az = sc * (uuz - u0z);
     }
 
     float ox = 0.0f, oy = 0.0f, oz = 0.0f;

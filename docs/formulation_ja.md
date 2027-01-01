@@ -2505,13 +2505,13 @@ F_{z,k} &= \frac{1}{2}\Big[(1 - \beta_{\mathrm{upw},k})\tilde{w}_{\mathrm{eff},k
 \end{aligned} \tag{8.7d}
 $$
 
-`enable_scvt_ws3_vertical_momentum = true`（既定 false）では、親格子 SCVT の水平速度（`"a"` および `"ac"` モードの $\mathbf{u}_A$、`"c"` モードの辺法線速度 $u_C$）および界面鉛直速度 $w$ の鉛直移流において、上記の 1 次風上バイアス差分に替えて中点界面に対する非一様 3 点ラグランジュ 2 次上風再構成を用い（Wicker & Skamarock, 2002; Skamarock et al., 2012）、鉛直シア・上部対流圏ジェット・成層圏波動に対する過剰な数値鉛直拡散を低減する：
+`enable_scvt_ws3_vertical_momentum = true`（既定 false）では、親格子 SCVT の水平速度（`"a"` および `"ac"` モードの $\mathbf{u}_A$、`"c"` モードの辺法線速度 $u_C$）および界面鉛直速度 $w$ の鉛直移流において、上記の 1 次風上バイアス差分に替えて中点界面に対する非一様 3 点ラグランジュ 2 次上風再構成を用い（Wicker & Skamarock, 2002; Skamarock et al., 2012）、鉛直シア・上部対流圏ジェット・成層圏波動に対する過剰な数値鉛直拡散を低減する。内点層（$0 < k < N_z - 1$）では両界面をセル中心 CFL 制限速度 $\tilde{w}_{\mathrm{eff},c} = 0.5(\tilde{w}_{\mathrm{eff},u} + \tilde{w}_{\mathrm{eff},d})$ で同一方向に上風化し、任意の $\partial w/\partial z$ の下で $2\Delta z$ モード成長率を非正に抑える：
 
 $$
 \begin{aligned}
 L_d &= \frac{0.5\,s_1 + s_2}{2(s_1 + s_2)}, \qquad L_u = \frac{0.5\,s_1 + s_2}{2\,s_2}, \qquad L_{u2} = 1 - L_d - L_u, \\
 q_f &= L_d\,q_d + L_u\,q_u + L_{u2}\,q_{u2}, \\
-\left(\frac{\partial q}{\partial t}\right)_{\mathrm{adv},z} &= -\frac{\tilde{w}_{\mathrm{eff},u}(q_{f,u} - q_k) + \tilde{w}_{\mathrm{eff},d}(q_k - q_{f,d})}{0.5(s_u + s_d)}
+\left(\frac{\partial q}{\partial t}\right)_{\mathrm{adv},z} &= -\frac{\tilde{w}_{\mathrm{eff},c}\,(q_{f,u} - q_{f,d})}{0.5(s_u + s_d)}
 \end{aligned} \tag{8.7k}
 $$
 
@@ -3268,12 +3268,12 @@ $$
 
 ここで $\overline{\rho'_{\mathrm{thermo},0}}$ は初期状態の `float64` 全球体積平均密度偏差である。
 
-`enable_ogcm_ws3_vertical_momentum = true`（既定 false）のとき、`f_fixed` 内の 1 次風上鉛直運動量移流を停止し、伸長 $z^*$ 格子上の非一様 3 点風上バイアス 2 次再構成を Wicker and Skamarock (2002) の 3 段 RK3 各段で評価する（海面・海底・部分段差湿潤境界に接する界面では 2 点線形補間へ縮退する）。上側層厚 $h_m$ と下側層厚 $h_{m+1}$ を隔てる湿潤内点界面 $m + 1/2$ において上限付き上向き流速 $w_m = \operatorname{clamp}(\bar{w}_{m+1/2},\,-0.80\,\Delta z_m/\Delta t,\,0.80\,\Delta z_m/\Delta t)$ を定義し、風下セル $d$・風上セル $u$・第 2 風上セル $u_2$ の界面からの距離を $(d_1, d_2, d_3) = (h_d/2,\,h_u/2,\,h_u + h_{u_2}/2)$ とすると次式を得る：
+`enable_ogcm_ws3_vertical_momentum = true`（既定 false）のとき、`f_fixed` 内の 1 次風上鉛直運動量移流を停止し、伸長 $z^*$ 格子上の非一様 3 点風上バイアス 2 次再構成を Wicker and Skamarock (2002) の 3 段 RK3 各段で評価する（海面・海底・部分段差湿潤境界に接する界面では 2 点線形補間へ縮退する）。上側層厚 $h_m$ と下側層厚 $h_{m+1}$ を隔てる湿潤内点界面 $m + 1/2$ において上限付き上向き流速 $w_m = \operatorname{clamp}(\bar{w}_{m+1/2},\,-0.80\,\Delta z_m/\Delta t,\,0.80\,\Delta z_m/\Delta t)$ を定義し、上下両側に湿潤界面をもつ内点層では両界面をセル中心速度 $w_{c,k} = 0.5(w_k + w_{k-1})$ で同一方向に上風化して任意の $\partial w/\partial z$ に対する $2\Delta z$ モード成長率を非正に抑える（片側湿潤境界層では流入のみを適用する）。風下セル $d$・風上セル $u$・第 2 風上セル $u_2$ の界面からの距離を $(d_1, d_2, d_3) = (h_d/2,\,h_u/2,\,h_u + h_{u_2}/2)$ とすると次式を得る：
 
 $$
 \begin{aligned}
 L_d &= \frac{d_2 d_3}{(d_1 + d_2)(d_1 + d_3)}, \qquad L_u = \frac{d_1 d_3}{(d_1 + d_2)(d_3 - d_2)}, \qquad L_{u_2} = 1 - L_d - L_u, \\
-u_{m+1/2} &= L_d\,u_d + L_u\,u_u + L_{u_2}\,u_{u_2}, \qquad \left(\frac{\partial u_k}{\partial t}\right)_{\mathrm{vadv}} = \frac{w_k(u_{k+1/2} - u_k) - w_{k-1}(u_{k-1/2} - u_k)}{h_k}
+u_{m+1/2} &= L_d\,u_d + L_u\,u_u + L_{u_2}\,u_{u_2}, \qquad \left(\frac{\partial u_k}{\partial t}\right)_{\mathrm{vadv}} = \frac{w_{c,k}\,(u_{k+1/2} - u_{k-1/2})}{h_k}
 \end{aligned} \tag{9.8b}
 $$
 

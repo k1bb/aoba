@@ -701,11 +701,40 @@ def _ogcm_vadv_ws3_vert_pytorch(
         ok_dn = (wet_int_vf[:-1] > 0.5).unsqueeze(0)
         u_dnw = torch.cat([u_lin[:, :1], torch.where(ok_dn, u3_dn, u_lin[:, 1:])], dim=1)
 
-    u_int = torch.where((w_int >= 0.0).unsqueeze(0), u_upw, u_dnw)
-    adv_v = torch.zeros_like(u_vert_s)
-    wi = (w_int * wet_int_vf).unsqueeze(0)
-    adv_v[:, :-1] = adv_v[:, :-1] + wi * ((u_int - u_vert_s[:, :-1]) / h_m)
-    adv_v[:, 1:] = adv_v[:, 1:] - wi * ((u_int - u_vert_s[:, 1:]) / h_mp1)
+    # Cell-centered w_dir upwinds BOTH interfaces identically at interior wet cells
+    # so 2*dz growth is non-positive under all dw/dz; one-sided wet boundary cells are inflow-only.
+    nv = int(u_vert_s.shape[2])
+    w_dn = torch.zeros((nzo, nv), device=u_vert_s.device, dtype=u_vert_s.dtype)
+    w_up = torch.zeros((nzo, nv), device=u_vert_s.device, dtype=u_vert_s.dtype)
+    has_dn = torch.zeros((nzo, nv), device=u_vert_s.device, dtype=u_vert_s.dtype)
+    has_up = torch.zeros((nzo, nv), device=u_vert_s.device, dtype=u_vert_s.dtype)
+    w_dn[:-1] = w_int
+    w_up[1:] = w_int
+    has_dn[:-1] = wet_int_vf
+    has_up[1:] = wet_int_vf
+    both = (has_dn > 0.5) & (has_up > 0.5)
+    only_dn = (has_dn > 0.5) & (~both)
+    only_up = (has_up > 0.5) & (~both)
+    w_dir = torch.where(both, 0.5 * (w_dn + w_up), torch.where(only_dn, w_dn, w_up))
+
+    u_dn = u_vert_s.clone()
+    u_dn[:, :-1] = torch.where((w_dir[:-1] >= 0.0).unsqueeze(0), u_upw, u_dnw)
+    u_up = u_vert_s.clone()
+    u_up[:, 1:] = torch.where((w_dir[1:] >= 0.0).unsqueeze(0), u_upw, u_dnw)
+    h_v3 = h_v.unsqueeze(0)
+    adv_v = torch.where(
+        both.unsqueeze(0),
+        w_dir.unsqueeze(0) * ((u_dn - u_up) / h_v3),
+        torch.where(
+            only_dn.unsqueeze(0),
+            torch.clamp(w_dn, min=0.0).unsqueeze(0) * ((u_dn - u_vert_s) / h_v3),
+            torch.where(
+                only_up.unsqueeze(0),
+                -torch.clamp(w_up, max=0.0).unsqueeze(0) * ((u_up - u_vert_s) / h_v3),
+                torch.zeros_like(u_vert_s),
+            ),
+        ),
+    )
     return f_base_v + project_vert_tangent_xyz(mesh, adv_v, wet_ef)
 
 

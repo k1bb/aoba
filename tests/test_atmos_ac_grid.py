@@ -548,6 +548,18 @@ def test_scvt_ws3_vertical_momentum_accuracy_and_parity() -> None:
             sl_w = slice(1, nz - 2) if sgn > 0 else slice(0, nz - 3)
             assert float((vadv_w[sl_w] - exact_w[sl_w]).abs().max().item()) < 1.0e-12
 
+        # 1b. Non-positive 2*dz growth under all dw/dz (including updraft base & divergence)
+        q_2dz = torch.tensor([(-1.0) ** k for k in range(10)], dtype=torch.float64).unsqueeze(1)
+        dz_uni = torch.full((9, 1), 100.0, dtype=torch.float64)
+        for wu, wd in ((1.0, 0.0), (1.0, -1.0), (1.0, 1.0), (0.0, -1.0), (-1.0, 1.0)):
+            wt_2 = torch.zeros((9, 1), dtype=torch.float64)
+            wt_2[4] = wu
+            wt_2[3] = wd
+            va_2 = _compute_scvt_cell_vadv_ws3(q_2dz, wt_2, dz_uni, 1.0)
+            assert float((va_2[4] * q_2dz[4]).item()) <= 1.0e-15, (
+                f"2*dz growth under (wu={wu}, wd={wd}): {float((va_2[4] * q_2dz[4]).item()):+.3e}"
+            )
+
         # 2. End-to-end CPU (and GPU when available) parity for 'ac' and 'c' modes
         mesh_cpu = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
         vgrid_cpu = build_vertical_grid(nz=12, z_top=36000.0, dz_min=300.0, device="cpu", dtype=torch.float32)

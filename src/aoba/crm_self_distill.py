@@ -2892,7 +2892,7 @@ def _compute_distill_loss(
         w_s = torch.cat([w_s1, w_s1], dim=0)
         # Weight OOD active-learning slots in pointwise MSE without swamping stratified clouds
         # while keeping global mean-bias terms (`_smean_*`) strictly on stratified samples (OSSP Invariant 1).
-        w_pt = 0.25 + 0.75 * w_s
+        w_pt = 0.70 + 0.30 * w_s
         inv_wpt = 1.0 / torch.clamp(w_pt.sum(), min=1.0)
         # Per-head mean-squared-bias helpers prevent head_a and head_b from anti-correlating.
         def _smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
@@ -3152,18 +3152,26 @@ def _compute_distill_loss(
     # Input-conditioned regime mean-bias losses (strictly conditioned on pre-step ctx_p, never targets)
     if dm_loc is not None and (qi_in_loc is not None or qp_in_loc is not None or qc_in_loc is not None):
         dm2_reg = torch.cat([dm_loc, dm_loc], dim=1)
-        def _reg_bias_1d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float) -> torch.Tensor:
+        def _reg_bias_1d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float, *, allow_dagger_hi: bool = False) -> torch.Tensor:
             va, vb = v[:b_h], v[b_h:]
-            w_r = (w_s1 * mask_b) if strat_mask is not None else mask_b
+            if strat_mask is not None:
+                w_base = torch.ones_like(w_s1) if allow_dagger_hi else w_s1
+                w_r = w_base * mask_b
+            else:
+                w_r = mask_b
             w_sum = w_r.sum()
             has_r = (w_sum >= 1.0).to(v.dtype)
             inv_w = 1.0 / torch.clamp(w_sum, min=1.0)
             ma = (va * w_r).sum() * inv_w
             mb = (vb * w_r).sum() * inv_w
             return has_r * 0.5 * ((ma * scale).square() + (mb * scale).square())
-        def _reg_bias_2d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float) -> torch.Tensor:
+        def _reg_bias_2d_sq(v: torch.Tensor, mask_b: torch.Tensor, scale: float, *, allow_dagger_hi: bool = False) -> torch.Tensor:
             va, vb = v[:, :b_h], v[:, b_h:]
-            w_r = (w_s1 * mask_b) if strat_mask is not None else mask_b
+            if strat_mask is not None:
+                w_base = torch.ones_like(w_s1) if allow_dagger_hi else w_s1
+                w_r = w_base * mask_b
+            else:
+                w_r = mask_b
             w_sum = w_r.sum()
             has_r = (w_sum >= 1.0).to(v.dtype)
             inv_w = 1.0 / torch.clamp(w_sum, min=1.0)
@@ -3188,11 +3196,11 @@ def _compute_distill_loss(
             loss = loss + 2.0 * (
                 _reg_bias_1d_sq(iwp_diff_reg, m_i_lo, 1.0 / 5.0)
                 + _reg_bias_1d_sq(iwp_diff_reg, m_i_md, 1.0 / 8.0)
-                + _reg_bias_1d_sq(iwp_diff_reg, m_i_hi, 1.0 / 10.0)
+                + _reg_bias_1d_sq(iwp_diff_reg, m_i_hi, 1.0 / 10.0, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(p_diff_reg, m_i_lo, 1.0 / 0.4)
                 + _reg_bias_1d_sq(p_diff_reg, m_i_md, 1.0 / 0.8)
-                + _reg_bias_1d_sq(p_diff_reg, m_i_hi, 1.0 / 1.0)
-            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_i"] - qi_t2_reg), m_i_hi, 1.0e3 / 4.0).sum()
+                + _reg_bias_1d_sq(p_diff_reg, m_i_hi, 1.0 / 1.0, allow_dagger_hi=True)
+            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_i"] - qi_t2_reg), m_i_hi, 1.0e3 / 4.0, allow_dagger_hi=True).sum()
         if qp_in_loc is not None:
             rwp_in_b = torch.clamp((dm_loc * qp_in_loc).sum(dim=0) * 1.0e3, min=0.0)
             m_r_lo = (rwp_in_b < 20.0).to(tp.dtype)
@@ -3203,10 +3211,10 @@ def _compute_distill_loss(
             )
             loss = loss + 1.5 * (
                 _reg_bias_1d_sq(p_diff_reg, m_r_lo, 1.0 / 0.4)
-                + _reg_bias_1d_sq(p_diff_reg, m_r_hi, 1.0 / 1.2)
+                + _reg_bias_1d_sq(p_diff_reg, m_r_hi, 1.0 / 1.2, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(rwp_diff_reg, m_r_lo, 1.0 / 10.0)
-                + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 20.0)
-            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_p"] - qp_t2_reg), m_r_hi, 1.0e3 / 6.0).sum()
+                + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 20.0, allow_dagger_hi=True)
+            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_p"] - qp_t2_reg), m_r_hi, 1.0e3 / 6.0, allow_dagger_hi=True).sum()
 
         if qc_in_loc is not None:
             lwp_in_b = torch.clamp((dm_loc * qc_in_loc).sum(dim=0) * 1.0e3, min=0.0)
@@ -3223,10 +3231,10 @@ def _compute_distill_loss(
             loss = loss + 1.5 * (
                 _reg_bias_1d_sq(lwp_diff_reg, m_l_lo, 1.0 / 3.0)
                 + _reg_bias_1d_sq(lwp_diff_reg, m_l_md, 1.0 / 8.0)
-                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 15.0)
+                + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 15.0, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.015)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_md, 1.0 / 0.025)
-            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_c"] - qc_t2_reg), m_l_hi, 1.0e3 / 5.0).sum()
+            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_c"] - qc_t2_reg), m_l_hi, 1.0e3 / 5.0, allow_dagger_hi=True).sum()
 
         if lwp_in_b is not None and iwp_in_b is not None and lwp_diff_reg is not None:
             m_lowcld = ((lwp_in_b >= 10.0) & (iwp_in_b < 10.0)).to(tp.dtype)

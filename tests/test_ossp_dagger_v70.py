@@ -212,3 +212,53 @@ def test_v71_slot_age_cpu_restart_serialization_roundtrip() -> None:
     assert 'elif isinstance(_sp_age, (list, tuple)) and len(_sp_age) == int(pool_dst.n_pool):' in txt
     assert 'pool_dst.slot_age_cpu = [int(a) for a in _sp_age]' in txt
     assert '"slot_is_strat_cpu":' in txt
+
+
+def test_v77_dagger_hi_condensate_loss_grad_and_low_ice_isolation() -> None:
+    """OOD high-ice (iwp_in >= 100 g/m2) receives active DAgger regime-bias grad without leaking into m_i_lo."""
+    nz, b = 6, 4
+    dt = 720.0
+    rho = torch.linspace(1.1, 0.4, nz).unsqueeze(1).expand(nz, b).contiguous()
+    dz = torch.full((nz, b), 1500.0)
+    ex = torch.linspace(0.98, 0.60, nz).unsqueeze(1).expand(nz, b).contiguous()
+    temp = torch.linspace(290.0, 225.0, nz).unsqueeze(1).expand(nz, b).contiguous()
+    pres = C.P_REF * torch.pow(ex, 3.5)
+    qs = torch.clamp(qsat_mixed_val(temp, pres), min=1.0e-7, max=0.1)
+    qc = torch.full((nz, b), 1.0e-5)
+    # Cols 0,1 stratified low-ice (<10 g/m2); col 2 OOD low-ice; col 3 OOD high-ice (>=100 g/m2)
+    qi = torch.zeros((nz, b))
+    qi[3:, 3] = 6.0e-5  # ~200+ g/m2 IWP
+    qp = torch.full((nz, b), 2.0e-5)
+    qv = torch.clamp(0.9 * qs, min=1.0e-6)
+    qn = qv + qc + qi
+    thm = (temp * (1.0 + C.RV_OVER_RD * qv)) / ex
+    u = torch.zeros((nz, b))
+    v = torch.zeros((nz, b))
+    tsfc = torch.full((b,), 290.0)
+    z1 = torch.zeros((b,))
+    dm = rho * dz
+    assert float((dm[:, 3] * qi[:, 3]).sum() * 1.0e3) >= 100.0
+    assert float((dm[:, 2] * qi[:, 2]).sum() * 1.0e3) < 10.0
+
+    with torch.no_grad():
+        rp_t = torch.zeros((b, 11, nz))
+        rp_t[:, 4, 3:] = -2.0  # teacher sheds ice
+        o_t = apply_exact_conservation_closure(rp_t, torch.zeros((b, 3)), rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z1, z1, z1, z1, dt)
+        tgt_p = torch.stack([o_t["theta_m"], o_t["q_n"], o_t["q_p"], o_t["q_c"], o_t["q_i"], o_t["u"], o_t["v"], o_t["f_cld"]], dim=0).permute(2, 0, 1).contiguous()
+        tgt_s = torch.stack([o_t["precip_rain"], o_t["precip_snow"], o_t["f_prec"]], dim=1).contiguous()
+
+    strat_mask = torch.tensor([1.0, 1.0, 0.0, 0.0])
+    rp_p = torch.zeros((2 * b, 11, nz), requires_grad=True)
+    rs_p = torch.zeros((2 * b, 3), requires_grad=True)
+    pred = apply_exact_conservation_closure(rp_p, rs_p, rho, dz, ex, tsfc, thm, qn, qp, qc, qi, u, v, z1, z1, z1, z1, dt)
+    loss, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, qn_in=qn, t_in=temp, qsat_in=qs,
+        pred_both=pred, strat_mask=strat_mask, qi_in=qi, qp_in=qp, qc_in=qc,
+        m_up_logit_both=rp_p[:, 1, :].transpose(0, 1).contiguous(),
+    )
+    loss.backward()
+    assert torch.isfinite(loss) and rp_p.grad is not None and torch.isfinite(rp_p.grad).all()
+    # OOD high-ice col (idx 3) receives strongly larger gradient than OOD low-ice col (idx 2)
+    g_ood_hi = float(rp_p.grad[3].abs().sum().detach())
+    g_ood_lo = float(rp_p.grad[2].abs().sum().detach())
+    assert g_ood_hi > 1.0e-3 and g_ood_hi > 5.0 * g_ood_lo, f"Expected DAgger hi grad >> lo grad: {g_ood_hi:.3e} vs {g_ood_lo:.3e}"

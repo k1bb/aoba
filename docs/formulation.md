@@ -2507,13 +2507,13 @@ F_{z,k} &= \frac{1}{2}\Big[(1 - \beta_{\mathrm{upw},k})\tilde{w}_{\mathrm{eff},k
 \end{aligned} \tag{8.7d}
 $$
 
-When `enable_scvt_ws3_vertical_momentum = true` (default false), vertical momentum advection for host SCVT horizontal velocity ($\mathbf{u}_A$ in modes a and ac, edge velocity $u_C$ in mode c) and interface vertical velocity $w$ replaces the upwind-biased first-order difference above with non-uniform three-point Lagrange quadratic upwind reconstruction at the midpoint faces (following Wicker & Skamarock, 2002; Skamarock et al., 2012), reducing numerical vertical diffusion of shear, upper-tropospheric jets, and stratospheric waves:
+When `enable_scvt_ws3_vertical_momentum = true` (default false), vertical momentum advection for host SCVT horizontal velocity ($\mathbf{u}_A$ in modes a and ac, edge velocity $u_C$ in mode c) and interface vertical velocity $w$ replaces the upwind-biased first-order difference above with non-uniform three-point Lagrange quadratic upwind reconstruction at the midpoint faces (following Wicker & Skamarock, 2002; Skamarock et al., 2012), reducing numerical vertical diffusion of shear, upper-tropospheric jets, and stratospheric waves. At interior levels ($0 < k < N_z - 1$), both faces are upwinded using the cell-centered CFL-bounded velocity $\tilde{w}_{\mathrm{eff},c} = 0.5(\tilde{w}_{\mathrm{eff},u} + \tilde{w}_{\mathrm{eff},d})$ so two-grid-interval ($2\Delta z$) mode growth remains non-positive under arbitrary $\partial w/\partial z$:
 
 $$
 \begin{aligned}
 L_d &= \frac{0.5\,s_1 + s_2}{2(s_1 + s_2)}, \qquad L_u = \frac{0.5\,s_1 + s_2}{2\,s_2}, \qquad L_{u2} = 1 - L_d - L_u, \\
 q_f &= L_d\,q_d + L_u\,q_u + L_{u2}\,q_{u2}, \\
-\left(\frac{\partial q}{\partial t}\right)_{\mathrm{adv},z} &= -\frac{\tilde{w}_{\mathrm{eff},u}(q_{f,u} - q_k) + \tilde{w}_{\mathrm{eff},d}(q_k - q_{f,d})}{0.5(s_u + s_d)}
+\left(\frac{\partial q}{\partial t}\right)_{\mathrm{adv},z} &= -\frac{\tilde{w}_{\mathrm{eff},c}\,(q_{f,u} - q_{f,d})}{0.5(s_u + s_d)}
 \end{aligned} \tag{8.7k}
 $$
 
@@ -3270,12 +3270,12 @@ $$
 
 where $\overline{\rho'_{\mathrm{thermo},0}}$ is the initial `float64` global volume-mean density anomaly.
 
-When `enable_ogcm_ws3_vertical_momentum = true` (default false), first-order upwind vertical momentum advection is omitted from `f_fixed` and replaced by a non-uniform three-point upwind-biased quadratic reconstruction on the stretched $z^*$ grid, evaluated at each stage of the three-stage Wicker and Skamarock (2002) RK3 loop across B-C, C, and B staggering modes (falling back to two-point linear interpolation next to the surface, seafloor, or partial-step wet boundaries). At a wet interior interface $m + 1/2$ separating upper thickness $h_m$ and lower thickness $h_{m+1}$ with clamped upward velocity $w_m = \operatorname{clamp}(\bar{w}_{m+1/2},\,-0.80\,\Delta z_m/\Delta t,\,0.80\,\Delta z_m/\Delta t)$, defining interface-to-center distances $(d_1, d_2, d_3) = (h_d/2,\,h_u/2,\,h_u + h_{u_2}/2)$ from the downwind cell $d$, upwind cell $u$, and second upwind cell $u_2$ yields:
+When `enable_ogcm_ws3_vertical_momentum = true` (default false), first-order upwind vertical momentum advection is omitted from `f_fixed` and replaced by a non-uniform three-point upwind-biased quadratic reconstruction on the stretched $z^*$ grid, evaluated at each stage of the three-stage Wicker and Skamarock (2002) RK3 loop across B-C, C, and B staggering modes (falling back to two-point linear interpolation next to the surface, seafloor, or partial-step wet boundaries). At a wet interior interface $m + 1/2$ separating upper thickness $h_m$ and lower thickness $h_{m+1}$ with clamped upward velocity $w_m = \operatorname{clamp}(\bar{w}_{m+1/2},\,-0.80\,\Delta z_m/\Delta t,\,0.80\,\Delta z_m/\Delta t)$, interior wet cells with wet interfaces on both sides upwind both faces using the cell-centered velocity $w_{c,k} = 0.5(w_k + w_{k-1})$ so two-grid-interval ($2\Delta z$) mode growth remains non-positive under arbitrary $\partial w/\partial z$, while one-sided wet boundary cells apply inflow-only advection. Defining interface-to-center distances $(d_1, d_2, d_3) = (h_d/2,\,h_u/2,\,h_u + h_{u_2}/2)$ from the downwind cell $d$, upwind cell $u$, and second upwind cell $u_2$ yields:
 
 $$
 \begin{aligned}
 L_d &= \frac{d_2 d_3}{(d_1 + d_2)(d_1 + d_3)}, \qquad L_u = \frac{d_1 d_3}{(d_1 + d_2)(d_3 - d_2)}, \qquad L_{u_2} = 1 - L_d - L_u, \\
-u_{m+1/2} &= L_d\,u_d + L_u\,u_u + L_{u_2}\,u_{u_2}, \qquad \left(\frac{\partial u_k}{\partial t}\right)_{\mathrm{vadv}} = \frac{w_k(u_{k+1/2} - u_k) - w_{k-1}(u_{k-1/2} - u_k)}{h_k}
+u_{m+1/2} &= L_d\,u_d + L_u\,u_u + L_{u_2}\,u_{u_2}, \qquad \left(\frac{\partial u_k}{\partial t}\right)_{\mathrm{vadv}} = \frac{w_{c,k}\,(u_{k+1/2} - u_{k-1/2})}{h_k}
 \end{aligned} \tag{9.8b}
 $$
 

@@ -5799,20 +5799,36 @@ kernel void scvt_rk3_prep_edge(
 
     float vadv = 0.0f;
     if (use_ws3 && nz >= 2u) {
-        // Non-uniform 3-point Lagrange quadratic upwind reconstruction at midpoint faces
-        // (AOBA Formulation Eq. 8.7k; Wicker & Skamarock, 2002; Skamarock et al., 2012).
+        // Non-uniform 3-point Lagrange quadratic upwind reconstruction at midpoint faces.
+        // Interior levels use cell-centered wte_c to upwind both faces identically so 2*dz
+        // growth is non-positive under all dw/dz (AOBA Formulation Eq. 8.7k; Wicker & Skamarock, 2002).
         float wte_u = 0.0f;
         float dz_u = 1.0f;
-        float u_f_up = u_v;
         if (k + 1u < nz) {
             float wt_u = 0.5f * ((w_s[(k + 1u) * nc + cell0] - u_dot_gradz[k * nc + cell0])
                                + (w_s[(k + 1u) * nc + cell1] - u_dot_gradz[k * nc + cell1]));
             dz_u = max(dz_w_e[k * ne + e], 1.0f);
             float cfl_u = fabs(wt_u) * (dtau_v / dz_u);
             wte_u = wt_u / max(1.0f, cfl_u / 0.40f);
+        }
+        float wte_d = 0.0f;
+        float dz_d = 1.0f;
+        if (k > 0u) {
+            uint m = k - 1u;
+            float wt_d = 0.5f * ((w_s[k * nc + cell0] - u_dot_gradz[m * nc + cell0])
+                               + (w_s[k * nc + cell1] - u_dot_gradz[m * nc + cell1]));
+            dz_d = max(dz_w_e[m * ne + e], 1.0f);
+            float cfl_d = fabs(wt_d) * (dtau_v / dz_d);
+            wte_d = wt_d / max(1.0f, cfl_d / 0.40f);
+        }
+        float w_dir = (k == 0u) ? wte_u : ((k + 1u == nz) ? wte_d : (0.5f * (wte_u + wte_d)));
+        bool up_pos = (w_dir >= 0.0f);
+
+        float u_f_up = u_v;
+        if (k + 1u < nz) {
             float u_p1 = u_s[(k + 1u) * ne + e];
             u_f_up = 0.5f * (u_v + u_p1);
-            if (wte_u >= 0.0f) {
+            if (up_pos) {
                 if (k >= 1u) {
                     float s2 = max(dz_w_e[(k - 1u) * ne + e], 1.0f);
                     float ld = (0.5f * dz_u + s2) / (2.0f * (dz_u + s2));
@@ -5826,19 +5842,11 @@ kernel void scvt_rk3_prep_edge(
                 u_f_up = ld * u_v + lu * u_p1 + (1.0f - ld - lu) * u_s[(k + 2u) * ne + e];
             }
         }
-        float wte_d = 0.0f;
-        float dz_d = 1.0f;
         float u_f_dn = u_v;
         if (k > 0u) {
-            uint m = k - 1u;
-            float wt_d = 0.5f * ((w_s[k * nc + cell0] - u_dot_gradz[m * nc + cell0])
-                               + (w_s[k * nc + cell1] - u_dot_gradz[m * nc + cell1]));
-            dz_d = max(dz_w_e[m * ne + e], 1.0f);
-            float cfl_d = fabs(wt_d) * (dtau_v / dz_d);
-            wte_d = wt_d / max(1.0f, cfl_d / 0.40f);
             float u_m1 = u_s[(k - 1u) * ne + e];
             u_f_dn = 0.5f * (u_m1 + u_v);
-            if (wte_d >= 0.0f) {
+            if (up_pos) {
                 if (k >= 2u) {
                     float s2 = max(dz_w_e[(k - 2u) * ne + e], 1.0f);
                     float ld = (0.5f * dz_d + s2) / (2.0f * (dz_d + s2));
@@ -5857,7 +5865,7 @@ kernel void scvt_rk3_prep_edge(
         } else if (k + 1u == nz) {
             vadv = -max(wte_d, 0.0f) * (u_v - u_f_dn) / (0.5f * dz_d);
         } else {
-            vadv = -(wte_u * (u_f_up - u_v) + wte_d * (u_v - u_f_dn)) / (0.5f * (dz_u + dz_d));
+            vadv = -w_dir * (u_f_up - u_f_dn) / (0.5f * (dz_u + dz_d));
         }
     } else {
         if (k + 1u < nz) {
@@ -6003,72 +6011,85 @@ kernel void ogcm_vadv_ws3_edge(
     float uk = u_s[gid];
     float hk = max(h_e_safe[gid], 0.5f);
     float vadv = 0.0f;
-
-    if (nzo > 1u && k + 1u < nzo) {
+    bool has_dn = (nzo > 1u && k + 1u < nzo && wet_int_ef[k * ne + e] > 0.5f);
+    bool has_up = (nzo > 1u && k > 0u && wet_int_ef[(k - 1u) * ne + e] > 0.5f);
+    float w_dn = 0.0f;
+    float w_up = 0.0f;
+    if (has_dn) {
         uint mid = k * ne + e;
-        if (wet_int_ef[mid] > 0.5f) {
-            float dz_dn = max(dz_int_e[mid], 0.5f);
-            float w_cap = 0.80f * dz_dn / dt_s;
-            float w_dn = clamp(0.5f * (w_vel[(k + 1u) * nc + ic0] + w_vel[(k + 1u) * nc + ic1]), -w_cap, w_cap);
-            float h_d = hk;
-            float h_u = max(h_e_safe[(k + 1u) * ne + e], 0.5f);
-            float u_dn = (h_u * uk + h_d * u_s[(k + 1u) * ne + e]) / (h_d + h_u);
-            if (w_dn >= 0.0f) {
-                if (k + 2u < nzo && wet_int_ef[(k + 1u) * ne + e] > 0.5f) {
-                    float d1 = 0.5f * h_d;
-                    float d2 = 0.5f * h_u;
-                    float d3 = h_u + 0.5f * max(h_e_safe[(k + 2u) * ne + e], 0.5f);
-                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    float lu2 = 1.0f - ld - lu;
-                    u_dn = ld * uk + lu * u_s[(k + 1u) * ne + e] + lu2 * u_s[(k + 2u) * ne + e];
-                }
-            } else {
-                if (k >= 1u && wet_int_ef[(k - 1u) * ne + e] > 0.5f) {
-                    float d1 = 0.5f * h_u;
-                    float d2 = 0.5f * h_d;
-                    float d3 = h_d + 0.5f * max(h_e_safe[(k - 1u) * ne + e], 0.5f);
-                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    float lu2 = 1.0f - ld - lu;
-                    u_dn = ld * u_s[(k + 1u) * ne + e] + lu * uk + lu2 * u_s[(k - 1u) * ne + e];
-                }
+        float dz_dn = max(dz_int_e[mid], 0.5f);
+        float w_cap = 0.80f * dz_dn / dt_s;
+        w_dn = clamp(0.5f * (w_vel[(k + 1u) * nc + ic0] + w_vel[(k + 1u) * nc + ic1]), -w_cap, w_cap);
+    }
+    if (has_up) {
+        uint mid = (k - 1u) * ne + e;
+        float dz_up = max(dz_int_e[mid], 0.5f);
+        float w_cap = 0.80f * dz_up / dt_s;
+        w_up = clamp(0.5f * (w_vel[k * nc + ic0] + w_vel[k * nc + ic1]), -w_cap, w_cap);
+    }
+    float w_dir = (has_dn && has_up) ? (0.5f * (w_dn + w_up)) : (has_dn ? w_dn : w_up);
+    bool up_pos = (w_dir >= 0.0f);
+
+    float u_dn = uk;
+    if (has_dn) {
+        float h_d = hk;
+        float h_u = max(h_e_safe[(k + 1u) * ne + e], 0.5f);
+        u_dn = (h_u * uk + h_d * u_s[(k + 1u) * ne + e]) / (h_d + h_u);
+        if (up_pos) {
+            if (k + 2u < nzo && wet_int_ef[(k + 1u) * ne + e] > 0.5f) {
+                float d1 = 0.5f * h_d;
+                float d2 = 0.5f * h_u;
+                float d3 = h_u + 0.5f * max(h_e_safe[(k + 2u) * ne + e], 0.5f);
+                float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                float lu2 = 1.0f - ld - lu;
+                u_dn = ld * uk + lu * u_s[(k + 1u) * ne + e] + lu2 * u_s[(k + 2u) * ne + e];
             }
-            vadv += w_dn * ((u_dn - uk) / hk);
+        } else {
+            if (k >= 1u && wet_int_ef[(k - 1u) * ne + e] > 0.5f) {
+                float d1 = 0.5f * h_u;
+                float d2 = 0.5f * h_d;
+                float d3 = h_d + 0.5f * max(h_e_safe[(k - 1u) * ne + e], 0.5f);
+                float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                float lu2 = 1.0f - ld - lu;
+                u_dn = ld * u_s[(k + 1u) * ne + e] + lu * uk + lu2 * u_s[(k - 1u) * ne + e];
+            }
         }
     }
-    if (nzo > 1u && k > 0u) {
-        uint mid = (k - 1u) * ne + e;
-        if (wet_int_ef[mid] > 0.5f) {
-            float dz_up = max(dz_int_e[mid], 0.5f);
-            float w_cap = 0.80f * dz_up / dt_s;
-            float w_up = clamp(0.5f * (w_vel[k * nc + ic0] + w_vel[k * nc + ic1]), -w_cap, w_cap);
-            float h_m = max(h_e_safe[(k - 1u) * ne + e], 0.5f);
-            float h_mp1 = hk;
-            float u_up = (h_mp1 * u_s[(k - 1u) * ne + e] + h_m * uk) / (h_m + h_mp1);
-            if (w_up >= 0.0f) {
-                if (k + 1u < nzo && wet_int_ef[k * ne + e] > 0.5f) {
-                    float d1 = 0.5f * h_m;
-                    float d2 = 0.5f * h_mp1;
-                    float d3 = h_mp1 + 0.5f * max(h_e_safe[(k + 1u) * ne + e], 0.5f);
-                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    float lu2 = 1.0f - ld - lu;
-                    u_up = ld * u_s[(k - 1u) * ne + e] + lu * uk + lu2 * u_s[(k + 1u) * ne + e];
-                }
-            } else {
-                if (k >= 2u && wet_int_ef[(k - 2u) * ne + e] > 0.5f) {
-                    float d1 = 0.5f * h_mp1;
-                    float d2 = 0.5f * h_m;
-                    float d3 = h_m + 0.5f * max(h_e_safe[(k - 2u) * ne + e], 0.5f);
-                    float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
-                    float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
-                    float lu2 = 1.0f - ld - lu;
-                    u_up = ld * uk + lu * u_s[(k - 1u) * ne + e] + lu2 * u_s[(k - 2u) * ne + e];
-                }
+    float u_up = uk;
+    if (has_up) {
+        float h_m = max(h_e_safe[(k - 1u) * ne + e], 0.5f);
+        float h_mp1 = hk;
+        u_up = (h_mp1 * u_s[(k - 1u) * ne + e] + h_m * uk) / (h_m + h_mp1);
+        if (up_pos) {
+            if (k + 1u < nzo && wet_int_ef[k * ne + e] > 0.5f) {
+                float d1 = 0.5f * h_m;
+                float d2 = 0.5f * h_mp1;
+                float d3 = h_mp1 + 0.5f * max(h_e_safe[(k + 1u) * ne + e], 0.5f);
+                float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                float lu2 = 1.0f - ld - lu;
+                u_up = ld * u_s[(k - 1u) * ne + e] + lu * uk + lu2 * u_s[(k + 1u) * ne + e];
             }
-            vadv -= w_up * ((u_up - uk) / hk);
+        } else {
+            if (k >= 2u && wet_int_ef[(k - 2u) * ne + e] > 0.5f) {
+                float d1 = 0.5f * h_mp1;
+                float d2 = 0.5f * h_m;
+                float d3 = h_m + 0.5f * max(h_e_safe[(k - 2u) * ne + e], 0.5f);
+                float ld = (d2 * d3) / ((d1 + d2) * (d1 + d3));
+                float lu = (d1 * d3) / ((d1 + d2) * (d3 - d2));
+                float lu2 = 1.0f - ld - lu;
+                u_up = ld * uk + lu * u_s[(k - 1u) * ne + e] + lu2 * u_s[(k - 2u) * ne + e];
+            }
         }
+    }
+    if (has_dn && has_up) {
+        vadv = w_dir * ((u_dn - u_up) / hk);
+    } else if (has_dn) {
+        vadv = max(w_dn, 0.0f) * ((u_dn - uk) / hk);
+    } else if (has_up) {
+        vadv = -min(w_up, 0.0f) * ((u_up - uk) / hk);
     }
     f_out[gid] = (f_base[gid] + vadv) * w_wet;
 }
