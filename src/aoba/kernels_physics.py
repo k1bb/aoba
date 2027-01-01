@@ -9002,13 +9002,12 @@ kernel void crm_distill_closure_col(
     float q_ice_pl_cur = 0.0f;
     float dq_det_pl_cur = 0.0f;
     float the_cmax = 0.0f;
-    float s_prev_arr[128];
     float log_s_acc = 0.0f;
 
     for (uint k = 0u; k < kl; ++k) {
         ulong idx = ulong(k) * N_u + c_u;
         float s_prev_k = (k == 0u) ? 1.0f : exp(max(log_s_acc, -80.0f));
-        if (k < 128u) s_prev_arr[k] = s_prev_k;
+        if (has_flux) out_flux[13u * plane + idx] = s_prev_k;
         float rp10_k = (n_prof_u >= 11u) ? RP_LOAD(10u, k) : 0.0f;
         float sp_p_k = max(aoba_softplus(rp10_k + f_sed_base_logit), 1.0e-4f);
         float c_sed_p_k = (sp_p_k * sp_p_k) * (dt / max(dz_c[idx], 1.0f));
@@ -9405,7 +9404,7 @@ kernel void crm_distill_closure_col(
         out_prof[5u * plane + idx] = qi_n;
         out_prof[8u * plane + idx] = f_cld_fin;
         if (has_flux) {
-            float spv = (k < 128u) ? s_prev_arr[k] : 0.0f;
+            float spv = out_flux[13u * plane + idx];
             out_flux[9u * plane + idx] = dq_evap_k;
             out_flux[11u * plane + idx] = f_cld_fin;
             out_flux[12u * plane + idx] = f_sed_i_out;
