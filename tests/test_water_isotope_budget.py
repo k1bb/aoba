@@ -441,7 +441,7 @@ def _conv_args(f: dict[str, torch.Tensor], out: dict[str, torch.Tensor], r18=0.9
 def test_closure_water_fluxes_rebuild_the_host_water() -> None:
     """The exported fluxes must give the host's own vapor and precipitation, otherwise isotopes follow other water."""
     f, out = _closure(512)
-    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i, m_sed_p = out["water_flux"].unbind(0)
+    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i, m_sed_p, dm_melt_i = out["water_flux"].unbind(0)
     dm = f["rho_d"] * f["dz_c"]
     assert float(m.max()) > 10.0 and float((m * dqo).sum(0).max()) > 1.0e-3  # the plume is active [kg m^-2]
     q, qu = q_tot.clone(), torch.zeros_like(q_tot[0])
@@ -451,13 +451,13 @@ def test_closure_water_fluxes_rebuild_the_host_water() -> None:
         q[k] -= m[k] * (mix - q_tot[k + 1]) / dm[k]
         q[k + 1] += m[k] * (qu - q_tot[k + 1]) / dm[k + 1]
     m_sed_in = torch.cat([m_sed_i[1:], torch.zeros_like(m_sed_i[:1])], dim=0)
-    # Exact column water balance across settling, sublimation, and precipitation evaporation:
-    cld_stay = (q_cond - q_out) * dm + m_sed_in - m_sed_i
+    # Exact column water balance across settling, sublimation, melting-ice-to-rain, and precipitation evaporation:
+    cld_stay = (q_cond - q_out) * dm + m_sed_in - m_sed_i - dm_melt_i
     v_plus_cld = (q - q_cond) * dm + cld_stay + ev * dm
     assert (v_plus_cld - out["q_n"] * dm).abs().max() < 1.0e-10
-    precip = (p_fall - ev * dm).sum(0) / 720.0
+    precip = ((p_fall + dm_melt_i - ev * dm).sum(0) + m_sed_i[0]) / 720.0
     assert (precip - out["precip_rain"] - out["precip_snow"]).abs().max() < 1.0e-12
-    assert float(m_sed_i[0].abs().max()) == 0.0
+    assert float(m_sed_i[0].min()) >= 0.0
     assert float(m_sed_p[0].abs().max()) == 0.0
     assert ((out["q_c"] + out["q_i"]) * dm - cld_stay).max() < 1.0e-12
 
@@ -474,7 +474,7 @@ def test_convective_step_closes_the_isotope_budget() -> None:
     assert (fall - torch.flip(torch.cumsum(torch.flip(wf[9] * dm, [0]), 0), [0]) > -1.0e-9).all()
     a = _conv_args(f, out)
     q18, qd, d18, dd, *_ = wi._step_convective_isotopes_core(*a)
-    p = (wf[8] - wf[9] * dm).sum(0)
+    p = (wf[8] + wf[14] - wf[9] * dm).sum(0) + wf[12, 0]
     wet = (out["precip_rain"] + out["precip_snow"]) > 1.0e-8
     assert int(wet.sum()) > 100
     assert float(((out["q_c"] + out["q_i"]) * dm).sum(0).max()) > 0.05
@@ -1247,7 +1247,7 @@ def test_closure_water_fluxes_and_convective_isotopes_with_strong_cbl_heating_fl
     f64["shf"] = torch.full_like(f64["shf"], 350.0)
     f64["evap"] = torch.full_like(f64["evap"], 1.5e-4)
     out64 = apply_exact_conservation_closure(**f64, dt=720.0, want_flux=True)
-    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i, m_sed_p = out64["water_flux"].unbind(0)
+    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _, _, m_sed_i, m_sed_p, dm_melt_i = out64["water_flux"].unbind(0)
     dm = f64["rho_d"] * f64["dz_c"]
     q, qu = q_tot.clone(), torch.zeros_like(q_tot[0])
     for k in range(q.shape[0] - 1):
@@ -1256,7 +1256,7 @@ def test_closure_water_fluxes_and_convective_isotopes_with_strong_cbl_heating_fl
         q[k] -= m[k] * (mix - q_tot[k + 1]) / dm[k]
         q[k + 1] += m[k] * (qu - q_tot[k + 1]) / dm[k + 1]
     m_sed_in = torch.cat([m_sed_i[1:], torch.zeros_like(m_sed_i[:1])], dim=0)
-    cld_stay = (q_cond - q_out) * dm + m_sed_in - m_sed_i
+    cld_stay = (q_cond - q_out) * dm + m_sed_in - m_sed_i - dm_melt_i
     v_plus_cld = (q - q_cond) * dm + cld_stay + ev * dm
     assert (v_plus_cld - out64["q_n"] * dm).abs().max() < 1.0e-10
     assert (q_tot + (q - q_tot)).min() >= 0.0

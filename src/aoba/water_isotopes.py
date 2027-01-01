@@ -97,7 +97,7 @@ DD_CH4_WATER: float = -86.0
 EPS_SEAICE_18O: float = 2.91e-3
 EPS_SEAICE_HDO: float = 21.2e-3
 
-# Planes of the host closure's `water_flux` `[14, Nz, N_cells]` (interface planes: face between layers k and k + 1)
+# Planes of the host closure's `water_flux` `[15, Nz, N_cells]` (interface planes: face between layers k and k + 1)
 WATER_FLUX_PLANES: tuple[str, ...] = (
     "q_tot",         # total non-precipitating water after turbulent mixing [kg kg^-1]
     "m_up",          # updraft air mass crossing the interface per step [kg m^-2]
@@ -111,8 +111,9 @@ WATER_FLUX_PLANES: tuple[str, ...] = (
     "dq_evap",       # evaporation of falling precipitation in the layer [kg kg^-1]
     "t_cond",        # temperature at which the layer condensate forms [K]
     "f_cld",         # layer cloud fraction [-]
-    "m_sed_i",       # cloud-ice mass settling downward across bottom face of layer k per step [kg m^-2] (0 at k=0)
+    "m_sed_i",       # cloud-ice mass settling downward across bottom face of layer k per step [kg m^-2] (>= 0 at k=0 for surface ice fallout)
     "m_sed_p",       # suspended-only precipitation mass settling downward across bottom face of layer k per step [kg m^-2] (0 at k=0)
+    "dm_melt_i",     # cloud-ice mass melted into liquid precipitation in layer k per step [kg m^-2]
 )
 
 # Planes of `land_water` `[34, N_cells]`: stores in kg m^-2 before and after the host surface step, and fluxes per step
@@ -913,7 +914,7 @@ def _step_convective_isotopes_core(
     dz_c: torch.Tensor,
     rain_cell: torch.Tensor,
     snow_cell: torch.Tensor,
-    water_flux: torch.Tensor,     # [14, Nz, N] (11/12/13-plane legacy accepted), see WATER_FLUX_PLANES
+    water_flux: torch.Tensor,     # [15, Nz, N] (11/12/13/14-plane legacy accepted), see WATER_FLUX_PLANES
     dt: float,
     q_p_old: torch.Tensor | None = None,  # [Nz, N] suspended precipitation before the closure
     q_p_new: torch.Tensor | None = None,  # [Nz, N] suspended precipitation after the closure
@@ -931,6 +932,7 @@ def _step_convective_isotopes_core(
     q_tot, m_up, w_keep, dq_cond_u, dq_out_u, t_up, q_cond, q_out, p_fall, dq_evap, t_cond = water_flux[:11].unbind(0)
     m_sed_out = water_flux[12] if int(water_flux.shape[0]) >= 13 else torch.zeros_like(q_tot)
     m_sed_p_out = water_flux[13] if int(water_flux.shape[0]) >= 14 else torch.zeros_like(q_tot)
+    dm_melt_i = water_flux[14] if int(water_flux.shape[0]) >= 15 else torch.zeros_like(q_tot)
     nz = int(q_tot.shape[0])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     z0 = torch.zeros_like(q_tot[0])
@@ -957,7 +959,7 @@ def _step_convective_isotopes_core(
     # 2. Rain properties: liquid share, humidity over liquid, degree of equilibration without net evaporation
     f_liq = torch.clamp(0.5 + 0.5 * (t_cond - C.T_FREEZE) / MELT_HALF_WIDTH_K, 0.0, 1.0)
     w_cld_pre = torch.clamp(q_cond - q_out, min=0.0) * dm  # cloud formed locally before settling
-    w_cld_stay = torch.clamp(w_cld_pre + m_sed_in - m_sed_out, min=0.0)
+    w_cld_stay = torch.clamp(w_cld_pre + m_sed_in - m_sed_out - dm_melt_i, min=0.0)
     w_vn = torch.clamp(q_n * dm - w_cld_stay, min=0.0)
     w_v_pre = torch.clamp(w_vn - dq_evap * dm, min=0.0)
     qv_pre = w_v_pre / dm
@@ -1044,7 +1046,16 @@ def _step_convective_isotopes_core(
                 )
                 a_sed_p_in = m_sed_p_out[k] * x_p_mix
                 qp_iso_new[k] = torch.clamp(q_p_new[k], min=0.0) * torch.clamp(1.0 + x_p_mix, min=0.0)
-            p, ap = p + p_fall[k], ap + ap_fall[k]
+            # Cloud-ice sedimentation carries condensate anomaly conservatively top-down (k -> k-1)
+            w_cld_avail = w_cld_pre[k] + m_sed_in[k]
+            x_cld_mix = torch.where(
+                w_cld_avail > 1.0e-15 * dm[k],
+                (w_cld_pre[k] * x_c[k] + a_sed_in) / torch.clamp(w_cld_avail, min=1.0e-15 * dm[k]),
+                x_c[k],
+            )
+            a_sed_in = m_sed_out[k] * x_cld_mix
+            # Melted falling cloud ice enters precipitation before subcloud evaporation
+            p, ap = p + p_fall[k] + dm_melt_i[k], ap + ap_fall[k] + dm_melt_i[k] * x_cld_mix
             e = torch.minimum(dq_evap[k] * dm[k], p)
             pr = p - e
             rate = p / float(dt)
@@ -1065,14 +1076,9 @@ def _step_convective_isotopes_core(
             x_v_after = torch.where(wet, x1, x_v[k])
             ap = torch.where(wet, pr * (ex_a * (1.0 + x1) + ex_b * (1.0 + xl) - 1.0), ap)
             p = torch.where(wet, pr, p)
-            # Cloud-ice sedimentation carries condensate anomaly conservatively top-down (k -> k-1)
-            w_cld_avail = w_cld_pre[k] + m_sed_in[k]
-            x_cld_mix = torch.where(
-                w_cld_avail > 1.0e-15 * dm[k],
-                (w_cld_pre[k] * x_c[k] + a_sed_in) / torch.clamp(w_cld_avail, min=1.0e-15 * dm[k]),
-                x_c[k],
-            )
-            a_sed_in = m_sed_out[k] * x_cld_mix
+            if k == 0:
+                p = p + m_sed_out[0]
+                ap = ap + m_sed_out[0] * x_cld_mix
             x_new[k] = (w_vn[k] * x_v_after + w_cld_stay[k] * x_cld_mix) / torch.clamp(
                 w_vn[k] + w_cld_stay[k], min=1.0e-15 * dm[k]
             )

@@ -1375,7 +1375,7 @@ def test_v58_subsaturated_stochastic_conditional_mean_unbiasedness() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     torch.manual_seed(123)
     nz, b = 12, 256
     dt = 720.0
@@ -1469,7 +1469,7 @@ def test_v58_high_top_k_top_crm_lid_and_galilean_momentum_stability() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     nz, b, kl = 64, 4, 44
     z = torch.linspace(100.0, 82000.0, nz)
     dz = torch.full((nz, b), 82000.0 / nz)
@@ -1542,7 +1542,7 @@ def test_v59_stratospheric_no_cooling_and_theta_e_ceiling_parity() -> None:
     )
     from aoba.vertical_grid import build_vertical_grid
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     nz, b, kl = 64, 2, 44
     vg = build_vertical_grid(nz=nz, z_top=82000.0, device="cpu")
     z = vg.zeta_c.to(torch.float32)
@@ -1694,7 +1694,7 @@ def test_v60_bounded_dispersion_detached_fcld_and_rad_v6_convergence() -> None:
         apply_exact_rad_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     assert RAD_CLOSURE_VERSION == 6
 
     nz, b = 16, 4
@@ -1955,7 +1955,7 @@ def test_v63_no_condensate_double_count_and_decoupled_plume_fallout() -> None:
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
 
     # 1. Channel 8 unused (o_ret == o_noret) and exact invariance to swapping (q_v, q_c) at fixed (T_li, q_n)
     rho_1 = torch.full((4, 1), 0.9)
@@ -2073,7 +2073,7 @@ def test_v64_residual_vapor_low_cloud_growth_and_zero_fog_double_count() -> None
         extract_crm_distill_features,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
 
     # (a) Subsaturated low cloud (RH = 96%, rp[3] = -2.0) grows monotonically with d(q_c)/d(rp[3]) > 0
     rho_l = torch.full((4, 1), 1.0)
@@ -2888,7 +2888,7 @@ def test_v67_sc_subgrid_condensation_no_gradient_death() -> None:
         apply_exact_conservation_closure,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     nz, b = 8, 2
     dt = 720.0
     p_val = 97500.0
@@ -3375,19 +3375,15 @@ def test_blelloch_ice_sedimentation_scan_fwd_and_bwd_parity() -> None:
     # Span c_sed_i across 1e-4 to 100.0 (extreme stiff settling)
     c_sed = torch.exp(torch.linspace(math.log(1.0e-4), math.log(100.0), nz_c, dtype=torch.float64)).unsqueeze(1).expand(nz_c, batch).clone().requires_grad_(True)
 
-    # Sequential reference recurrence
+    # Sequential reference recurrence (v79: open at k=0, dm_melt_i routed to liquid precip)
     def _ref_seq(dm_, qi_, qc_, qv_, tb_, fc_, wb_, cs_):
         f_dn = torch.zeros_like(qi_[0])
-        qi_l, qc_l, qv_l, tb_l, wb_l, ms_l = [], [], [], [], [], []
+        qi_l, qc_l, qv_l, tb_l, wb_l, ms_l, mm_l = [], [], [], [], [], [], []
         for k_s in range(nz_c - 1, -1, -1):
             m_loc = dm_[k_s] * qi_[k_s]
             m_av = m_loc + f_dn
-            if k_s > 0:
-                m_st = m_av / (1.0 + cs_[k_s])
-                f_out = m_av - m_st
-            else:
-                m_st = m_av
-                f_out = torch.zeros_like(m_av)
+            m_st = m_av / (1.0 + cs_[k_s])
+            f_out = m_av - m_st
             f_dn = f_out
             m_gain = torch.clamp(m_st - m_loc, min=0.0)
             w_sub = (1.0 - fc_[k_s].detach()) * wb_[k_s]
@@ -3402,11 +3398,12 @@ def test_blelloch_ice_sedimentation_scan_fwd_and_bwd_parity() -> None:
             m_cap = (float(C.CP_D) * dm_[k_s] / float(C.L_F0)) * torch.clamp(t_af - float(C.T_FREEZE), min=0.0)
             dm_m = torch.minimum(m_af, m_cap)
             qi_l.append(torch.clamp(m_af - dm_m, min=0.0) / dm_[k_s])
-            qc_l.append(qc_[k_s] + dm_m / dm_[k_s])
+            qc_l.append(qc_[k_s])
             qv_l.append(qv_[k_s] + dm_sub / dm_[k_s])
             tb_l.append(t_af - (float(C.L_F0) * dm_m) * inv)
             wb_l.append(torch.clamp(wb_[k_s] - dm_sub, min=0.0))
             ms_l.append(f_out)
+            mm_l.append(dm_m)
         return (
             torch.stack(qi_l[::-1], dim=0),
             torch.stack(qc_l[::-1], dim=0),
@@ -3414,6 +3411,7 @@ def test_blelloch_ice_sedimentation_scan_fwd_and_bwd_parity() -> None:
             torch.stack(tb_l[::-1], dim=0),
             torch.stack(wb_l[::-1], dim=0),
             torch.stack(ms_l[::-1], dim=0),
+            torch.stack(mm_l[::-1], dim=0),
         )
 
     out_ref = _ref_seq(dm, qi, qc, qv, t_base, f_cld, w_wb, c_sed)
@@ -3683,7 +3681,7 @@ def test_utls_wind_shear_preserved_at_init_and_zero_mixing_training() -> None:
     )
     import torch.nn.functional as F
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     nz, b = 32, 4
     dt = 720.0
     net = CRMSelfDistillNet(nz=nz, hidden_dim=64)

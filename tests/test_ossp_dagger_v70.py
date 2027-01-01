@@ -23,7 +23,7 @@ from aoba.thermodynamics import qsat_mixed_val
 
 def test_v70_log1p_rh_tot_unclamped_and_gpu_parity() -> None:
     """Channel 7 encodes log1p(clamp(qn_tot/qs, 0, 50)), separating RH_tot = 2, 6, 15 with CPU<->GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     nz, nc = 4, 3
     rho = torch.full((nz, nc), 0.5)
     dz = torch.full((nz, nc), 1000.0)
@@ -266,7 +266,7 @@ def test_v77_dagger_hi_condensate_loss_grad_and_low_ice_isolation() -> None:
 
 def test_v78_ood_age0_inclusion_and_rp8_outlier_gradient() -> None:
     """Verify v78 includes OOD age==0 in training (not shadow) and preserves rp[8] gradient under -8.0 outlier."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 78
+    assert CRM_DISTILL_CLOSURE_VERSION == 79
     # 1. Verify slot filtering semantics: stratified requires age>=4, OOD allows age>=0 for training only
     ages = [4, 4, 4, 4, 0, 0]
     strat_flags = [True, True, True, True, False, False]

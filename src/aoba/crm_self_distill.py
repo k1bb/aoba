@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 78  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 79  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -608,13 +608,12 @@ def _solve_ice_sedimentation_blelloch(
     """Exact O(log Nz) Blelloch affine prefix scan for implicit top-down ice sedimentation."""
     nz_c = int(dm.shape[0])
     m_i_local = dm * qi_pre_sed
+    a_raw = c_sed_i / (1.0 + c_sed_i)
     if nz_c <= 1:
-        zeros_k = torch.zeros_like(m_i_local)
-        m_sed_i = zeros_k
-        m_i_stay = m_i_local
+        m_sed_i = a_raw * m_i_local
+        m_i_stay = m_i_local / (1.0 + c_sed_i)
     else:
-        a_raw = c_sed_i / (1.0 + c_sed_i)
-        a_s = torch.cat([torch.zeros_like(a_raw[:1]), a_raw[1:]], dim=0)
+        a_s = a_raw
         b_s = a_s * m_i_local
         d = 1
         while d < nz_c:
@@ -626,7 +625,7 @@ def _solve_ice_sedimentation_blelloch(
         m_sed_i = b_s
         f_sed_i_down = torch.cat([m_sed_i[1:], torch.zeros_like(m_sed_i[:1])], dim=0)
         m_i_avail = m_i_local + f_sed_i_down
-        m_i_stay = torch.cat([m_i_avail[:1], m_i_avail[1:] / (1.0 + c_sed_i[1:])], dim=0)
+        m_i_stay = m_i_avail / (1.0 + c_sed_i)
 
     m_i_gain = torch.clamp(m_i_stay - m_i_local, min=0.0)
     w_sub_i = (1.0 - f_cld_pre.detach()) * w_wb
@@ -644,11 +643,11 @@ def _solve_ice_sedimentation_blelloch(
     else:
         dm_melt_i = torch.zeros_like(m_i_after_sub)
     qi_new = torch.clamp(m_i_after_sub - dm_melt_i, min=0.0) / dm
-    qc_new = qc_pre_sed + dm_melt_i / dm
+    qc_new = qc_pre_sed
     qv_after_sed = qv_pre_evap + dm_sub_i / dm
     t_base_sed = t_after_sub - (l_f0 * dm_melt_i) * inv_cp_dm_s
     w_wb_rem = torch.clamp(w_wb - dm_sub_i, min=0.0)
-    return qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i
+    return qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i, dm_melt_i
 
 
 def _solve_qp_sedimentation_blelloch(
@@ -719,7 +718,7 @@ def apply_exact_conservation_closure(
     `k_top_crm`, and exact column water/moist-enthalpy/momentum conservation without arbitrary
     tuning parameters.
 
-    `want_flux` adds `out["water_flux"]` `[14, nz, N]` (planes listed in
+    `want_flux` adds `out["water_flux"]` `[15, nz, N]` (planes listed in
     `aoba.water_isotopes.WATER_FLUX_PLANES`). It changes no other output.
     """
     del clos_params, clos_mod
@@ -1057,18 +1056,17 @@ def apply_exact_conservation_closure(
     ) / C.CP_D
     t_base = t_pre + d_temp_trans + d_temp_lat_pre
 
-    # Implicit top-down cloud-ice sedimentation with column-base fall speed times bounded vertical
-    # log-ratio modulation and resolution-aware (dt / dz_c) Courant scaling (prevents single-level
-    # dead-gradient traffic jams), plus clear-sky wet-bulb sublimation and Stefan melting.
+    # Implicit top-down cloud-ice sedimentation (open at k=0 for surface ice fallout) with column-base
+    # fall speed times bounded vertical log-ratio modulation and resolution-aware (dt / dz_c) scaling,
+    # clear-sky wet-bulb sublimation, and Stefan melting into liquid precipitation (matches Teacher 6-class-2M).
     w_wb = dm * (torch.clamp(qs_eq - qv_pre_evap, min=0.0) / gamma_eq)
-    r8_act = rp[8, 1:] if nz_c > 1 else rp[8]
-    r8_mean = r8_act.mean(dim=0, keepdim=True)
+    r8_mean = rp[8].mean(dim=0, keepdim=True)
     r8_dev = rp[8] - r8_mean
     sp_i_col = torch.clamp(F.softplus(r8_mean), min=1.0e-4)
     v_col_i = sp_i_col * sp_i_col
     v_fall_i = v_col_i * torch.exp(torch.tanh(r8_dev))
     c_sed_i = v_fall_i * (float(dt) / torch.clamp(dz_c, min=1.0))
-    qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i = _solve_ice_sedimentation_blelloch(
+    qi_new, qc_new, qv_after_sed, t_base_sed, w_wb_rem, m_sed_i, dm_melt_i = _solve_ice_sedimentation_blelloch(
         dm, qi_pre_sed, qc_pre_sed, qv_pre_evap, t_base, f_cld_pre, w_wb, c_sed_i,
         l_v0=float(C.L_V0), l_f0=float(C.L_F0), cp_d=float(C.CP_D), t_freeze=float(C.T_FREEZE),
     )
@@ -1079,13 +1077,15 @@ def apply_exact_conservation_closure(
     f_cld_cap_fin = f_cap_soft_fin + (f_cap_hard_fin - f_cap_soft_fin).detach()
     f_cld_pred = f_cld_cap_fin * torch.sigmoid(rp[7])
 
-    # Top-down wet-bulb evaporation & Stefan melting
+    # Top-down wet-bulb evaporation & Stefan melting; melted falling cloud ice enters liquid p_fall_eff
+    # (already cooled t_base_sed by L_F0, so p_fall_ice is unchanged).
     eta_evap = torch.sigmoid(rp[0, kl - 1]).unsqueeze(0)
     w_evap = eta_evap * (1.0 - f_cld_pred.detach()) * w_wb_rem
+    p_fall_eff = p_fall + dm_melt_i
 
-    if can_use_autograd_metal(p_fall) and not dm.requires_grad:
+    if can_use_autograd_metal(p_fall_eff) and not dm.requires_grad:
         dq_evap, dt_evap_melt, p_tot_mass, m_ice_rem = _SubcloudEvapScanFn.apply(
-            p_fall, p_fall_ice, w_evap, t_base_sed, dm,
+            p_fall_eff, p_fall_ice, w_evap, t_base_sed, dm,
         )
     else:
         p_down = torch.zeros_like(q_tot[0])
@@ -1093,7 +1093,7 @@ def apply_exact_conservation_closure(
         dq_evap_list: list[torch.Tensor] = []
         dt_em_list: list[torch.Tensor] = []
         for k_ev in range(nz_c - 1, -1, -1):
-            pb = p_down + p_fall[k_ev]
+            pb = p_down + p_fall_eff[k_ev]
             pib = pi_down + p_fall_ice[k_ev]
             we = w_evap[k_ev]
             dm_evap = torch.where(
@@ -1121,10 +1121,22 @@ def apply_exact_conservation_closure(
         p_tot_mass = p_down
         m_ice_rem = pi_down
 
+    # Route surface cloud-ice fallout exiting k=0 into snow (or Stefan-melted rain if T_0 > T_FREEZE)
+    m_sed_i0 = m_sed_i[0]
+    t_0_pre_i0 = t_base_sed[0] + dt_evap_melt[0]
+    if float(C.L_F0) > 1.0e-6:
+        m_melt_i0_cap = (C.CP_D * dm[0] / C.L_F0) * torch.clamp(t_0_pre_i0 - C.T_FREEZE, min=0.0)
+        dm_melt_i0 = torch.minimum(m_sed_i0, m_melt_i0_cap)
+    else:
+        dm_melt_i0 = torch.zeros_like(m_sed_i0)
+    p_tot_mass = p_tot_mass + m_sed_i0
+    m_ice_rem = m_ice_rem + torch.clamp(m_sed_i0 - dm_melt_i0, min=0.0)
+    dt_melt_i0 = -(C.L_F0 * dm_melt_i0) / (C.CP_D * dm[0])
+
     qv_new = qv_after_sed + dq_evap
     qn_new = qv_new + qc_new + qi_new
 
-    t_0_post = t_base_sed[0] + dt_evap_melt[0]
+    t_0_post = t_0_pre_i0 + dt_melt_i0
     qs_frz_0 = C.EPS_WATER * C.E_TRIPLE / torch.clamp(p_env[0] - C.E_TRIPLE, min=100.0)
     tw_subfrz_0 = ((t_0_post - C.T_FREEZE) - (C.L_V0 / C.CP_D) * torch.clamp(qs_frz_0 - qv_new[0], min=0.0)) <= 0.0
     dm_frz_0 = torch.where(
@@ -1139,8 +1151,8 @@ def apply_exact_conservation_closure(
     f_prec_pred = torch.where(p_tot_mass > 1.0e-12, torch.sigmoid(raw_scal[:, 2]), torch.zeros_like(p_tot_mass))
 
     d_temp_total = (t_base_sed - t_pre) + dt_evap_melt
-    dt_frz_0 = ((C.L_F0 * dm_frz_0) / (C.CP_D * dm[0])).unsqueeze(0)
-    d_temp_total = torch.cat([d_temp_total[:1] + dt_frz_0, d_temp_total[1:]], dim=0) if nz_c > 1 else (d_temp_total + dt_frz_0)
+    dt_sfc_i = (dt_melt_i0 + (C.L_F0 * dm_frz_0) / (C.CP_D * dm[0])).unsqueeze(0)
+    d_temp_total = torch.cat([d_temp_total[:1] + dt_sfc_i, d_temp_total[1:]], dim=0) if nz_c > 1 else (d_temp_total + dt_sfc_i)
     d_thm_exact = (
         d_temp_total * (1.0 + C.RV_OVER_RD * qv_new)
         + t_pre * C.RV_OVER_RD * (qv_new - qv0)
@@ -1178,12 +1190,12 @@ def apply_exact_conservation_closure(
             plume[:, :-1] = torch.stack(plume_l, dim=1)
         wf_act = torch.stack([
             q_tot, *plume.unbind(0),
-            q_cond_tot, q_out_strat, p_fall, dq_evap, t_eq, f_cld_pred[:kl], m_sed_i, m_sed_p_susp,
+            q_cond_tot, q_out_strat, p_fall, dq_evap, t_eq, f_cld_pred[:kl], m_sed_i, m_sed_p_susp, dm_melt_i,
         ], dim=0)
         if has_lid:
             # No water moves above `k_top_crm`, but its amount and temperature are still needed (isotope ratios)
             z_lid = torch.zeros_like(qn_lid)
-            wf_lid = torch.stack([qn_lid, *[z_lid] * 4, t_lid, *[z_lid] * 4, t_lid, z_lid, z_lid, z_lid], dim=0)
+            wf_lid = torch.stack([qn_lid, *[z_lid] * 4, t_lid, *[z_lid] * 4, t_lid, z_lid, z_lid, z_lid, z_lid], dim=0)
             out["water_flux"] = torch.cat([wf_act, wf_lid], dim=1)
         else:
             out["water_flux"] = wf_act
@@ -3260,7 +3272,7 @@ def _compute_distill_loss(
             loss = loss + 1.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
     # Vertical 1st- and 2nd-difference smoothness penalty on bounded log-ratio cloud-ice fall-speed modulation
     if sed_i_logit_loc is not None and nz_loc >= 4:
-        r8_s = sed_i_logit_loc[1:]
+        r8_s = sed_i_logit_loc
         u_sed_i = torch.tanh(r8_s - r8_s.mean(dim=0, keepdim=True))
         loss = loss + 0.5 * _ptmean_2d((u_sed_i[1:] - u_sed_i[:-1]).square())
         if int(u_sed_i.shape[0]) >= 3:
