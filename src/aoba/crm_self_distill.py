@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 80  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 81  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -1188,6 +1188,22 @@ def apply_exact_conservation_closure(
         u_new = torch.cat([u_new, u_lid], dim=0)
         v_new = torch.cat([v_new, v_lid], dim=0)
         f_cld_pred = torch.cat([f_cld_pred, torch.zeros_like(qn_lid)], dim=0)
+        q_out_plume_out = torch.cat([q_out_plume, torch.zeros_like(qn_lid)], dim=0)
+        q_out_strat_out = torch.cat([q_out_strat, torch.zeros_like(qn_lid)], dim=0)
+        m_up_full = (
+            torch.cat([m_up, torch.zeros_like(q_tot[:1])], dim=0)
+            if nz_c >= 2
+            else torch.zeros_like(q_tot)
+        )
+        m_up_out = torch.cat([m_up_full, torch.zeros_like(qn_lid)], dim=0)
+    else:
+        q_out_plume_out = q_out_plume
+        q_out_strat_out = q_out_strat
+        m_up_out = (
+            torch.cat([m_up, torch.zeros_like(q_tot[:1])], dim=0)
+            if nz_c >= 2
+            else torch.zeros_like(q_tot)
+        )
 
     out = {
         "theta_m": thm_new,
@@ -1202,6 +1218,9 @@ def apply_exact_conservation_closure(
         "precip_snow": p_snow_rate,
         "f_cld": f_cld_pred,
         "f_prec": f_prec_pred,
+        "q_out_plume": q_out_plume_out,
+        "q_out_strat": q_out_strat_out,
+        "m_up": m_up_out,
     }
     if want_flux:
         plume = torch.zeros((5, *qn0.shape), device=qn0.device, dtype=qn0.dtype)
@@ -1831,6 +1850,12 @@ def _compute_replay_valid_col(
             & (tgt_p[:, 4].amin(dim=1) >= -1.0e-4)
             & (tgt_p[:, 4].amax(dim=1) < 0.10)
         )
+    if int(tgt_p.shape[1]) >= 11:
+        valid_col = (
+            valid_col
+            & (tgt_p[:, 8:11].amin(dim=(1, 2)) >= -1.0e-6)
+            & (tgt_p[:, 8:10].amax(dim=(1, 2)) < 0.25)
+        )
     if int(ctx_p.shape[1]) >= 8:
         valid_col = (
             valid_col
@@ -1891,12 +1916,14 @@ class GPUReplayBuffer:
         self.ctx_p = torch.zeros((self.capacity, 10, self.nz), device=device, dtype=torch.float32)
         # Scalar context: [temp_sfc, shf, evap, tau_x, tau_y, buoy_flux_sfc, m_org] -> 7 scalars
         self.ctx_s = torch.zeros((self.capacity, 7), device=device, dtype=torch.float32)
-        # Teacher targets: [thm_tgt, qn_tgt, qp_tgt, qc_tgt, qi_tgt, u_tgt, v_tgt, f_cld_tgt] -> 8 profiles
-        self.tgt_p = torch.zeros((self.capacity, 8, self.nz), device=device, dtype=torch.float32)
+        # Teacher targets: [thm, qn, qp, qc, qi, u, v, f_cld, q_out_plume, q_out_tot, m_up] -> 11 profiles
+        self.tgt_p = torch.zeros((self.capacity, 11, self.nz), device=device, dtype=torch.float32)
         # Teacher scalar targets: [precip_rain, precip_snow, f_prec_tgt] -> 3 scalars
         self.tgt_s = torch.zeros((self.capacity, 3), device=device, dtype=torch.float32)
         # Spatially stratified flag (True for unbiased base-cohort columns, False for OOD active-learning outliers)
         self.is_strat = torch.ones((self.capacity,), device=device, dtype=torch.bool)
+        # Valid buoyant-updraft plume supervision flag (True for 11-ch targets, False for legacy 8-ch targets)
+        self.has_plume_tgt = torch.zeros((self.capacity,), device=device, dtype=torch.bool)
         # Optional 2D/3D spatial maps for SubgridSpatialHead (~16 MB for 65536 x 4 x 4)
         if self.has_spatial:
             self.sub_maps = torch.zeros(
@@ -1946,6 +1973,8 @@ class GPUReplayBuffer:
             "tgt_s_res": self.tgt_s[rc : rc + r1].detach().cpu(),
             "is_strat_ring": self.is_strat[:r0].detach().cpu(),
             "is_strat_res": self.is_strat[rc : rc + r1].detach().cpu(),
+            "has_plume_tgt_ring": self.has_plume_tgt[:r0].detach().cpu(),
+            "has_plume_tgt_res": self.has_plume_tgt[rc : rc + r1].detach().cpu(),
         }
         if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
             out["sub_maps_ring"] = self.sub_maps[:r0].detach().cpu()
@@ -1969,6 +1998,8 @@ class GPUReplayBuffer:
             return False
         if "ctx_s_ring" in sd and sd["ctx_s_ring"].ndim == 2 and int(sd["ctx_s_ring"].shape[1]) != int(self.ctx_s.shape[1]):
             return False
+        if "tgt_p_ring" in sd and sd["tgt_p_ring"].ndim == 3 and int(sd["tgt_p_ring"].shape[1]) != int(self.tgt_p.shape[1]):
+            return False
         r0 = min(int(sd.get("ring_size", 0)), self.ring_cap, int(sd["x_ring"].shape[0]))
         r1 = min(int(sd.get("res_size", 0)), self.res_cap, int(sd["x_res"].shape[0]))
         rc = self.ring_cap
@@ -1982,6 +2013,10 @@ class GPUReplayBuffer:
                 self.is_strat[:r0].copy_(sd["is_strat_ring"][:r0].to(device=self.device, dtype=torch.bool))
             else:
                 self.is_strat[:r0].fill_(True)
+            if "has_plume_tgt_ring" in sd:
+                self.has_plume_tgt[:r0].copy_(sd["has_plume_tgt_ring"][:r0].to(device=self.device, dtype=torch.bool))
+            else:
+                self.has_plume_tgt[:r0].fill_(False)
             if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
                 self.sub_maps[:r0].copy_(sd["sub_maps_ring"][:r0].to(device=self.device, dtype=self.sub_maps.dtype))
                 self.tgt_maps[:r0].copy_(sd["tgt_maps_ring"][:r0].to(device=self.device, dtype=self.tgt_maps.dtype))
@@ -1996,6 +2031,10 @@ class GPUReplayBuffer:
                 self.is_strat[rc : rc + r1].copy_(sd["is_strat_res"][:r1].to(device=self.device, dtype=torch.bool))
             else:
                 self.is_strat[rc : rc + r1].fill_(True)
+            if "has_plume_tgt_res" in sd:
+                self.has_plume_tgt[rc : rc + r1].copy_(sd["has_plume_tgt_res"][:r1].to(device=self.device, dtype=torch.bool))
+            else:
+                self.has_plume_tgt[rc : rc + r1].fill_(False)
             if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
                 self.sub_maps[rc : rc + r1].copy_(sd["sub_maps_res"][:r1].to(device=self.device, dtype=self.sub_maps.dtype))
                 self.tgt_maps[rc : rc + r1].copy_(sd["tgt_maps_res"][:r1].to(device=self.device, dtype=self.tgt_maps.dtype))
@@ -2028,6 +2067,14 @@ class GPUReplayBuffer:
             return
         # Zero-sync physical validity, rollback, & column water-budget filter guarding replay against outliers
         valid_col = _compute_replay_valid_col(x, ctx_p, ctx_s, tgt_p, tgt_s, valid_mask=valid_mask)
+        if int(tgt_p.shape[1]) < 11:
+            tgt_p = torch.cat(
+                [tgt_p, torch.zeros((b, 11 - int(tgt_p.shape[1]), int(tgt_p.shape[2])), device=tgt_p.device, dtype=tgt_p.dtype)],
+                dim=1,
+            )
+            pl_flags = torch.zeros((b,), device=x.device, dtype=torch.bool)
+        else:
+            pl_flags = torch.ones((b,), device=x.device, dtype=torch.bool)
         is_strat_b = (
             strat_mask.to(device=x.device, dtype=torch.bool).reshape(-1)
             if strat_mask is not None
@@ -2043,6 +2090,7 @@ class GPUReplayBuffer:
         tgt_s = tgt_s.index_select(0, perm)
         valid_col = valid_col.index_select(0, perm)
         is_strat_b = is_strat_b.index_select(0, perm)
+        pl_flags = pl_flags.index_select(0, perm)
         if sub_maps is not None:
             sub_maps = sub_maps.index_select(0, perm)
         if tgt_maps is not None:
@@ -2062,6 +2110,7 @@ class GPUReplayBuffer:
             tgt_s = tgt_s[:128]
             valid_col = valid_col[:128]
             is_strat_b = is_strat_b[:128]
+            pl_flags = pl_flags[:128]
             if sub_maps is not None:
                 sub_maps = sub_maps[:128]
             if tgt_maps is not None:
@@ -2077,6 +2126,7 @@ class GPUReplayBuffer:
             tgt_s = tgt_s[: self.ring_cap]
             valid_col = valid_col[: self.ring_cap]
             is_strat_b = is_strat_b[: self.ring_cap]
+            pl_flags = pl_flags[: self.ring_cap]
             if sub_maps is not None:
                 sub_maps = sub_maps[: self.ring_cap]
             if tgt_maps is not None:
@@ -2098,6 +2148,7 @@ class GPUReplayBuffer:
         tgt_p_ring_src = torch.where(valid_col.view(-1, 1, 1), tgt_p, tgt_p.index_select(0, good_i))
         tgt_s_ring_src = torch.where(valid_col.unsqueeze(1), tgt_s, tgt_s.index_select(0, good_i))
         is_strat_ring_src = torch.where(valid_col, is_strat_b, is_strat_b.index_select(0, good_i))
+        pl_ring_src = torch.where(valid_col, pl_flags, pl_flags.index_select(0, good_i))
         if sub_maps is not None:
             sm_ring_src = torch.where(valid_col.view(-1, 1, 1, 1), sub_maps, sub_maps.index_select(0, good_i))
         else:
@@ -2151,6 +2202,7 @@ class GPUReplayBuffer:
         self.tgt_p[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_p_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[w0:w1]))
         self.tgt_s[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(tgt_s_ring_src[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[w0:w1]))
         self.is_strat[w0:w1].copy_(torch.where(has_any, is_strat_ring_src[:first_chunk], self.is_strat[w0:w1]))
+        self.has_plume_tgt[w0:w1].copy_(torch.where(has_any, pl_ring_src[:first_chunk], self.has_plume_tgt[w0:w1]))
         if use_sp:
             assert hm_ring_src is not None
             self.sub_maps[w0:w1].copy_(torch.where(has_any, torch.nan_to_num(sm_f16[:first_chunk], nan=0.0, posinf=0.0, neginf=0.0), self.sub_maps[w0:w1]))
@@ -2163,6 +2215,7 @@ class GPUReplayBuffer:
             self.tgt_p[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_p_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[0:rem_chunk]))
             self.tgt_s[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(tgt_s_ring_src[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[0:rem_chunk]))
             self.is_strat[0:rem_chunk].copy_(torch.where(has_any, is_strat_ring_src[first_chunk:n_ring], self.is_strat[0:rem_chunk]))
+            self.has_plume_tgt[0:rem_chunk].copy_(torch.where(has_any, pl_ring_src[first_chunk:n_ring], self.has_plume_tgt[0:rem_chunk]))
             if use_sp:
                 assert hm_ring_src is not None
                 self.sub_maps[0:rem_chunk].copy_(torch.where(has_any, torch.nan_to_num(sm_f16[first_chunk:n_ring], nan=0.0, posinf=0.0, neginf=0.0), self.sub_maps[0:rem_chunk]))
@@ -2185,6 +2238,7 @@ class GPUReplayBuffer:
                 tp_res_src = torch.where(rok_s.view(-1, 1, 1), tgt_p[sl_r], tgt_p.index_select(0, fill_fb_i))
                 ts_res_src = torch.where(rok_s.unsqueeze(1), tgt_s[sl_r], tgt_s.index_select(0, fill_fb_i))
                 st_res_src = torch.where(rok_s, is_strat_b[sl_r], is_strat_b.index_select(0, fill_fb_i))
+                pl_res_src = torch.where(rok_s, pl_flags[sl_r], pl_flags.index_select(0, fill_fb_i))
                 r0 = self.ring_cap + self.res_size
                 r1 = r0 + take
                 self.x[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(x_res_f16, nan=0.0, posinf=0.0, neginf=0.0), self.x[r0:r1]))
@@ -2193,6 +2247,7 @@ class GPUReplayBuffer:
                 self.tgt_p[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(tp_res_src, nan=0.0, posinf=0.0, neginf=0.0), self.tgt_p[r0:r1]))
                 self.tgt_s[r0:r1].copy_(torch.where(has_any, torch.nan_to_num(ts_res_src, nan=0.0, posinf=0.0, neginf=0.0), self.tgt_s[r0:r1]))
                 self.is_strat[r0:r1].copy_(torch.where(has_any, st_res_src, self.is_strat[r0:r1]))
+                self.has_plume_tgt[r0:r1].copy_(torch.where(has_any, pl_res_src, self.has_plume_tgt[r0:r1]))
                 if use_sp:
                     assert sub_maps is not None and tgt_maps is not None and tgt_has_map is not None
                     sm_r_raw = torch.where(rok_s.view(-1, 1, 1, 1), sub_maps[sl_r], sub_maps.index_select(0, fill_fb_i))
@@ -2225,6 +2280,7 @@ class GPUReplayBuffer:
                 _reservoir_blend(self.tgt_p, idx_r, tgt_p_ring_src[n_ring : n_ring + n_res], accept)
                 _reservoir_blend(self.tgt_s, idx_r, tgt_s_ring_src[n_ring : n_ring + n_res], accept)
                 self.is_strat[idx_r] = torch.where(accept, torch.ones_like(accept), self.is_strat[idx_r])
+                self.has_plume_tgt[idx_r] = torch.where(accept, pl_ring_src[n_ring : n_ring + n_res], self.has_plume_tgt[idx_r])
                 if use_sp:
                     assert hm_ring_src is not None
                     _reservoir_blend(self.sub_maps, idx_r, sm_f16[n_ring : n_ring + n_res], accept)
@@ -2235,7 +2291,7 @@ class GPUReplayBuffer:
         self.total_seen += b
 
     def sample(
-        self, batch_size: int, *, return_strat: bool = False
+        self, batch_size: int, *, return_strat: bool = False, return_plume_mask: bool = False
     ) -> tuple[Any, ...]:
         # Always sample exact `batch_size` (with replacement when buffer is still filling)
         # so tensor shapes stay static across warmup steps, preventing MPSGraph/CUDA recompilations.
@@ -2279,7 +2335,9 @@ class GPUReplayBuffer:
             hm,
         )
         if return_strat:
-            return (*out, self.is_strat.index_select(0, idx))
+            out = (*out, self.is_strat.index_select(0, idx))
+        if return_plume_mask:
+            out = (*out, self.has_plume_tgt.index_select(0, idx))
         return out
 
 
@@ -2862,6 +2920,8 @@ def _compute_distill_loss(
     alpha_sub_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw subgrid condensation logit rp[3] for smoothness
     sed_i_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw cloud-ice settling logit rp[8] for smoothness
     sed_p_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw precip settling logit rp[10] + s[0] for smoothness
+    plume_mask: torch.Tensor | None = None,        # [B] bool/float mask for valid 11-ch Teacher plume targets
+    f_out_u_logit_both: torch.Tensor | None = None,  # [nz, 2*B] raw plume fallout logit rp[9] for smoothness
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Strictly proper MSE conditional-mean loss across both epistemic heads (no log1p/Huber Jensen bias)."""
     if pred_both is None:
@@ -2892,8 +2952,9 @@ def _compute_distill_loss(
         alpha_sub_logit_loc = alpha_sub_logit_both[:kl] if alpha_sub_logit_both is not None else None
         sed_i_logit_loc = sed_i_logit_both[:kl] if sed_i_logit_both is not None else None
         sed_p_logit_loc = sed_p_logit_both[:kl] if sed_p_logit_both is not None else None
+        f_out_u_logit_loc = f_out_u_logit_both[:kl] if f_out_u_logit_both is not None else None
     else:
-        tp = tgt_p.permute(1, 2, 0).contiguous()  # [8, nz, B]
+        tp = tgt_p.permute(1, 2, 0).contiguous()  # [8 or 11, nz, B]
         ex_loc = exner
         pb_loc = pb
         dm_loc = dm
@@ -2909,6 +2970,7 @@ def _compute_distill_loss(
         alpha_sub_logit_loc = alpha_sub_logit_both
         sed_i_logit_loc = sed_i_logit_both
         sed_p_logit_loc = sed_p_logit_both
+        f_out_u_logit_loc = f_out_u_logit_both
 
     qv_tgt = torch.clamp(tp[1] - tp[3] - tp[4], min=0.0)
     t_tgt = (tp[0] * ex_loc) / (1.0 + C.RV_OVER_RD * qv_tgt)
@@ -3290,18 +3352,85 @@ def _compute_distill_loss(
                 l_lowcld = l_lowcld + _reg_bias_1d_sq(rwp_diff_reg, m_lowcld, 1.0 / 6.0)
             loss = loss + 2.0 * l_lowcld
 
+    # Option A (CRM v81; Siebesma & Cuijpers, 1995): direct supervision of buoyant-updraft
+    # precipitation production (rp[9]), layer-cloud fallout (rp[2]), and updraft mass flux (rp[1]).
+    if (
+        int(tp.shape[0]) >= 11
+        and "q_out_plume" in pb_loc
+        and "q_out_strat" in pb_loc
+        and "m_up" in pb_loc
+        and dm_loc is not None
+        and nz_loc >= 2
+    ):
+        w_pl1 = (
+            plume_mask.to(device=tp.device, dtype=tp.dtype)
+            if plume_mask is not None
+            else torch.ones((b_h,), device=tp.device, dtype=tp.dtype)
+        )
+        w_pl2 = torch.cat([w_pl1, w_pl1], dim=0)
+        w_pl_pt = (w_pt * w_pl2) if strat_mask is not None else w_pl2
+        has_pl_any = w_pl_pt.sum() >= 1.0
+        inv_wpl_pt = 1.0 / torch.clamp(w_pl_pt.sum(), min=1.0)
+        w_pl_s1 = (w_s1 * w_pl1) if strat_mask is not None else w_pl1
+        has_pl_s1 = w_pl_s1.sum() >= 1.0
+        inv_wpl_s1 = 1.0 / torch.clamp(w_pl_s1.sum(), min=1.0)
+
+        def _pl_ptmean_1d(v: torch.Tensor) -> torch.Tensor:
+            return torch.where(has_pl_any, (v * w_pl_pt).sum() * inv_wpl_pt, z_sc)
+
+        def _pl_ptmean_2d(v: torch.Tensor) -> torch.Tensor:
+            return torch.where(has_pl_any, (v * w_pl_pt.unsqueeze(0)).sum(dim=1).mean() * inv_wpl_pt, z_sc)
+
+        def _pl_smean_1d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
+            va, vb = v[:b_h], v[b_h:]
+            ma = (va * w_pl_s1).sum() * inv_wpl_s1
+            mb = (vb * w_pl_s1).sum() * inv_wpl_s1
+            return torch.where(has_pl_s1, 0.5 * ((ma * scale).square() + (mb * scale).square()), z_sc)
+
+        def _pl_smean_2d_sq(v: torch.Tensor, scale: float | torch.Tensor = 1.0) -> torch.Tensor:
+            va, vb = v[:, :b_h], v[:, b_h:]
+            w_row = w_pl_s1.unsqueeze(0)
+            ma = (va * w_row).sum(dim=1) * inv_wpl_s1
+            mb = (vb * w_row).sum(dim=1) * inv_wpl_s1
+            return torch.where(has_pl_s1, 0.5 * ((ma * scale).square() + (mb * scale).square()), torch.zeros_like(ma))
+
+        q_pl_t = torch.clamp(tp[8], min=0.0)
+        q_tot_t = torch.maximum(torch.clamp(tp[9], min=0.0), q_pl_t)
+        q_st_t = torch.clamp(q_tot_t - q_pl_t, min=0.0)
+        q_pl_t2 = torch.cat([q_pl_t, q_pl_t], dim=1)
+        q_st_t2 = torch.cat([q_st_t, q_st_t], dim=1)
+        q_pl_p2 = pb_loc["q_out_plume"]
+        q_st_p2 = pb_loc["q_out_strat"]
+        l_qout_pl = 2.0 * _pl_ptmean_2d(((q_pl_p2[1:] - q_pl_t2[1:]) * 5.0e3).square()) + 4.0 * _pl_smean_2d_sq(q_pl_p2[1:] - q_pl_t2[1:], 5.0e3).mean()
+        l_qout_st = 2.0 * _pl_ptmean_2d(((q_st_p2[1:] - q_st_t2[1:]) * 5.0e3).square()) + 4.0 * _pl_smean_2d_sq(q_st_p2[1:] - q_st_t2[1:], 5.0e3).mean()
+        dm2_pl = torch.cat([dm_loc, dm_loc], dim=1)
+        p_pl_p2 = (dm2_pl[1:] * q_pl_p2[1:]).sum(dim=0) * 1.0e3
+        p_pl_t2 = (dm2_pl[1:] * q_pl_t2[1:]).sum(dim=0) * 1.0e3
+        l_ppl_col = 1.5 * _pl_ptmean_1d(((p_pl_p2 - p_pl_t2) / 50.0).square()) + 6.0 * _pl_smean_1d_sq(p_pl_p2 - p_pl_t2, 1.0 / 15.0)
+        m_max_safe = torch.clamp(0.49 * torch.minimum(dm_loc[:-1], dm_loc[1:]), min=1.0e-4)
+        m_up_t_feas = torch.minimum(torch.clamp(tp[10, :-1], min=0.0), m_max_safe)
+        f_mup_t2 = torch.cat([m_up_t_feas / m_max_safe, m_up_t_feas / m_max_safe], dim=1)
+        m_max_safe2 = torch.cat([m_max_safe, m_max_safe], dim=1)
+        f_mup_p2 = pb_loc["m_up"][:-1] / m_max_safe2
+        l_mup = 1.5 * _pl_ptmean_2d((f_mup_p2 - f_mup_t2).square()) + 4.0 * _pl_smean_2d_sq(f_mup_p2 - f_mup_t2).mean()
+        loss = loss + l_qout_pl + l_qout_st + l_ppl_col + l_mup
+
     # Vertical 2nd-difference smoothness penalty on plume mass-flux gate to suppress 2-dz checkerboards
     if m_up_logit_loc is not None and nz_loc >= 4:
         s_up_m = torch.sigmoid(m_up_logit_loc[: max(nz_loc - 1, 1)])
         if int(s_up_m.shape[0]) >= 3:
             loss = loss + 1.5 * _ptmean_2d((s_up_m[2:] - 2.0 * s_up_m[1:-1] + s_up_m[:-2]).square())
-    # Vertical 2nd-difference curvature smoothness on fallout fraction and subgrid condensation gates
+    # Vertical 2nd-difference curvature smoothness on fallout fraction, subgrid condensation, and plume fallout gates
     if f_fall_logit_loc is not None and nz_loc >= 4:
         s_ff = torch.sigmoid(f_fall_logit_loc)
         loss = loss + 1.0 * _ptmean_2d((s_ff[2:] - 2.0 * s_ff[1:-1] + s_ff[:-2]).square())
     if alpha_sub_logit_loc is not None and nz_loc >= 4:
         s_as = torch.sigmoid(alpha_sub_logit_loc)
         loss = loss + 1.5 * _ptmean_2d((s_as[2:] - 2.0 * s_as[1:-1] + s_as[:-2]).square())
+    if f_out_u_logit_loc is not None and nz_loc >= 4:
+        s_fo = torch.sigmoid(f_out_u_logit_loc[1:])
+        if int(s_fo.shape[0]) >= 3:
+            loss = loss + 1.0 * _ptmean_2d((s_fo[2:] - 2.0 * s_fo[1:-1] + s_fo[:-2]).square())
     # Vertical 1st- and 2nd-difference smoothness penalty on bounded log-ratio cloud-ice fall-speed modulation
     if sed_i_logit_loc is not None and nz_loc >= 4:
         r8_s = sed_i_logit_loc
@@ -3390,6 +3519,22 @@ def train_student_online(
         if strat_mask is not None
         else torch.ones((b_fresh,), device=x_fresh.device, dtype=torch.bool)
     )
+    if int(tgt_p_fresh.shape[1]) < 11:
+        tgt_p_fresh_11 = torch.cat(
+            [
+                tgt_p_fresh,
+                torch.zeros(
+                    (b_fresh, 11 - int(tgt_p_fresh.shape[1]), int(tgt_p_fresh.shape[2])),
+                    device=tgt_p_fresh.device,
+                    dtype=tgt_p_fresh.dtype,
+                ),
+            ],
+            dim=1,
+        )
+        pl_f = torch.zeros((b_fresh,), device=x_fresh.device, dtype=torch.bool)
+    else:
+        tgt_p_fresh_11 = tgt_p_fresh
+        pl_f = torch.ones((b_fresh,), device=x_fresh.device, dtype=torch.bool)
     state.replay.push(
         x_fresh, ctx_p_fresh, ctx_s_fresh, tgt_p_fresh, tgt_s_fresh,
         sub_maps=sub_maps_fresh, tgt_maps=tgt_maps_fresh, tgt_has_map=tgt_has_map_fresh,
@@ -3458,9 +3603,10 @@ def train_student_online(
     x_f_clean = torch.where(valid_f.unsqueeze(1), x_fresh, x_fresh.index_select(0, good_f))
     cp_f_clean = torch.where(valid_f.view(-1, 1, 1), ctx_p_fresh, ctx_p_fresh.index_select(0, good_f))
     cs_f_clean = torch.where(valid_f.unsqueeze(1), ctx_s_fresh, ctx_s_fresh.index_select(0, good_f))
-    tp_f_clean = torch.where(valid_f.view(-1, 1, 1), tgt_p_fresh, tgt_p_fresh.index_select(0, good_f))
+    tp_f_clean = torch.where(valid_f.view(-1, 1, 1), tgt_p_fresh_11, tgt_p_fresh_11.index_select(0, good_f))
     ts_f_clean = torch.where(valid_f.unsqueeze(1), tgt_s_fresh, tgt_s_fresh.index_select(0, good_f))
     st_f_clean = torch.where(valid_f, strat_f, strat_f.index_select(0, good_f))
+    pl_f_clean = torch.where(valid_f, pl_f, pl_f.index_select(0, good_f))
     use_sp = (
         state.replay.has_spatial
         and sub_maps_fresh is not None
@@ -3482,7 +3628,7 @@ def train_student_online(
     amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
 
     def _one_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
-        xb_i, cpb_i, csb_i, tpb_i, tsb_i, strat_i = inp[0], inp[1], inp[2], inp[3], inp[4], inp[5]
+        xb_i, cpb_i, csb_i, tpb_i, tsb_i, strat_i, pl_i = inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6]
         if amp_dtype is not None:
             with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
                 pa_raw, sa_raw, pb_raw, sb_raw, h_lat = state.net.forward_with_latent(xb_i)
@@ -3531,6 +3677,8 @@ def train_student_online(
             alpha_sub_logit_both=p_both[:, 3, :].transpose(0, 1).contiguous(),
             sed_i_logit_both=p_both[:, 8, :].transpose(0, 1).contiguous(),
             sed_p_logit_both=p_both[:, 10, :].transpose(0, 1).contiguous(),
+            plume_mask=pl_i,
+            f_out_u_logit_both=p_both[:, 9, :].transpose(0, 1).contiguous(),
         )
 
         # Dead-zone range regularizer (zero pull toward sigmoid(0)=0.5; only bounds extreme logits)
@@ -3539,19 +3687,19 @@ def train_student_online(
             + F.relu(s_both.abs() - 10.0).square().mean()
         )
 
-        if len(inp) == 9:
+        if len(inp) == 10:
             if amp_dtype is not None:
                 with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
-                    sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[6])
+                    sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[7])
                 sc_pred = sc_pred.float()
                 sp_pred = sp_pred.float()
                 dt_cp_pred = dt_cp_pred.float()
                 dq_cp_pred = dq_cp_pred.float()
                 ug_pred = ug_pred.float()
             else:
-                sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[6])
+                sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[7])
             loss_sp = _compute_spatial_placement_loss(
-                sc_pred, sp_pred, inp[7], inp[8],
+                sc_pred, sp_pred, inp[8], inp[9],
                 dthm_cp=dt_cp_pred, dqv_cp=dq_cp_pred, u_gust=ug_pred,
             )
             loss_i = loss_i + 0.6 * loss_sp
@@ -3575,7 +3723,9 @@ def train_student_online(
         # Mix 50% fresh teacher columns + 50% long-horizon replay columns
         f_idx = torch.randint(0, b_fresh, (half_b,), device=x_fresh.device)
         n_rep = batch_size - half_b
-        xr, cpr, csr, tpr, tsr, smr, tmr, hmr, str_r = state.replay.sample(n_rep, return_strat=True)
+        xr, cpr, csr, tpr, tsr, smr, tmr, hmr, str_r, pl_r = state.replay.sample(
+            n_rep, return_strat=True, return_plume_mask=True
+        )
         # If every fresh column was rolled back/invalid, substitute the fresh slice from replay (zero sync).
         fb_r_idx = torch.arange(half_b, device=x_fresh.device) % max(n_rep, 1)
         x_f_sel = torch.where(has_vf, x_f_clean.index_select(0, f_idx), xr.index_select(0, fb_r_idx))
@@ -3584,6 +3734,7 @@ def train_student_online(
         tp_f_sel = torch.where(has_vf, tp_f_clean.index_select(0, f_idx), tpr.index_select(0, fb_r_idx))
         ts_f_sel = torch.where(has_vf, ts_f_clean.index_select(0, f_idx), tsr.index_select(0, fb_r_idx))
         st_f_sel = torch.where(has_vf, st_f_clean.index_select(0, f_idx), str_r.index_select(0, fb_r_idx))
+        pl_f_sel = torch.where(has_vf, pl_f_clean.index_select(0, f_idx), pl_r.index_select(0, fb_r_idx))
 
         xb = torch.cat([x_f_sel, xr], dim=0)
         cpb = torch.cat([cp_f_sel, cpr], dim=0)
@@ -3591,6 +3742,7 @@ def train_student_online(
         tpb = torch.cat([tp_f_sel, tpr], dim=0)
         tsb = torch.cat([ts_f_sel, tsr], dim=0)
         strat_b = torch.cat([st_f_sel, str_r], dim=0).to(torch.float32)
+        pl_b = torch.cat([pl_f_sel, pl_r], dim=0).to(torch.float32)
 
         has_sp_batch = (
             use_sp
@@ -3607,9 +3759,9 @@ def train_student_online(
             smb = torch.cat([torch.where(has_vf, sm_fresh_b.index_select(0, f_idx), smr.index_select(0, fb_r_idx)), smr], dim=0)
             tmb = torch.cat([torch.where(has_vf, tm_fresh_b.index_select(0, f_idx), tmr.index_select(0, fb_r_idx)), tmr], dim=0)
             hmb = torch.cat([torch.where(has_vf, hm_f_clean.index_select(0, f_idx), hmr.index_select(0, fb_r_idx)), hmr], dim=0)
-            step_in = [xb, cpb, csb, tpb, tsb, strat_b, smb, tmb, hmb]
+            step_in = [xb, cpb, csb, tpb, tsb, strat_b, pl_b, smb, tmb, hmb]
         else:
-            step_in = [xb, cpb, csb, tpb, tsb, strat_b]
+            step_in = [xb, cpb, csb, tpb, tsb, strat_b, pl_b]
 
         if use_cg_train:
             g_key = (
@@ -3618,7 +3770,7 @@ def train_student_online(
                 int(xb.shape[0]),
                 int(xb.shape[1]),
                 bool(has_sp_batch),
-                tuple(step_in[6].shape) if has_sp_batch else (),
+                tuple(step_in[7].shape) if has_sp_batch else (),
                 round(float(dt), 6),
                 int(state.k_top_crm) if state.k_top_crm is not None else -1,
             )
@@ -3925,12 +4077,17 @@ def pack_teacher_context_and_targets(
     buoy_flux_sfc: torch.Tensor | None = None,
     m_org: torch.Tensor | None = None,
     rho_post: torch.Tensor | None = None,
+    q_out_plume_tgt: torch.Tensor | None = None,
+    q_out_tot_tgt: torch.Tensor | None = None,
+    m_up_tgt: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Pack teacher CRM physics context and post-CRM targets (including subgrid `f_cld`, `f_prec`).
 
     When `rho_post` is provided, rescale water-mass targets onto static `rho_d` (`rho_pre`) via
     `rho_post / rho_d` so `sum(rho_d * dz * (q_n + q_p)) + P * dt` conserves total column water
     identically against the static-density Student closure (preserving `q_c + q_i <= q_n`).
+    When `q_out_plume_tgt`, `q_out_tot_tgt`, and `m_up_tgt` are all supplied, packs 11 profile
+    target channels (`[B, 11, nz]`); otherwise packs 8 channels (`[B, 8, nz]`).
     """
     ctx_p = torch.stack([
         rho_d, dz_c, exner, thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
@@ -3939,15 +4096,19 @@ def pack_teacher_context_and_targets(
     morg_c = torch.clamp(m_org, min=0.0, max=1.0) if m_org is not None else torch.zeros_like(temp_sfc)
     ctx_s = torch.stack([temp_sfc, shf, evap, tau_x, tau_y, buoy_c, morg_c], dim=1).contiguous()
     qn_tgt, qp_tgt, qc_tgt, qi_tgt = qn_post, qp_post, qc_post, qi_post
+    r_sc = None
     if rho_post is not None:
         r_sc = torch.clamp(rho_post, min=1.0e-8) / torch.clamp(rho_d, min=1.0e-8)
         qn_tgt = qn_tgt * r_sc
         qp_tgt = qp_tgt * r_sc
         qc_tgt = qc_tgt * r_sc
         qi_tgt = qi_tgt * r_sc
-    tgt_p = torch.stack([
-        thm_post, qn_tgt, qp_tgt, qc_tgt, qi_tgt, u_post, v_post, f_cld_tgt,
-    ], dim=0).permute(2, 0, 1).contiguous()
+    tgt_list = [thm_post, qn_tgt, qp_tgt, qc_tgt, qi_tgt, u_post, v_post, f_cld_tgt]
+    if q_out_plume_tgt is not None and q_out_tot_tgt is not None and m_up_tgt is not None:
+        qp_pl_t = q_out_plume_tgt * r_sc if r_sc is not None else q_out_plume_tgt
+        qp_tot_t = q_out_tot_tgt * r_sc if r_sc is not None else q_out_tot_tgt
+        tgt_list.extend([qp_pl_t, qp_tot_t, m_up_tgt])
+    tgt_p = torch.stack(tgt_list, dim=0).permute(2, 0, 1).contiguous()
     tgt_s = torch.stack([precip_rain, precip_snow, f_prec_tgt], dim=1).contiguous()
     return ctx_p, ctx_s, tgt_p, tgt_s
 

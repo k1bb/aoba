@@ -118,6 +118,9 @@ class SPTendencies:
     precip_snow_sub: torch.Tensor | None = None  # Subcolumn snow/ice rate [N_col, Ny, Nx] [kg m^-2 s^-1]
     gw_tau_x: torch.Tensor | None = None         # Resolved SP-CRM lid zonal momentum flux [N_col] [Pa]
     gw_tau_y: torch.Tensor | None = None         # Resolved SP-CRM lid meridional momentum flux [N_col] [Pa]
+    q_out_plume_diag: torch.Tensor | None = None  # Buoyant-updraft cloud->precip [Nz, N_col] [kg kg^-1 per host step]
+    q_out_tot_diag: torch.Tensor | None = None    # Total cloud->precip [Nz, N_col] [kg kg^-1 per host step]
+    m_up_diag: torch.Tensor | None = None         # Buoyant-updraft mass flux [Nz, N_col] [kg m^-2 per host step]
 
 
 # ---------------------------------------------------------------------------
@@ -1260,6 +1263,7 @@ def step_crm_physics_and_dynamics(
     enable_2d_crm_cmt: bool = False,
     crm_azimuth_rad: torch.Tensor | None = None,
     _detach_ws_out: bool = True,
+    return_updraft_diag: bool = False,
 ) -> SPTendencies:
     """Advance 3D CRM by `dt_crm` [s] (RK3-HEVI + Zalesak FCT + MYNN 2.5 + SAM Microphysics).
 
@@ -1308,6 +1312,7 @@ def step_crm_physics_and_dynamics(
             enable_2d_crm_cmt=enable_2d_crm_cmt,
             crm_azimuth_rad=None,
             _detach_ws_out=_detach_ws_out,
+            return_updraft_diag=return_updraft_diag,
         )
         crm.u, crm.v = _rotate_col_vectors(crm.u, crm.v, cos_a, sin_a, n_col, inverse=True)
         du_geo, dv_geo = _rotate_col_vectors(sp_rot.du_dt, sp_rot.dv_dt, cos_a, sin_a, n_col, inverse=True)
@@ -1328,6 +1333,9 @@ def step_crm_physics_and_dynamics(
             precip_snow_sub=sp_rot.precip_snow_sub,
             gw_tau_x=gw_tx_geo,
             gw_tau_y=gw_ty_geo,
+            q_out_plume_diag=sp_rot.q_out_plume_diag,
+            q_out_tot_diag=sp_rot.q_out_tot_diag,
+            m_up_diag=sp_rot.m_up_diag,
         )
     # High-top Superparameterization CRM lid (SP-CAM / SP-E3SM standard): when the host model
     # extends into the upper stratosphere/mesosphere (z_top > 36 km), restrict explicit 2 km CRM
@@ -1401,6 +1409,7 @@ def step_crm_physics_and_dynamics(
             ),
             enable_2d_crm_cmt=enable_2d_crm_cmt,
             _detach_ws_out=False,
+            return_updraft_diag=return_updraft_diag,
         )
         # Advance quiescent upper stratosphere/mesosphere [kl:nz] with exact radiative & host forcing
         _lid_fn = maybe_cuda_compile(_advance_quiescent_crm_lid_pure, device=crm.rho_d.device)
@@ -1523,6 +1532,21 @@ def step_crm_physics_and_dynamics(
             precip_snow_sub=sp_low.precip_snow_sub,
             gw_tau_x=gw_tx,
             gw_tau_y=gw_ty,
+            q_out_plume_diag=(
+                torch.cat([sp_low.q_out_plume_diag, torch.zeros_like(u_up0)], dim=0)
+                if sp_low.q_out_plume_diag is not None
+                else None
+            ),
+            q_out_tot_diag=(
+                torch.cat([sp_low.q_out_tot_diag, torch.zeros_like(u_up0)], dim=0)
+                if sp_low.q_out_tot_diag is not None
+                else None
+            ),
+            m_up_diag=(
+                torch.cat([sp_low.m_up_diag, torch.zeros_like(u_up0)], dim=0)
+                if sp_low.m_up_diag is not None
+                else None
+            ),
         )
     m_sub = n_col * ny * nx
     mp_key = str(microphysics_scheme).strip().lower()
@@ -1661,6 +1685,7 @@ def step_crm_physics_and_dynamics(
             float(crm.dx), float(crm.dy), bool(enable_2d_crm_cmt), crm_rk3_tracer_transport_on(),
             int(os.environ.get("AOBA_CRM_MOIST_SUBCYCLES", "0") or 0),
             bool(get_fp16_fast_dynamics_default()),
+            bool(return_updraft_diag),
         )
         n_core = len(_core_crm_names)
         n_opt_c = len(_opt_crm_present)
@@ -1703,6 +1728,7 @@ def step_crm_physics_and_dynamics(
                 inp_bc_sub=a_map["inp_bc_sub"],
                 enable_2d_crm_cmt=enable_2d_crm_cmt,
                 _detach_ws_out=_detach_ws_out,
+                return_updraft_diag=return_updraft_diag,
             )
             out_list: list[torch.Tensor] = [getattr(tmp_crm, k) for k in _core_crm_names]
             out_list.extend(getattr(tmp_crm, k) for k in _opt_crm_present if k != "f_coriolis")
@@ -1712,6 +1738,8 @@ def step_crm_physics_and_dynamics(
             ])
             if sp_res.precip_rain_sub is not None and sp_res.precip_snow_sub is not None:
                 out_list.extend([sp_res.precip_rain_sub, sp_res.precip_snow_sub])
+            if return_updraft_diag and sp_res.q_out_plume_diag is not None and sp_res.q_out_tot_diag is not None and sp_res.m_up_diag is not None:
+                out_list.extend([sp_res.q_out_plume_diag, sp_res.q_out_tot_diag, sp_res.m_up_diag])
             return out_list
 
         outs = run_cuda_graph_cached(key, live_in, _crm_body, warmup_calls=0, clone_outputs=True)
@@ -1723,7 +1751,10 @@ def step_crm_physics_and_dynamics(
             if k != "f_coriolis":
                 setattr(crm, k, outs[pos])
                 pos += 1
-        has_sub_pr = len(outs) > pos + 7
+        n_extra = len(outs) - pos - 7
+        has_sub_pr = n_extra in (2, 5)
+        has_up_diag = bool(return_updraft_diag) and (n_extra in (3, 5))
+        up_off = pos + (9 if has_sub_pr else 7)
         return SPTendencies(
             dtheta_m_dt=outs[pos],
             dq_n_dt=outs[pos + 1],
@@ -1734,6 +1765,9 @@ def step_crm_physics_and_dynamics(
             precip_snow=outs[pos + 6],
             precip_rain_sub=(outs[pos + 7] if has_sub_pr else None),
             precip_snow_sub=(outs[pos + 8] if has_sub_pr else None),
+            q_out_plume_diag=(outs[up_off] if has_up_diag else None),
+            q_out_tot_diag=(outs[up_off + 1] if has_up_diag else None),
+            m_up_diag=(outs[up_off + 2] if has_up_diag else None),
         )
 
     return _step_crm_physics_and_dynamics_impl(
@@ -1744,7 +1778,7 @@ def step_crm_physics_and_dynamics(
         microphysics_scheme=microphysics_scheme, is_ocean_sub=is_ocean_sub,
         u_sfc_sub=u_sfc_sub, q_dust_sub=q_dust_sub, dq_p_ls_dt=dq_p_ls_dt,
         ccn_aero_sub=ccn_aero_sub, inp_bc_sub=inp_bc_sub, enable_2d_crm_cmt=enable_2d_crm_cmt,
-        _detach_ws_out=_detach_ws_out,
+        _detach_ws_out=_detach_ws_out, return_updraft_diag=return_updraft_diag,
     )
 
 
@@ -1792,6 +1826,7 @@ def _step_crm_physics_and_dynamics_impl(
     _in_moist_subcycle: bool = False,
     _detach_ws_out: bool = True,
     _skip_qp_sync: bool = False,
+    return_updraft_diag: bool = False,
 ) -> SPTendencies:
     nz, n_col, ny, nx = crm.rho_d.shape
     m_sub = n_col * ny * nx
@@ -1823,6 +1858,9 @@ def _step_crm_physics_and_dynamics_impl(
         pr_s_acc = None
         pr_rs_acc = None
         pr_ss_acc = None
+        qpl_acc = None
+        qtot_acc = None
+        mup_acc = None
         for m_i in range(_n_moist):
             u_t_i = u_host_target
             v_t_i = v_host_target
@@ -1859,6 +1897,7 @@ def _step_crm_physics_and_dynamics_impl(
                 _in_moist_subcycle=True,
                 _detach_ws_out=(_detach_ws_out and (m_i == _n_moist - 1)),
                 _skip_qp_sync=(m_i > 0 and dq_p_ls_dt is None),
+                return_updraft_diag=return_updraft_diag,
             )
             pr_r_acc = sp_i.precip_rain if pr_r_acc is None else (pr_r_acc + sp_i.precip_rain)
             pr_s_acc = sp_i.precip_snow if pr_s_acc is None else (pr_s_acc + sp_i.precip_snow)
@@ -1866,6 +1905,12 @@ def _step_crm_physics_and_dynamics_impl(
                 pr_rs_acc = sp_i.precip_rain_sub if pr_rs_acc is None else (pr_rs_acc + sp_i.precip_rain_sub)
             if sp_i.precip_snow_sub is not None:
                 pr_ss_acc = sp_i.precip_snow_sub if pr_ss_acc is None else (pr_ss_acc + sp_i.precip_snow_sub)
+            if sp_i.q_out_plume_diag is not None:
+                qpl_acc = sp_i.q_out_plume_diag if qpl_acc is None else (qpl_acc + sp_i.q_out_plume_diag)
+            if sp_i.q_out_tot_diag is not None:
+                qtot_acc = sp_i.q_out_tot_diag if qtot_acc is None else (qtot_acc + sp_i.q_out_tot_diag)
+            if sp_i.m_up_diag is not None:
+                mup_acc = sp_i.m_up_diag if mup_acc is None else (mup_acc + sp_i.m_up_diag)
 
         thm_ls = dtheta_m_ls_dt if dtheta_m_ls_dt is not None else torch.zeros_like(thm_mean_0)
         qn_ls = dq_n_ls_dt if dq_n_ls_dt is not None else torch.zeros_like(qn_mean_0)
@@ -1881,6 +1926,9 @@ def _step_crm_physics_and_dynamics_impl(
             precip_snow=pr_s_acc * inv_n,
             precip_rain_sub=(pr_rs_acc * inv_n if pr_rs_acc is not None else None),
             precip_snow_sub=(pr_ss_acc * inv_n if pr_ss_acc is not None else None),
+            q_out_plume_diag=qpl_acc,
+            q_out_tot_diag=qtot_acc,
+            m_up_diag=mup_acc,
         )
 
     # Record initial horizontal-mean profiles before CRM physics + subgrid transport
@@ -2356,6 +2404,9 @@ def _step_crm_physics_and_dynamics_impl(
         )
 
     # 4. Mixed-phase microphysics (6-class 2M Morrison, 2-moment KK00, or 1-moment SAM KR03) & sedimentation
+    q_out_plume_diag_out: torch.Tensor | None = None
+    q_out_tot_diag_out: torch.Tensor | None = None
+    m_up_diag_out: torch.Tensor | None = None
     if use_6c_mp and crm.q_r is not None and crm.q_s is not None and crm.q_g is not None:
         from aoba.microphysics_6class import step_microphysics_six_class_2m
 
@@ -2364,36 +2415,87 @@ def _step_crm_physics_and_dynamics_impl(
             if _w_eff_cached is not None
             else (torch.clamp(0.5 * (crm.w[:-1] + crm.w[1:]), min=0.0) + 0.7 * torch.sqrt(0.5 * torch.clamp(crm.qke, min=0.0)))
         )
-        (
-            crm.theta_m, crm.q_v, crm.q_c, crm.q_i,
-            crm.q_r, crm.q_s, crm.q_g,
-            crm.n_c, crm.n_i, crm.n_r, crm.n_s, crm.n_g,
-            rain_sub, snow_sub,
-        ) = step_microphysics_six_class_2m(
-            rho_d=crm.rho_d,
-            theta_m=crm.theta_m,
-            q_v=crm.q_v,
-            q_c=crm.q_c,
-            q_i=crm.q_i,
-            q_r=crm.q_r,
-            q_s=crm.q_s,
-            q_g=crm.q_g,
-            n_c=crm.n_c,
-            n_i=crm.n_i,
-            n_r=crm.n_r,
-            n_s=crm.n_s,
-            n_g=crm.n_g,
-            dz_c=dz_c_col if dz_c_col is not None else vgrid.dzeta_c,
-            dt=dt_crm,
-            is_ocean_sub=is_ocean_sub,
-            u_sfc_sub=u_sfc_sub,
-            q_dust_sub=q_dust_sub,
-            ccn_aero_sub=ccn_aero_sub,
-            inp_bc_sub=inp_bc_sub,
-            w_eff=_w_eff_arg,
-            dx_m=float(crm.dx),
-            inplace=True,
-        )
+        if return_updraft_diag:
+            # AOBA Formulation Eq. (8.14f); Siebesma & Cuijpers (1995): buoyant-updraft core (w > 0 & theta_m' > 0)
+            _w_cell_d = 0.5 * (crm.w[:-1] + crm.w[1:])
+            _thm_anom_d = crm.theta_m - mean_2d(crm.theta_m, keepdim=True)
+            _up_mask_d = ((_w_cell_d > 0.0) & (_thm_anom_d > 0.0)).to(crm.rho_d.dtype)
+            _rho_pre_d = crm.rho_d
+            if nz >= 2:
+                _rho_int_d = 0.5 * (crm.rho_d[:-1] + crm.rho_d[1:])
+                _thm_int_d = 0.5 * (crm.theta_m[:-1] + crm.theta_m[1:])
+                _thm_int_anom_d = _thm_int_d - mean_2d(_thm_int_d, keepdim=True)
+                _m_up_int_d = mean_2d(
+                    _rho_int_d * torch.clamp(crm.w[1:-1], min=0.0) * (_thm_int_anom_d > 0.0).to(crm.rho_d.dtype)
+                ) * float(dt_crm)
+                m_up_diag_out = torch.cat([_m_up_int_d, torch.zeros_like(_m_up_int_d[:1])], dim=0)
+            else:
+                m_up_diag_out = torch.zeros((nz, n_col), device=crm.rho_d.device, dtype=crm.rho_d.dtype)
+            (
+                crm.theta_m, crm.q_v, crm.q_c, crm.q_i,
+                crm.q_r, crm.q_s, crm.q_g,
+                crm.n_c, crm.n_i, crm.n_r, crm.n_s, crm.n_g,
+                rain_sub, snow_sub, _q_prod_4d,
+            ) = step_microphysics_six_class_2m(
+                rho_d=crm.rho_d,
+                theta_m=crm.theta_m,
+                q_v=crm.q_v,
+                q_c=crm.q_c,
+                q_i=crm.q_i,
+                q_r=crm.q_r,
+                q_s=crm.q_s,
+                q_g=crm.q_g,
+                n_c=crm.n_c,
+                n_i=crm.n_i,
+                n_r=crm.n_r,
+                n_s=crm.n_s,
+                n_g=crm.n_g,
+                dz_c=dz_c_col if dz_c_col is not None else vgrid.dzeta_c,
+                dt=dt_crm,
+                is_ocean_sub=is_ocean_sub,
+                u_sfc_sub=u_sfc_sub,
+                q_dust_sub=q_dust_sub,
+                ccn_aero_sub=ccn_aero_sub,
+                inp_bc_sub=inp_bc_sub,
+                w_eff=_w_eff_arg,
+                dx_m=float(crm.dx),
+                inplace=True,
+                return_q_prod=True,
+            )
+            _rho_mean_d = torch.clamp(mean_2d(_rho_pre_d), min=1.0e-8)
+            q_out_tot_diag_out = mean_2d(_rho_pre_d * _q_prod_4d) / _rho_mean_d
+            q_out_plume_diag_out = mean_2d(_rho_pre_d * _q_prod_4d * _up_mask_d) / _rho_mean_d
+        else:
+            (
+                crm.theta_m, crm.q_v, crm.q_c, crm.q_i,
+                crm.q_r, crm.q_s, crm.q_g,
+                crm.n_c, crm.n_i, crm.n_r, crm.n_s, crm.n_g,
+                rain_sub, snow_sub,
+            ) = step_microphysics_six_class_2m(
+                rho_d=crm.rho_d,
+                theta_m=crm.theta_m,
+                q_v=crm.q_v,
+                q_c=crm.q_c,
+                q_i=crm.q_i,
+                q_r=crm.q_r,
+                q_s=crm.q_s,
+                q_g=crm.q_g,
+                n_c=crm.n_c,
+                n_i=crm.n_i,
+                n_r=crm.n_r,
+                n_s=crm.n_s,
+                n_g=crm.n_g,
+                dz_c=dz_c_col if dz_c_col is not None else vgrid.dzeta_c,
+                dt=dt_crm,
+                is_ocean_sub=is_ocean_sub,
+                u_sfc_sub=u_sfc_sub,
+                q_dust_sub=q_dust_sub,
+                ccn_aero_sub=ccn_aero_sub,
+                inp_bc_sub=inp_bc_sub,
+                w_eff=_w_eff_arg,
+                dx_m=float(crm.dx),
+                inplace=True,
+            )
         crm.q_n = crm.q_v + crm.q_c + crm.q_i
         crm.q_p = crm.q_r + crm.q_s + crm.q_g
         rain_col = mean_2d(rain_sub)
@@ -2477,6 +2579,9 @@ def _step_crm_physics_and_dynamics_impl(
         precip_snow=snow_col,
         precip_rain_sub=rain_sub,
         precip_snow_sub=snow_sub,
+        q_out_plume_diag=q_out_plume_diag_out,
+        q_out_tot_diag=q_out_tot_diag_out,
+        m_up_diag=m_up_diag_out,
     )
 
 

@@ -1724,6 +1724,7 @@ kernel void microphysics_6class_col(
     bool ccn_is_3d = (flags & 32u) != 0u;
     bool has_inp_bc = (flags & 64u) != 0u;
     bool has_weff = (flags & 128u) != 0u;
+    bool want_qprod = (flags & 256u) != 0u;
 
     uint dz_stride = dz_is_2d ? (M / max(sub_per_cell, 1u)) : 1u;
     uint dz_col    = dz_is_2d ? (col / max(sub_per_cell, 1u)) : 0u;
@@ -1914,6 +1915,8 @@ kernel void microphysics_6class_col(
         float ng_cur = max(n_g[idx], 0.0f);
 
         // 2. Warm-rain KK00 autoconversion & accretion (Liu-Daum droplet radius threshold + weak-updraft stratiform guard)
+        // AOBA Formulation Eq. (8.14f); Siebesma & Cuijpers (1995): accumulate cloud-to-precip conversion q_prod
+        float dq_prod_k = 0.0f;
         if (qc > 1.0e-6f) {
             float nc_cm3 = clamp(nc_cur * rd * 1.0e-6f, 10.0f, 800.0f);
             float rv_um = 620.35f * pow(max(rd * qc, 1.0e-12f) / nc_cm3, 1.0f / 3.0f);
@@ -1968,6 +1971,7 @@ kernel void microphysics_6class_col(
             qc -= dq_c2r;
             qr += dq_c2r;
             nr_cur += dq_auto_only / 2.5e-7f;
+            dq_prod_k += dq_c2r;
         }
 
         // 3a. Ice crystal aggregation (q_i -> q_s) & snow/graupel accretion of cloud ice (AOBA Eq. 5.13c; Morrison et al., 2005; KR03 Eq. A29)
@@ -1980,6 +1984,7 @@ kernel void microphysics_6class_col(
             qi -= dq_i2s;
             qs += dq_i2s;
             ns_cur += dq_i2s / 4.0e-8f;
+            dq_prod_k += dq_i2s;
         }
         if (temp < T_FREEZE && qi > 1.0e-8f && (qs + qg) > 1.0e-6f) {
             float k_ai_s = (E_SI_VAL * 1.0f) * ice_temp_fac * pow(max(qs, 0.0f), 0.80f);
@@ -1992,6 +1997,7 @@ kernel void microphysics_6class_col(
             qi -= dq_ai;
             qs += dq_i2s_a;
             qg += dq_i2g_a;
+            dq_prod_k += dq_ai;
         }
 
         // 3b. Riming onto snow/graupel -> graupel
@@ -2012,6 +2018,7 @@ kernel void microphysics_6class_col(
             }
             qg += dq_c2g + dq_s2g;
             ng_cur += (dq_c2g + dq_s2g) / 2.0e-7f;
+            dq_prod_k += dq_c2g;
         }
 
         // 3c. Freezing of supercooled rain -> graupel
@@ -2378,6 +2385,9 @@ kernel void microphysics_6class_col(
         n_r[idx] = nr_new;
         n_s[idx] = ns_new;
         n_g[idx] = ng_new;
+        if (want_qprod) {
+            pr_out[ulong(2u + k) * ulong(M) + ulong(col)] = dq_prod_k;
+        }
     }
 
     pr_out[col] = fq_r;
@@ -5462,12 +5472,8 @@ def run_microphysics_6class_metal(
     imm_freeze_rate: float = 2.0e-6,
     imm_freeze_slope: float = 0.45,
     inplace: bool = False,
-) -> tuple[
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor,
-]:
+    return_q_prod: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Execute single-pass top-down fused 6-class 2-moment microphysics kernel."""
     nz, nc, ny, nx = rho_d.shape
     sub_per_cell = ny * nx
@@ -5543,7 +5549,11 @@ def run_microphysics_6class_metal(
 
     from aoba import microphysics as _mp
 
-    pr_out = torch.empty((2, M), dtype=torch.float32, device=dev)
+    if return_q_prod:
+        flags |= 256
+        pr_out = torch.empty((2 + nz, M), dtype=torch.float32, device=dev)
+    else:
+        pr_out = torch.empty((2, M), dtype=torch.float32, device=dev)
 
     from aoba.autotune import launch_1d_tuned
 
@@ -5574,12 +5584,15 @@ def run_microphysics_6class_metal(
     )
     sh4 = (nz, nc, ny, nx)
     sh3 = (nc, ny, nx)
-    return (
+    out_mp6: tuple[torch.Tensor, ...] = (
         th_o.reshape(sh4), qv_o.reshape(sh4), qc_o.reshape(sh4), qi_o.reshape(sh4),
         qr_o.reshape(sh4), qs_o.reshape(sh4), qg_o.reshape(sh4),
         nc_o.reshape(sh4), ni_o.reshape(sh4), nr_o.reshape(sh4), ns_o.reshape(sh4), ng_o.reshape(sh4),
         pr_out[0].reshape(sh3), pr_out[1].reshape(sh3),
     )
+    if return_q_prod:
+        return out_mp6 + (pr_out[2:].reshape(sh4).to(dtype=rho_d.dtype),)
+    return out_mp6
 
 
 def run_ozone_chem_metal(

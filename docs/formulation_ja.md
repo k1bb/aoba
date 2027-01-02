@@ -2817,7 +2817,18 @@ P_{\mathrm{fall},k} &= s_{p,k}\,M_{p,\mathrm{loc},k}, \qquad F_{p,\mathrm{sed},k
 \end{aligned} \tag{8.14e}
 $$
 
-ここで $s_{p,-1} = 1$ であり、$\sum_k P_{\mathrm{fall},k} = F_{p,\mathrm{sed},0}$ が後続の雨滴蒸発・Stefan 融解スキャンへ流入する。浮遊成分のみの沈降フラックス $F_{p,\mathrm{sed},k}^{\mathrm{susp}}$（$k = 0$ で厳密に $0$）は `WATER_FLUX_PLANES` 第 `13` 面（`"m_sed_p"`）へ出力され、浮遊降水の水同位体輸送を厳密保存する。オンライン蒸留損失では、成熟した不偏な層別抽出サンプル（$\mathrm{age} \ge 4$, `is_strat=True`）上で高凝縮レジーム（$\mathrm{IWP}_{\mathrm{in}} \ge 100$、$\mathrm{RWP}_{\mathrm{in}} \ge 20$、$\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$）および層別質量積分条件付きバイアス、温暖下層雲レジーム（$\mathrm{LWP}_{\mathrm{in}} \ge 10$、$\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$）、全体平均閉合項を強化する。交代直後の層別スロット（$\mathrm{age} < 4$）および OOD 外れ値サンプル（`is_strat=False`）は直近リングのみに投入し（`strat_mask=False`）、長期リザーバおよび平均バイアス項を汚さずに点別・高凝縮修正の教師信号を与える。また、2 格子間隔の鉛直チェッカーボードを抑制するため、降水変換率 $\sigma(r_{2,k})$（重み $1.0$）およびサブグリッド凝結ゲート $\sigma(r_{3,k})$（重み $1.5$）に鉛直 2 階差分曲率平滑化罰則を課す。
+ここで $s_{p,-1} = 1$ であり、$\sum_k P_{\mathrm{fall},k} = F_{p,\mathrm{sed},0}$ が後続の雨滴蒸発・Stefan 融解スキャンへ流入する。浮遊成分のみの沈降フラックス $F_{p,\mathrm{sed},k}^{\mathrm{susp}}$（$k = 0$ で厳密に $0$）は `WATER_FLUX_PLANES` 第 `13` 面（`"m_sed_p"`）へ出力され、浮遊降水の水同位体輸送を厳密保存する。対流プルーム内の降水生成（$q_{\mathrm{out,plume}}$、$\sigma(r_{9,k})$ 駆動）と層状雲の降水生成（$q_{\mathrm{out,strat}}$、$\sigma(r_{2,k})$ 駆動）の配分が統一予報降水下で弱識別となることを防ぐため、各 3D CRM 教師ステップで Siebesma and Cuijpers (1995) の浮力上昇流コア判定 $\mathcal{U}$、総雲→降水変換量 $Q_{\mathrm{prod}}$（$q_s \to q_g$ や $q_r \to q_g$ 等の降水間変換は除外）、および 1 ホストステップあたりの浮力上昇流質量フラックス $M_{\mathrm{up}}^{\mathrm{T}}$ を診断する：
+
+$$
+\begin{aligned}
+Q_{\mathrm{prod},k} &= \Delta q_{c\to r,k} + \Delta q_{i\to s,k} + \Delta q_{\mathrm{accr},i,k} + \Delta q_{c\to g,k}, \\
+\mathcal{U}_k &= \mathbf{1}\!\left(\frac{w_k + w_{k+1}}{2} > 0 \;\land\; \theta_{m,k} > \overline{\theta_{m,k}}\right), \\
+q_{\mathrm{out,tot},k}^{\mathrm{T}} &= \frac{\overline{\rho_{d,k}\,Q_{\mathrm{prod},k}}}{\max(\overline{\rho_{d,k}},\ 10^{-8})}, \qquad q_{\mathrm{out,plume},k}^{\mathrm{T}} = \frac{\overline{\rho_{d,k}\,Q_{\mathrm{prod},k}\,\mathcal{U}_k}}{\max(\overline{\rho_{d,k}},\ 10^{-8})}, \\
+M_{\mathrm{up},k+1/2}^{\mathrm{T}} &= \Delta t_{\mathrm{CRM}}\,\overline{\rho_{d,k+1/2}\,\max(w_{k+1},\ 0)\,\mathbf{1}(\theta_{m,k+1/2} > \overline{\theta_{m,k+1/2}})}
+\end{aligned} \tag{8.14f}
+$$
+
+ここで上線は CRM 水平平均を表し、層状雲降水生成ターゲットは $q_{\mathrm{out,strat}}^{\mathrm{T}} = \max(q_{\mathrm{out,tot}}^{\mathrm{T}} - q_{\mathrm{out,plume}}^{\mathrm{T}}, 0)$ で与えられる。11 チャンネルの教師ターゲット（旧 8 チャンネル互換のためサンプルごとの論理マスクで管理）が有効なとき、オンライン蒸留損失は $q_{\mathrm{out,plume}}$（層別および気柱積分質量パス）、$q_{\mathrm{out,strat}}$、および $m_{\max} = 0.49\,\min(\Delta m_k, \Delta m_{k+1})$ で無次元化した $M_{\mathrm{up}}$ を直接監督し、2 格子間隔の鉛直チェッカーボードを抑制するため $\sigma(r_{9,k})$（重み $1.0$）にも $\sigma(r_{2,k})$（重み $1.0$）および $\sigma(r_{3,k})$（重み $1.5$）と並ぶ鉛直 2 階差分曲率平滑化罰則を課す。オンライン蒸留損失では、成熟した不偏な層別抽出サンプル（$\mathrm{age} \ge 4$, `is_strat=True`）上で高凝縮レジーム（$\mathrm{IWP}_{\mathrm{in}} \ge 100$、$\mathrm{RWP}_{\mathrm{in}} \ge 20$、$\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$）および層別質量積分条件付きバイアス、温暖下層雲レジーム（$\mathrm{LWP}_{\mathrm{in}} \ge 10$、$\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$）、全体平均閉合項を強化する。交代直後の層別スロット（$\mathrm{age} < 4$）および OOD 外れ値サンプル（`is_strat=False`）は直近リングのみに投入し（`strat_mask=False`）、長期リザーバおよび平均バイアス項を汚さずに点別・高凝縮修正の教師信号を与える。
 
 顕熱エンタルピーは真気温空間での上から下へのスキャンにより、雲外での調和湿球雲底降水蒸発 $\Delta m_{\mathrm{evap},k}$（蒸発効率 $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$）および $T_{\mathrm{freeze}}$ より高温の層顕熱を上限とする Stefan 融解 $\Delta m_{\mathrm{melt},k}$ を適用して閉じる。最下層湿球温度 $T_{w,0} \le T_{\mathrm{freeze}}$ 時は凍結率 $\sigma(s_1)$ で降雪化し、降水面積率は $f_{\mathrm{prec}} = \sigma(s_2)$ とする。CRM リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）は厳密な剛体蓋恒等写像に従う（`want_flux = true` 時もトレーサ・水同位体比のため `water_flux` 第 `0, 5, 10` 面へ未変更の $(q_n, T, T)$ を格納する）：
 

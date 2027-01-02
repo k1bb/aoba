@@ -281,15 +281,12 @@ def step_microphysics_six_class_2m(
     w_eff: torch.Tensor | None = None,
     dx_m: float = 4000.0,
     inplace: bool = False,
-) -> tuple[
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor,
-]:
+    return_q_prod: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Advance 6-class 2-moment bulk microphysics by `dt` [s].
 
-    Returns `(theta_m, q_v, q_c, q_i, q_r, q_s, q_g, n_c, n_i, n_r, n_s, n_g, precip_rain, precip_snow)`.
+    Returns `(theta_m, q_v, q_c, q_i, q_r, q_s, q_g, n_c, n_i, n_r, n_s, n_g, precip_rain, precip_snow)`
+    and, when `return_q_prod=True`, appends cloud-to-precip conversion `q_prod` `[nz, nc, ny, nx]` [kg kg^-1].
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
     accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
@@ -333,6 +330,7 @@ def step_microphysics_six_class_2m(
             imm_freeze_rate=IMM_FREEZE_RATE,
             imm_freeze_slope=IMM_FREEZE_SLOPE,
             inplace=inplace,
+            return_q_prod=return_q_prod,
         )
 
     nz, nc, ny, nx = rho_d.shape
@@ -1038,8 +1036,13 @@ def step_microphysics_six_class_2m(
     ns_cur = torch.where(qs > 1.0e-10, torch.clamp(ns_cur, min=1.0, max=1.0e6), torch.zeros_like(ns_cur))
     ng_cur = torch.where(qg > 1.0e-10, torch.clamp(ng_cur, min=1.0, max=1.0e5), torch.zeros_like(ng_cur))
 
-    return (
+    out_mp: tuple[torch.Tensor, ...] = (
         theta_new, qv, qc, qi, qr, qs, qg,
         nc_cur, ni_cur, nr_cur, ns_cur, ng_cur,
         pr_rain, pr_snow_only + pr_graup + pr_ice,
     )
+    if return_q_prod:
+        # AOBA Formulation Eq. (8.14f); Siebesma & Cuijpers (1995): cloud-to-precip conversion only
+        q_prod = dq_c2r + dq_i2s + dq_accri + dq_c2g
+        return out_mp + (q_prod,)
+    return out_mp

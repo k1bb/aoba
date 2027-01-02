@@ -9899,6 +9899,7 @@ def step_aoba_model(
                                 q_dust_sub=qd_tin, k_top_crm=k_top_crm_sp, ccn_aero_sub=ccn_tin, inp_bc_sub=inp_bc_tin,
                                 enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                                 crm_azimuth_rad=_az_cg,
+                                return_updraft_diag=True,
                             )
                             gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                             gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
@@ -9927,6 +9928,21 @@ def step_aoba_model(
                                 f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_t.dtype)
                             m_org_cp = torch.clamp(conv_m_t_i[:, 1] / 2.5, min=0.0, max=1.0)
                             buoy_cbl_cp = _compute_lagged_cbl_buoyancy(buoy_cp_t, conv_m_t_i[:, 2])
+                            _qpl_t_cg = (
+                                torch.where(ok_t_cg.unsqueeze(0), torch.nan_to_num(sp_t_cg.q_out_plume_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t_cg.q_out_plume_diag))
+                                if (ok_t_cg is not None and sp_t_cg.q_out_plume_diag is not None)
+                                else sp_t_cg.q_out_plume_diag
+                            )
+                            _qtot_t_cg = (
+                                torch.where(ok_t_cg.unsqueeze(0), torch.nan_to_num(sp_t_cg.q_out_tot_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t_cg.q_out_tot_diag))
+                                if (ok_t_cg is not None and sp_t_cg.q_out_tot_diag is not None)
+                                else sp_t_cg.q_out_tot_diag
+                            )
+                            _mup_t_cg = (
+                                torch.where(ok_t_cg.unsqueeze(0), torch.nan_to_num(sp_t_cg.m_up_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t_cg.m_up_diag))
+                                if (ok_t_cg is not None and sp_t_cg.m_up_diag is not None)
+                                else sp_t_cg.m_up_diag
+                            )
                             cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                                 rho_tp, dz_c_t_i, ex_mt, temp_mt[0],
                                 thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -9935,6 +9951,9 @@ def step_aoba_model(
                                 pr_r_cg, pr_s_cg, f_cl_t, f_pr_t,
                                 buoy_flux_sfc=buoy_cbl_cp, m_org=m_org_cp,
                                 rho_post=rt_m,
+                                q_out_plume_tgt=_qpl_t_cg,
+                                q_out_tot_tgt=_qtot_t_cg,
+                                m_up_tgt=_mup_t_cg,
                             )
                             th0_tl = _crm3d_to_tile3d(sub_c.theta_m[0], from_full=True)
                             qv0_tl = _crm3d_to_tile3d(sub_c.q_v[0], from_full=True)
@@ -10491,6 +10510,7 @@ def step_aoba_model(
                         q_dust_sub=qd_tin, k_top_crm=k_top_crm_sp, ccn_aero_sub=ccn_tin, inp_bc_sub=inp_bc_tin,
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                         crm_azimuth_rad=_az_cg,
+                        return_updraft_diag=True,
                     )
                     gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                     gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
@@ -10524,6 +10544,21 @@ def step_aoba_model(
                         f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_i.dtype)
                     m_org_cp = torch.clamp(conv_m_i[:, 1] / 2.5, min=0.0, max=1.0)
                     buoy_cbl_cp = _compute_lagged_cbl_buoyancy(buoy_cp, conv_m_i[:, 2])
+                    _qpl_t_cg2 = (
+                        torch.where(ok_t_cg.unsqueeze(0), torch.nan_to_num(sp_t_cg.q_out_plume_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t_cg.q_out_plume_diag))
+                        if (ok_t_cg is not None and sp_t_cg.q_out_plume_diag is not None)
+                        else sp_t_cg.q_out_plume_diag
+                    )
+                    _qtot_t_cg2 = (
+                        torch.where(ok_t_cg.unsqueeze(0), torch.nan_to_num(sp_t_cg.q_out_tot_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t_cg.q_out_tot_diag))
+                        if (ok_t_cg is not None and sp_t_cg.q_out_tot_diag is not None)
+                        else sp_t_cg.q_out_tot_diag
+                    )
+                    _mup_t_cg2 = (
+                        torch.where(ok_t_cg.unsqueeze(0), torch.nan_to_num(sp_t_cg.m_up_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t_cg.m_up_diag))
+                        if (ok_t_cg is not None and sp_t_cg.m_up_diag is not None)
+                        else sp_t_cg.m_up_diag
+                    )
                     cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                         rho_tp, atmos.dz_c[:, t_idx_i], ex_mt, temp_mt[0],
                         thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -10533,6 +10568,9 @@ def step_aoba_model(
                         buoy_flux_sfc=buoy_cbl_cp[t_idx_i],
                         m_org=m_org_cp[t_idx_i],
                         rho_post=rt_m,
+                        q_out_plume_tgt=_qpl_t_cg2,
+                        q_out_tot_tgt=_qtot_t_cg2,
+                        m_up_tgt=_mup_t_cg2,
                     )
                     th0_tl = _crm3d_to_tile3d(sub_c.theta_m[0], from_full=True)
                     qv0_tl = _crm3d_to_tile3d(sub_c.q_v[0], from_full=True)
@@ -10969,6 +11007,7 @@ def step_aoba_model(
                         ),
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                         crm_azimuth_rad=_az_t,
+                        return_updraft_diag=True,
                     )
                     _post_m_noncg = None
                     ok_t_post = None
@@ -11090,6 +11129,7 @@ def step_aoba_model(
                         inp_bc_sub=inp_bc_4d[:, t_idx] if inp_bc_4d is not None else None,
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                         crm_azimuth_rad=_az_t2,
+                        return_updraft_diag=True,
                     )
                     shadow_pool = False
                     _post_m_noncg = None
@@ -11159,6 +11199,21 @@ def step_aoba_model(
                 conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
                 m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
                 buoy_cbl_pre_w = _compute_lagged_cbl_buoyancy(buoy_cell_pre_sd, conv_mem_pre_w[:, 2])
+                _qpl_t_sync = (
+                    torch.where(ok_t_post.unsqueeze(0), torch.nan_to_num(sp_t.q_out_plume_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t.q_out_plume_diag))
+                    if (ok_t_post is not None and sp_t.q_out_plume_diag is not None)
+                    else sp_t.q_out_plume_diag
+                )
+                _qtot_t_sync = (
+                    torch.where(ok_t_post.unsqueeze(0), torch.nan_to_num(sp_t.q_out_tot_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t.q_out_tot_diag))
+                    if (ok_t_post is not None and sp_t.q_out_tot_diag is not None)
+                    else sp_t.q_out_tot_diag
+                )
+                _mup_t_sync = (
+                    torch.where(ok_t_post.unsqueeze(0), torch.nan_to_num(sp_t.m_up_diag, nan=0.0, posinf=0.0, neginf=0.0), torch.zeros_like(sp_t.m_up_diag))
+                    if (ok_t_post is not None and sp_t.m_up_diag is not None)
+                    else sp_t.m_up_diag
+                )
                 ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t = pack_teacher_context_and_targets(
                     rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
                     thm_ctx_t, qn_ctx_t, qp_ctx_t,
@@ -11169,6 +11224,9 @@ def step_aoba_model(
                     buoy_flux_sfc=buoy_cbl_pre_w[t_idx],
                     m_org=m_org_sd[t_idx],
                     rho_post=rho_t_mean,
+                    q_out_plume_tgt=_qpl_t_sync,
+                    q_out_tot_tgt=_qtot_t_sync,
+                    m_up_tgt=_mup_t_sync,
                 )
                 thm0_t_tile = _crm3d_to_tile3d(sub_crm_t.theta_m[0], from_full=has_pool)
                 qv0_t_tile = _crm3d_to_tile3d(sub_crm_t.q_v[0], from_full=has_pool)
@@ -12164,6 +12222,10 @@ def step_aoba_model(
                     )
                 return sp_out
 
+            _want_up_w = bool(use_distill and distill_sel is None and model.crm_distill is not None)
+            _qpl_w_all: torch.Tensor | None = None
+            _qtot_w_all: torch.Tensor | None = None
+            _mup_w_all: torch.Tensor | None = None
             if chunk >= nc and n_sub == n_crm:
                 rho_scale = (atmos.rho_d / torch.clamp(mean_2d(crm.rho_d), min=1.0e-8)).unsqueeze(-1).unsqueeze(-1)
                 crm.rho_d = torch.clamp(crm.rho_d * rho_scale, min=1.0e-8)
@@ -12203,7 +12265,12 @@ def step_aoba_model(
                     inp_bc_sub=inp_bc_4d,
                     enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                     crm_azimuth_rad=_az_full,
+                    return_updraft_diag=_want_up_w,
                 )
+                if _want_up_w and sp.q_out_plume_diag is not None:
+                    _qpl_w_all = torch.nan_to_num(sp.q_out_plume_diag, nan=0.0, posinf=0.0, neginf=0.0)
+                    _qtot_w_all = torch.nan_to_num(sp.q_out_tot_diag, nan=0.0, posinf=0.0, neginf=0.0)
+                    _mup_w_all = torch.nan_to_num(sp.m_up_diag, nan=0.0, posinf=0.0, neginf=0.0)
                 rho_crm_mean = mean_2d(crm.rho_d)
                 inv_rho_crm = 1.0 / torch.clamp(rho_crm_mean, min=1.0e-8)
                 atmos.rho_d = rho_crm_mean
@@ -12301,7 +12368,16 @@ def step_aoba_model(
                         inp_bc_sub=inp_bc_4d[:, sl] if inp_bc_4d is not None else None,
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                         crm_azimuth_rad=_az_sl,
+                        return_updraft_diag=_want_up_w,
                     )
+                    if _want_up_w and sp.q_out_plume_diag is not None:
+                        if _qpl_w_all is None:
+                            _qpl_w_all = torch.zeros((nz, nc), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype)
+                            _qtot_w_all = torch.zeros((nz, nc), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype)
+                            _mup_w_all = torch.zeros((nz, nc), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype)
+                        _qpl_w_all[:, sl] = torch.nan_to_num(sp.q_out_plume_diag, nan=0.0, posinf=0.0, neginf=0.0)
+                        _qtot_w_all[:, sl] = torch.nan_to_num(sp.q_out_tot_diag, nan=0.0, posinf=0.0, neginf=0.0)
+                        _mup_w_all[:, sl] = torch.nan_to_num(sp.m_up_diag, nan=0.0, posinf=0.0, neginf=0.0)
                     crm.rho_d[:, sl] = sub_crm.rho_d
                     crm.u[:, sl] = sub_crm.u
                     crm.v[:, sl] = sub_crm.v
@@ -12410,6 +12486,9 @@ def step_aoba_model(
                 buoy_flux_sfc=buoy_cbl_w,
                 m_org=m_org_w,
                 rho_post=mean_2d(crm.rho_d[:, w_idx]),
+                q_out_plume_tgt=_qpl_w_all[:, w_idx] if _qpl_w_all is not None else None,
+                q_out_tot_tgt=_qtot_w_all[:, w_idx] if _qtot_w_all is not None else None,
+                m_up_tgt=_mup_w_all[:, w_idx] if _mup_w_all is not None else None,
             )
             rain_w_tile = rain_new_sub.reshape(nc, ny_t, nx_t)[w_idx]
             snow_w_tile = snow_new_sub.reshape(nc, ny_t, nx_t)[w_idx]
