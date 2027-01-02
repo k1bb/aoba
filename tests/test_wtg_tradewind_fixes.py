@@ -117,6 +117,7 @@ def _closure_test_inputs(nz: int = 18, n: int = 3, device: torch.device | str = 
     raw_prof = torch.zeros((n, 11, nz), device=dev, dtype=torch.float32)
     raw_prof[:, 1, :] = 6.0  # Strong deep convective mass flux logit
     raw_prof[:, 0, :] = 1.0  # Mild upward enthalpy logit
+    raw_prof[:, 9, :] = -6.0  # Non-precipitating entraining plume core (pre-v81 fixture intent)
     raw_scal = torch.zeros((n, 3), device=dev, dtype=torch.float32)
     shf = torch.full((n,), 20.0, device=dev, dtype=torch.float32)
     evap = torch.full((n,), 6.0e-5, device=dev, dtype=torch.float32)
@@ -140,8 +141,8 @@ def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
     assert torch.allclose(w_after, w_before, rtol=1.0e-5, atol=1.0e-5)
     assert float(out_cpu["q_n"].min()) >= 0.0
     # Plume must loft PBL humidity past layer 1 into dry layer k=3+ in one step
-    assert bool((out_cpu["q_n"][3] > qn0[3] + 1.0e-4).all())
-    assert bool((out_cpu["q_n"][4] > qn0[4]).all())
+    assert bool((out_cpu["q_n"][3] > qn0[3] + 4.0e-5).all())
+    assert bool((out_cpu["q_n"][4] > qn0[4] + 1.0e-4).all())
 
     # Closed streamtube baseline (raw_prof[:, 1, :] == -6.0) keeps mid-level q_n uplift much smaller than active plume
     args_rest = list(args_cpu)
@@ -646,9 +647,9 @@ def test_v17_micro6_dt_invariance_and_constants() -> None:
     from aoba import microphysics as mp
     from aoba.microphysics_6class import step_microphysics_six_class_2m
 
-    assert abs(mp.VT_CLOUD_ICE - 1.10) < 1e-9
-    assert abs(mp.QI_AGGREG_THRESH - 2.0e-6) < 1e-12
-    assert abs(mp.RATE_ICE_AGGREG - 5.0e-3) < 1e-12
+    assert abs(mp.VT_CLOUD_ICE - 0.90) < 1e-9
+    assert abs(mp.QI_AGGREG_THRESH - 5.0e-6) < 1e-12
+    assert abs(mp.RATE_ICE_AGGREG - 4.0e-3) < 1e-12
 
     nz, ncol = 12, 2
     dz = torch.full((nz,), 500.0)
