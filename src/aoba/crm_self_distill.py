@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 82  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 83  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 17      # 17 vertical profile channels per level (+ccn_aero, q_dust, inp_bc)
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -627,8 +627,10 @@ def _solve_ice_sedimentation_blelloch(
         m_i_avail = m_i_local + f_sed_i_down
         m_i_stay = m_i_avail / (1.0 + c_sed_i)
 
+    del f_cld_pre
     m_i_gain = torch.clamp(m_i_stay - m_i_local, min=0.0)
-    w_sub_i = (1.0 - f_cld_pre.detach()) * w_wb
+    # Grid-mean max(q_sat,i - q_v, 0) already embeds clear-sky fraction (1 - f_cld) since q_v,cld >= q_sat,i.
+    w_sub_i = w_wb
     dm_sub_i = torch.where(
         (m_i_gain > 1.0e-12) & (w_sub_i > 1.0e-12),
         (m_i_gain * w_sub_i) / torch.clamp(m_i_gain + w_sub_i, min=1.0e-12),
@@ -1099,7 +1101,9 @@ def apply_exact_conservation_closure(
     # Top-down wet-bulb evaporation & Stefan melting; melted falling cloud ice enters liquid p_fall_eff
     # (already cooled t_base_sed by L_F0, so p_fall_ice is unchanged).
     eta_evap = torch.sigmoid(rp[0, kl - 1]).unsqueeze(0)
-    w_evap = eta_evap * (1.0 - f_cld_pred.detach()) * w_wb_rem
+    # Grid-mean (q_sat,eq - q_v) = (1 - f_cld) * (q_sat,eq - q_v,clr) already embeds clear-sky fraction;
+    # dm_evap < w_evap <= w_wb_rem preserves exact wet-bulb saturation feasibility.
+    w_evap = eta_evap * w_wb_rem
     p_fall_eff = p_fall + dm_melt_i
 
     if can_use_autograd_metal(p_fall_eff) and not dm.requires_grad:
@@ -3141,6 +3145,14 @@ def _compute_distill_loss(
     m_lo_p = (p_band2 >= 68000.0).to(tp.dtype)
     m_md_p = ((p_band2 >= 44000.0) & (p_band2 < 68000.0)).to(tp.dtype)
     m_hi_p = (p_band2 < 44000.0).to(tp.dtype)
+    p_sub_bands = (
+        (p_band2 >= 90000.0).to(tp.dtype),
+        ((p_band2 >= 80000.0) & (p_band2 < 90000.0)).to(tp.dtype),
+        ((p_band2 >= 68000.0) & (p_band2 < 80000.0)).to(tp.dtype),
+        ((p_band2 >= 56000.0) & (p_band2 < 68000.0)).to(tp.dtype),
+        ((p_band2 >= 44000.0) & (p_band2 < 56000.0)).to(tp.dtype),
+        (p_band2 < 44000.0).to(tp.dtype),
+    )
     l_fcld_band = 3.5 * (
         _smean_1d_sq(
             ((pb_loc["f_cld"] - f_cld_t2) * m_lo_p).sum(dim=0) / torch.clamp(m_lo_p.sum(dim=0), min=1.0), 5.0
@@ -3190,7 +3202,7 @@ def _compute_distill_loss(
         )
         l_rwp_lin = (
             _ptmean_1d(((rwp_lin_p2 - rwp_lin_t2) / 100.0).square())
-            + 2.5 * _smean_1d_sq(rwp_lin_p2 - rwp_lin_t2, 1.0 / 25.0)
+            + 6.0 * _smean_1d_sq(rwp_lin_p2 - rwp_lin_t2, 1.0 / 12.0)
         )
         l_lwp_mean = _smean_1d_sq(lwp_lin_p2 - lwp_lin_t2, 1.0 / 8.0) * 6.0
         l_iwp_mean = _smean_1d_sq(iwp_lin_p2 - iwp_lin_t2, 1.0 / 6.0) * 6.0
@@ -3436,19 +3448,35 @@ def _compute_distill_loss(
         q_st_t2 = torch.cat([q_st_t, q_st_t], dim=1)
         q_pl_p2 = pb_loc["q_out_plume"]
         q_st_p2 = pb_loc["q_out_strat"]
-        l_qout_pl = 2.0 * _pl_ptmean_2d(((q_pl_p2[1:] - q_pl_t2[1:]) * 5.0e3).square()) + 4.0 * _pl_smean_2d_sq(q_pl_p2[1:] - q_pl_t2[1:], 5.0e3).mean()
-        l_qout_st = 2.0 * _pl_ptmean_2d(((q_st_p2[1:] - q_st_t2[1:]) * 5.0e3).square()) + 4.0 * _pl_smean_2d_sq(q_st_p2[1:] - q_st_t2[1:], 5.0e3).mean()
         dm2_pl = torch.cat([dm_loc, dm_loc], dim=1)
-        p_pl_p2 = (dm2_pl[1:] * q_pl_p2[1:]).sum(dim=0) * 1.0e3
-        p_pl_t2 = (dm2_pl[1:] * q_pl_t2[1:]).sum(dim=0) * 1.0e3
-        l_ppl_col = 1.5 * _pl_ptmean_1d(((p_pl_p2 - p_pl_t2) / 50.0).square()) + 6.0 * _pl_smean_1d_sq(p_pl_p2 - p_pl_t2, 1.0 / 15.0)
+        mmd_fac_pl = 86400.0 / max(float(dt), 1.0)
+        nz_scale = float(nz_loc) / 44.0
+        r_pl_p2 = dm2_pl * q_pl_p2 * mmd_fac_pl
+        r_pl_t2 = dm2_pl * q_pl_t2 * mmd_fac_pl
+        r_st_p2 = dm2_pl * q_st_p2 * mmd_fac_pl
+        r_st_t2 = dm2_pl * q_st_t2 * mmd_fac_pl
+        l_qout_pl = 1.5 * _pl_ptmean_2d(((r_pl_p2[1:] - r_pl_t2[1:]) * nz_scale).square()) + 0.5 * _pl_smean_2d_sq(r_pl_p2[1:] - r_pl_t2[1:], nz_scale / 0.15).sum()
+        l_qout_st = 1.5 * _pl_ptmean_2d(((r_st_p2[1:] - r_st_t2[1:]) * nz_scale).square()) + 0.5 * _pl_smean_2d_sq(r_st_p2[1:] - r_st_t2[1:], nz_scale / 0.15).sum()
+        p_pl_p2 = r_pl_p2[1:].sum(dim=0)
+        p_pl_t2 = r_pl_t2[1:].sum(dim=0)
+        p_st_p2 = r_st_p2[1:].sum(dim=0)
+        p_st_t2 = r_st_t2[1:].sum(dim=0)
+        l_ppl_col = 1.0 * _pl_ptmean_1d(((p_pl_p2 - p_pl_t2) * 0.25).square()) + 8.0 * _pl_smean_1d_sq(p_pl_p2 - p_pl_t2, 0.5)
+        l_pst_col = 1.0 * _pl_ptmean_1d(((p_st_p2 - p_st_t2) * 0.25).square()) + 8.0 * _pl_smean_1d_sq(p_st_p2 - p_st_t2, 0.5)
+        l_qout_band = sum(
+            0.4 * _pl_ptmean_1d((((r_pl_p2[1:] - r_pl_t2[1:]) * m_b[1:]).sum(dim=0) * 0.5).square())
+            + 4.0 * _pl_smean_1d_sq(((r_pl_p2[1:] - r_pl_t2[1:]) * m_b[1:]).sum(dim=0), 1.0)
+            + 0.4 * _pl_ptmean_1d((((r_st_p2[1:] - r_st_t2[1:]) * m_b[1:]).sum(dim=0) * 0.5).square())
+            + 4.0 * _pl_smean_1d_sq(((r_st_p2[1:] - r_st_t2[1:]) * m_b[1:]).sum(dim=0), 1.0)
+            for m_b in p_sub_bands
+        )
         m_max_safe = torch.clamp(0.49 * torch.minimum(dm_loc[:-1], dm_loc[1:]), min=1.0e-4)
         m_up_t_feas = torch.minimum(torch.clamp(tp[10, :-1], min=0.0), m_max_safe)
-        f_mup_t2 = torch.cat([m_up_t_feas / m_max_safe, m_up_t_feas / m_max_safe], dim=1)
-        m_max_safe2 = torch.cat([m_max_safe, m_max_safe], dim=1)
-        f_mup_p2 = pb_loc["m_up"][:-1] / m_max_safe2
-        l_mup = 1.5 * _pl_ptmean_2d((f_mup_p2 - f_mup_t2).square()) + 4.0 * _pl_smean_2d_sq(f_mup_p2 - f_mup_t2).mean()
-        loss = loss + l_qout_pl + l_qout_st + l_ppl_col + l_mup
+        m_up_t2 = torch.cat([m_up_t_feas, m_up_t_feas], dim=1)
+        m_up_p2 = pb_loc["m_up"][:-1]
+        dt_sc = max(float(dt) / 720.0, 1.0e-3)
+        l_mup = 1.5 * _pl_ptmean_2d(((m_up_p2 - m_up_t2) / (20.0 * dt_sc)).square()) + 12.0 * _pl_smean_2d_sq(m_up_p2 - m_up_t2, 1.0 / (5.0 * dt_sc)).mean()
+        loss = loss + l_qout_pl + l_qout_st + l_ppl_col + l_pst_col + l_qout_band + l_mup
 
     # Closure v82 (Issue #16): supervise signed layer-net precipitation source s_net = Q_prod - Q_evap
     # via its positive part (net formation) and negative part (net evaporation) per level and integrated.
@@ -3498,22 +3526,32 @@ def _compute_distill_loss(
         s_form_p2 = torch.clamp(s_net_p2, min=0.0)
         s_evap_p2 = torch.clamp(-s_net_p2, min=0.0)
 
-        l_sform_lev = 1.5 * _ev_ptmean_2d(((s_form_p2 - s_form_t2) * 5.0e3).square()) + 4.0 * _ev_smean_2d_sq(s_form_p2 - s_form_t2, 5.0e3).mean()
-        l_sevap_lev = 2.0 * _ev_ptmean_2d(((s_evap_p2 - s_evap_t2) * 5.0e3).square()) + 6.0 * _ev_smean_2d_sq(s_evap_p2 - s_evap_t2, 5.0e3).mean()
-
         dm2_ev = torch.cat([dm_loc, dm_loc], dim=1)
         mmd_fac = 86400.0 / max(float(dt), 1.0)
-        ev_col_p = (dm2_ev * s_evap_p2).sum(dim=0) * mmd_fac
-        ev_col_t = (dm2_ev * s_evap_t2).sum(dim=0) * mmd_fac
-        ev_lo_p = (dm2_ev * m_lo_p * s_evap_p2).sum(dim=0) * mmd_fac
-        ev_lo_t = (dm2_ev * m_lo_p * s_evap_t2).sum(dim=0) * mmd_fac
-        fm_col_p = (dm2_ev * s_form_p2).sum(dim=0) * mmd_fac
-        fm_col_t = (dm2_ev * s_form_t2).sum(dim=0) * mmd_fac
-
+        nz_scale_ev = float(nz_loc) / 44.0
+        r_sf_p2 = dm2_ev * s_form_p2 * mmd_fac
+        r_sf_t2 = dm2_ev * s_form_t2 * mmd_fac
+        r_se_p2 = dm2_ev * s_evap_p2 * mmd_fac
+        r_se_t2 = dm2_ev * s_evap_t2 * mmd_fac
+        l_sform_lev = 1.5 * _ev_ptmean_2d(((r_sf_p2 - r_sf_t2) * nz_scale_ev).square()) + 0.5 * _ev_smean_2d_sq(r_sf_p2 - r_sf_t2, nz_scale_ev / 0.15).sum()
+        l_sevap_lev = 2.0 * _ev_ptmean_2d(((r_se_p2 - r_se_t2) * nz_scale_ev).square()) + 0.8 * _ev_smean_2d_sq(r_se_p2 - r_se_t2, nz_scale_ev / 0.10).sum()
+        ev_col_p = r_se_p2.sum(dim=0)
+        ev_col_t = r_se_t2.sum(dim=0)
+        ev_lo_p = (r_se_p2 * m_lo_p).sum(dim=0)
+        ev_lo_t = (r_se_t2 * m_lo_p).sum(dim=0)
+        fm_col_p = r_sf_p2.sum(dim=0)
+        fm_col_t = r_sf_t2.sum(dim=0)
         l_ev_col = 1.2 * _ev_ptmean_1d(((ev_col_p - ev_col_t) * 0.25).square()) + 16.0 * _ev_smean_1d_sq(ev_col_p - ev_col_t, 0.5)
         l_ev_lo = 1.0 * _ev_ptmean_1d(((ev_lo_p - ev_lo_t) * 0.25).square()) + 12.0 * _ev_smean_1d_sq(ev_lo_p - ev_lo_t, 0.5)
         l_fm_col = 0.8 * _ev_ptmean_1d(((fm_col_p - fm_col_t) * 0.25).square()) + 8.0 * _ev_smean_1d_sq(fm_col_p - fm_col_t, 0.5)
-        loss = loss + l_sform_lev + l_sevap_lev + l_ev_col + l_ev_lo + l_fm_col
+        l_snet_band = sum(
+            0.4 * _ev_ptmean_1d((((r_sf_p2 - r_sf_t2) * m_b).sum(dim=0) * 0.5).square())
+            + 4.0 * _ev_smean_1d_sq(((r_sf_p2 - r_sf_t2) * m_b).sum(dim=0), 1.0)
+            + 0.5 * _ev_ptmean_1d((((r_se_p2 - r_se_t2) * m_b).sum(dim=0) * 0.5).square())
+            + 6.0 * _ev_smean_1d_sq(((r_se_p2 - r_se_t2) * m_b).sum(dim=0), 1.5)
+            for m_b in p_sub_bands
+        )
+        loss = loss + l_sform_lev + l_sevap_lev + l_ev_col + l_ev_lo + l_fm_col + l_snet_band
 
     # Vertical 2nd-difference smoothness penalty on plume mass-flux gate to suppress 2-dz checkerboards
     if m_up_logit_loc is not None and nz_loc >= 4:

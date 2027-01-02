@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     assert _N_PROF_OUT == 11
 
     dt = 720.0
@@ -366,7 +366,7 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
 
 def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 6, 2
@@ -472,7 +472,7 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
 
 def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> None:
     """Verify v76 top-down q_p settling, exact m_sed_p plane 13 budget, GPU parity, and B2 DAgger/low-cloud losses."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 8, 2
@@ -628,7 +628,7 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
 
 def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
     """Verify v78 c_sed_i prevents single-level collapse, scales with dt/dz_c, conserves budgets, and matches GPU."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     nz, nc = 8, 2
     dt_base = 720.0
     rho = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, nc).contiguous()
@@ -694,7 +694,7 @@ def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
 
 def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
     """Verify v79 routes melted falling ice into rain (not suspended q_c) and enables k=0 surface ice fallout."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
     dt = 720.0
     nz, nc = 6, 2
@@ -769,7 +769,7 @@ def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
 
 def test_closure_v80_homogeneous_freezing_no_phantom_supercooled_liquid() -> None:
     """Verify v80 uses 4 K homogeneous-freezing saturation (no phantom supercooled q_c at RH_w<100%) and qs_i for ice sublimation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
     dt = 720.0
     nz, nc = 6, 3
@@ -958,7 +958,7 @@ def test_closure_v81_rp9_rp2_identifiability_and_plume_supervision() -> None:
     """Verify Option A (11-ch Teacher targets) breaks rp[9]/rp[2] weak identifiability under ±3 logit shifts."""
     from aoba.crm_self_distill import _compute_distill_loss, pack_teacher_context_and_targets
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     nz, b = 16, 4
     dt = 720.0
     z = torch.linspace(250.0, 14000.0, nz).unsqueeze(1).expand(nz, b)
@@ -1161,7 +1161,7 @@ def test_closure_v82_layer_net_evap_supervision_and_replay_compat() -> None:
     """Verify 12-ch v82 loss lifts collapsed eta_evap to match sub-cloud evaporation and keeps 8/11-ch replay compat."""
     from aoba.crm_self_distill import GPUReplayBuffer, _compute_distill_loss, pack_teacher_context_and_targets
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
     nz, b = 16, 4
     dt = 720.0
     z = torch.linspace(250.0, 14000.0, nz).unsqueeze(1).expand(nz, b)
@@ -1257,3 +1257,156 @@ def test_closure_v82_layer_net_evap_supervision_and_replay_compat() -> None:
     samp = rb.sample(16, return_strat=True, return_plume_mask=True, return_net_evap_mask=True)
     assert len(samp) == 11
     assert samp[3].shape == (16, 12, nz)
+
+
+def test_closure_v83_no_fcld_double_count_and_band_supervision() -> None:
+    """Verify v83 removes (1 - f_cld) double-counting, preserves CPU/GPU parity, and corrects band/strat/m_up bias."""
+    from aoba.crm_self_distill import _compute_distill_loss, pack_teacher_context_and_targets
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 83
+    nz, b = 16, 4
+    dt = 720.0
+    z = torch.linspace(250.0, 14000.0, nz).unsqueeze(1).expand(nz, b)
+    rho = 1.15 * torch.exp(-z / 8000.0)
+    dz = torch.full((nz, b), 850.0)
+    dm = rho * dz
+    ex = torch.exp(-z / 28000.0)
+    t_pre = torch.clamp(298.0 - 0.0065 * z, min=205.0)
+    p_pre = C.P_REF * torch.pow(ex, 3.5)
+    es = C.E_TRIPLE * torch.exp(17.67 * (t_pre - C.T_FREEZE) / (t_pre - 29.65))
+    qs = C.EPS_WATER * es / torch.clamp(p_pre - es, min=100.0)
+    qv0 = torch.clamp(0.55 * qs, min=1.0e-5)
+    qv0[5:12] = torch.clamp(0.95 * qs[5:12], min=1.0e-5)
+    qc0 = torch.zeros((nz, b))
+    qc0[4:10] = 5.0e-4
+    qi0 = torch.zeros((nz, b))
+    qi0[8:13] = 4.0e-4
+    qp0 = torch.zeros((nz, b))
+    qp0[4:11] = 4.0e-4
+    qn0 = qv0 + qc0 + qi0
+    thm0 = (t_pre / ex) * (1.0 + C.RV_OVER_RD * qv0)
+    u0 = torch.zeros((nz, b))
+    v0 = torch.zeros((nz, b))
+    tsfc = torch.full((b,), 299.0)
+    z1 = torch.zeros((b,))
+
+    # 1. Varying cloud-fraction logit rp[:, 7, :] (~0.05 to ~0.85) at fixed qv_pre_evap leaves
+    # dq_evap and ice sublimation (q_i) strictly unchanged, with wet-bulb feasibility preserved.
+    rp_lo = torch.zeros((b, 11, nz))
+    rp_lo[:, 0, nz - 1] = 0.5
+    rp_lo[:, 1, :] = -1.5
+    rp_lo[:, 2, :] = -0.5
+    rp_lo[:, 3, :] = 0.0
+    rp_lo[:, 7, :] = -3.0  # f_cld ~ 0.05
+    rp_lo[:, 9, :] = 0.0
+    rs_base = torch.zeros((b, 3))
+    rs_base[:, 0] = 1.8
+
+    rp_hi = rp_lo.clone()
+    rp_hi[:, 7, :] = 1.73  # f_cld ~ 0.85
+
+    with torch.no_grad():
+        res_lo = apply_exact_conservation_closure(
+            raw_prof=rp_lo, raw_scal=rs_base,
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+        res_hi = apply_exact_conservation_closure(
+            raw_prof=rp_hi, raw_scal=rs_base,
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+    assert float(res_hi["f_cld"].max()) > 0.75
+    assert float(res_lo["f_cld"].max()) < 0.08
+    assert torch.allclose(res_lo["dq_evap"], res_hi["dq_evap"], atol=1.0e-7, rtol=1.0e-6)
+    assert torch.allclose(res_lo["q_i"], res_hi["q_i"], atol=1.0e-7, rtol=1.0e-6)
+    assert torch.allclose(res_lo["q_v"], res_hi["q_v"], atol=1.0e-7, rtol=1.0e-6)
+    assert float(res_hi["dq_evap"].max()) > 1.0e-5
+    # Verify wet-bulb feasibility (q_v remains finite and non-negative; sub-cloud does not oversaturate)
+    assert torch.isfinite(res_hi["q_v"]).all() and (res_hi["q_v"] >= 0.0).all()
+    assert (res_hi["q_v"][:4] <= qs[:4] * 1.02).all()
+
+    # 2. CPU vs Metal/CUDA closure parity on partially cloudy evaporating columns
+    dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if dev.type != "cpu":
+        with torch.no_grad():
+            res_dev = apply_exact_conservation_closure(
+                raw_prof=rp_hi.to(dev), raw_scal=rs_base.to(dev),
+                rho_d=rho.to(dev), dz_c=dz.to(dev), exner=ex.to(dev), temp_sfc=tsfc.to(dev),
+                thm_post_ls=thm0.to(dev), qn_post_ls=qn0.to(dev), qp_pre=qp0.to(dev),
+                qc_pre=qc0.to(dev), qi_pre=qi0.to(dev), u_pre=u0.to(dev), v_pre=v0.to(dev),
+                shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev), dt=dt,
+            )
+        for key in ("dq_evap", "q_i", "q_c", "q_v", "q_p", "theta_m", "f_cld"):
+            diff = float((res_dev[key].cpu() - res_hi[key]).abs().max())
+            assert diff < 1.0e-5, f"CPU/{dev.type} parity mismatch on {key}: {diff:.3e}"
+
+    # 3. Band-resolved mass-rate loss reduces single-level formation spike, depressed q_out_strat, and inflated m_up
+    rp_tgt = rp_lo.clone()
+    rp_tgt[:, 1, :] = -1.2
+    rp_tgt[:, 2, :] = 0.2
+    rp_tgt[:, 9, :] = -0.3
+    with torch.no_grad():
+        pred_t = apply_exact_conservation_closure(
+            raw_prof=rp_tgt, raw_scal=rs_base,
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+    s_net_t = (pred_t["q_out_plume"] + pred_t["q_out_strat"]) - pred_t["dq_evap"]
+    _, _, tgt_p12, tgt_s = pack_teacher_context_and_targets(
+        rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1,
+        pred_t["theta_m"].detach(), pred_t["q_n"].detach(), pred_t["q_p"].detach(),
+        pred_t["q_c"].detach(), pred_t["q_i"].detach(), pred_t["u"].detach(), pred_t["v"].detach(),
+        pred_t["precip_rain"].detach(), pred_t["precip_snow"].detach(),
+        pred_t["f_cld"].detach(), pred_t["f_prec"].detach(),
+        q_out_plume_tgt=pred_t["q_out_plume"].detach(),
+        q_out_tot_tgt=(pred_t["q_out_plume"] + pred_t["q_out_strat"]).detach(),
+        m_up_tgt=pred_t["m_up"].detach(),
+        q_precip_net_tgt=s_net_t.detach(),
+    )
+    rp_bad = rp_tgt.clone()
+    rp_bad[:, 1, 3:7] = 1.8     # inflated m_up bulge
+    rp_bad[:, 2, :] = -2.5      # depressed q_out_strat
+    rp_bad[:, 9, 4] = 3.5       # single-level plume formation spike
+    rp_bad.requires_grad_(True)
+    opt = torch.optim.Adam([rp_bad], lr=0.15)
+    mmd = 86400.0 / dt
+
+    def _errs(rp_cur: torch.Tensor) -> tuple[float, float, float]:
+        p = apply_exact_conservation_closure(
+            raw_prof=rp_cur, raw_scal=rs_base,
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+        e_pl = float((dm * (p["q_out_plume"] - pred_t["q_out_plume"]).abs()).sum(dim=0).mean() * mmd)
+        e_st = float((dm * (p["q_out_strat"] - pred_t["q_out_strat"]).abs()).sum(dim=0).mean() * mmd)
+        e_mu = float((p["m_up"][:-1] - pred_t["m_up"][:-1]).abs().mean())
+        return e_pl, e_st, e_mu
+
+    with torch.no_grad():
+        e_pl0, e_st0, e_mu0 = _errs(rp_bad)
+    for _ in range(90):
+        opt.zero_grad()
+        p_both = apply_exact_conservation_closure(
+            raw_prof=torch.cat([rp_bad, rp_bad], dim=0),
+            raw_scal=torch.cat([rs_base, rs_base], dim=0),
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+        loss, _, _ = _compute_distill_loss(
+            None, None, tgt_p12, tgt_s, ex, dt, dm=dm, pred_both=p_both,
+            plume_mask=torch.ones((b,), dtype=torch.bool),
+            net_evap_mask=torch.ones((b,), dtype=torch.bool),
+        )
+        loss.backward()
+        opt.step()
+    with torch.no_grad():
+        e_pl1, e_st1, e_mu1 = _errs(rp_bad)
+    assert e_pl1 < 0.35 * e_pl0, f"plume L1 err did not drop sharply: {e_pl0:.3f} -> {e_pl1:.3f}"
+    assert e_st1 < 0.35 * e_st0, f"strat L1 err did not drop sharply: {e_st0:.3f} -> {e_st1:.3f}"
+    assert e_mu1 < 0.45 * e_mu0, f"m_up L1 err did not drop sharply: {e_mu0:.3f} -> {e_mu1:.3f}"

@@ -9608,7 +9608,6 @@ kernel void crm_distill_closure_col(
         float qv_pre_ev = out_prof[3u * plane + idx];
         float qc_pre_sed = out_prof[4u * plane + idx];
         float qi_pre_sed = out_prof[5u * plane + idx];
-        float f_cld_pre = out_prof[8u * plane + idx];
 
         float m_i_local = dm_k * qi_pre_sed;
         float m_i_avail = m_i_local + f_sed_i_down;
@@ -9617,7 +9616,8 @@ kernel void crm_distill_closure_col(
         float f_sed_i_out = m_i_avail - m_i_stay;
         f_sed_i_down = f_sed_i_out;
         float m_i_gain = max(m_i_stay - m_i_local, 0.0f);
-        float w_sub_i = (1.0f - f_cld_pre) * w_wb_ice_k;
+        // Grid-mean max(q_sat,i - q_v, 0) already embeds clear-sky fraction (1 - f_cld).
+        float w_sub_i = w_wb_ice_k;
         float dm_sub_i = (m_i_gain > 1.0e-12f && w_sub_i > 1.0e-12f)
             ? ((m_i_gain * w_sub_i) / max(m_i_gain + w_sub_i, 1.0e-12f)) : 0.0f;
         float m_i_after_sub = max(m_i_stay - dm_sub_i, 0.0f);
@@ -9632,7 +9632,8 @@ kernel void crm_distill_closure_col(
         float f_cld_cap_fin = (q_cld_fin > (2.0e-7f / 32.0f)) ? clamp(q_cld_fin / 3.0e-6f, 0.0f, 1.0f) : 0.0f;
         float f_cld_fin = f_cld_cap_fin * aoba_sigmoid(RP_LOAD(7u, k));
         float w_wb_rem = max(w_wb_rain_k - dm_sub_i, 0.0f);
-        float w_evap_k = eta_evap * (1.0f - f_cld_fin) * w_wb_rem;
+        // Grid-mean (q_sat,eq - q_v) already embeds clear-sky fraction (1 - f_cld).
+        float w_evap_k = eta_evap * w_wb_rem;
 
         // Melted falling cloud ice enters liquid precipitation before subcloud evaporation
         float pb = p_down + p_fall_k + dm_melt_i;
