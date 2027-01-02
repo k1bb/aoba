@@ -1328,7 +1328,7 @@ def test_closure_v83_no_fcld_double_count_and_band_supervision() -> None:
     assert torch.isfinite(res_hi["q_v"]).all() and (res_hi["q_v"] >= 0.0).all()
     assert (res_hi["q_v"][:4] <= qs[:4] * 1.02).all()
 
-    # 2. CPU vs Metal/CUDA closure parity on partially cloudy evaporating columns
+    # 2. CPU vs Metal/CUDA closure parity on partially cloudy evaporating columns (want_flux exports dq_evap on plane 9)
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
     if dev.type != "cpu":
         with torch.no_grad():
@@ -1338,8 +1338,12 @@ def test_closure_v83_no_fcld_double_count_and_band_supervision() -> None:
                 thm_post_ls=thm0.to(dev), qn_post_ls=qn0.to(dev), qp_pre=qp0.to(dev),
                 qc_pre=qc0.to(dev), qi_pre=qi0.to(dev), u_pre=u0.to(dev), v_pre=v0.to(dev),
                 shf=z1.to(dev), evap=z1.to(dev), tau_x=z1.to(dev), tau_y=z1.to(dev), dt=dt,
+                want_flux=True,
             )
-        for key in ("dq_evap", "q_i", "q_c", "q_v", "q_p", "theta_m", "f_cld"):
+        dq_ev_dev = res_dev["dq_evap"].cpu() if "dq_evap" in res_dev else res_dev["water_flux"][9].cpu()
+        diff_ev = float((dq_ev_dev - res_hi["dq_evap"]).abs().max())
+        assert diff_ev < 1.0e-5, f"CPU/{dev.type} parity mismatch on dq_evap: {diff_ev:.3e}"
+        for key in ("q_i", "q_c", "q_v", "q_p", "theta_m", "f_cld"):
             diff = float((res_dev[key].cpu() - res_hi[key]).abs().max())
             assert diff < 1.0e-5, f"CPU/{dev.type} parity mismatch on {key}: {diff:.3e}"
 
