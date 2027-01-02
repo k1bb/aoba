@@ -3174,6 +3174,7 @@ def _compute_distill_loss(
         t_in2 = torch.cat([t_in_loc, t_in_loc], dim=1)
         l_dt = _ptmean_2d((t_p2 - t_t2).square())
         loss = loss + 2.0 * l_dt
+    rh_err_ttl: torch.Tensor | None = None
     if qsat_in_loc is not None:
         qsat2 = torch.clamp(torch.cat([qsat_in_loc, qsat_in_loc], dim=1), min=1.0e-5)
         s_conv2 = torch.clamp((ex2 - 0.50) / 0.14, min=0.0, max=1.0).square()
@@ -3182,8 +3183,15 @@ def _compute_distill_loss(
         l_rh_mean = _smean_2d_sq(s_conv2 * rh_err).mean() * 20.0
         # Full-depth (including TTL 12-19 km, no exner=0.50 cutoff) RH-normalized moisture supervision
         qsat2_ttl = torch.clamp(torch.cat([qsat_in_loc, qsat_in_loc], dim=1), min=2.0e-5)
-        l_rh_ttl = _ptmean_2d(((qn_p2 - qn_t2) / qsat2_ttl).square())
-        loss = loss + 6.0 * l_rh + l_rh_mean + 0.8 * l_rh_ttl
+        rh_err_ttl = (qn_p2 - qn_t2) / qsat2_ttl
+        l_rh_ttl = _ptmean_2d(rh_err_ttl.square())
+        l_rh_ttl_mean = (
+            0.10 * _smean_2d_sq(rh_err_ttl, 1.0 / 0.005).sum()
+            + 4.0 * _smean_1d_sq(
+                (rh_err_ttl * m_hi_p).sum(dim=0) / torch.clamp(m_hi_p.sum(dim=0), min=1.0), 1.0 / 0.005
+            )
+        )
+        loss = loss + 6.0 * l_rh + l_rh_mean + 0.8 * l_rh_ttl + l_rh_ttl_mean
 
     if dm_loc is not None:
         dm2 = torch.cat([dm_loc, dm_loc], dim=1)
@@ -3362,12 +3370,15 @@ def _compute_distill_loss(
             rwp_diff_reg = torch.clamp((dm2_reg * pb_loc["q_p"]).sum(dim=0) * 1.0e3, min=0.0) - torch.clamp(
                 (dm2_reg * qp_t2_reg).sum(dim=0) * 1.0e3, min=0.0
             )
-            loss = loss + 1.5 * (
+            l_r_reg = 1.5 * (
                 _reg_bias_1d_sq(p_diff_reg, m_r_lo, 1.0 / 0.4)
                 + _reg_bias_1d_sq(p_diff_reg, m_r_hi, 1.0 / 1.2, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(rwp_diff_reg, m_r_lo, 1.0 / 10.0)
                 + _reg_bias_1d_sq(rwp_diff_reg, m_r_hi, 1.0 / 20.0, allow_dagger_hi=True)
             ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_p"] - qp_t2_reg), m_r_hi, 1.0e3 / 6.0, allow_dagger_hi=True).sum()
+            if rh_err_ttl is not None:
+                l_r_reg = l_r_reg + 0.10 * _reg_bias_2d_sq(rh_err_ttl, m_r_hi, 1.0 / 0.02, allow_dagger_hi=True).sum()
+            loss = loss + l_r_reg
 
         if qc_in_loc is not None:
             lwp_in_b = torch.clamp((dm_loc * qc_in_loc).sum(dim=0) * 1.0e3, min=0.0)

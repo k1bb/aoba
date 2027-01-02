@@ -1457,3 +1457,81 @@ def test_closure_v83_no_fcld_double_count_and_band_supervision() -> None:
     assert float(rp_sub.grad[:, 1, :].abs().max()) < 1.0e-3, (
         f"one-sided m_up upper bound pushed upward when m_up < M_up^T: {float(rp_sub.grad[:, 1, :].abs().max()):.3e}"
     )
+
+
+def test_closure_v83c_ttl_rh_mean_bias_gradient() -> None:
+    """Verify v83c full-depth and p<440 hPa q_sat-normalized RH mean-bias strongly penalizes tiny upper-trop drying."""
+    from aoba.crm_self_distill import _compute_distill_loss, pack_teacher_context_and_targets
+
+    nz, b = 16, 4
+    dt = 720.0
+    z = torch.linspace(250.0, 15500.0, nz).unsqueeze(1).expand(nz, b)
+    rho = 1.15 * torch.exp(-z / 7500.0)
+    dz = torch.full((nz, b), 950.0)
+    dm = rho * dz
+    ex = torch.exp(-z / 26000.0)
+    t_pre = torch.clamp(298.0 - 0.0068 * z, min=196.0)
+    p_pre = C.P_REF * torch.pow(ex, 3.5)
+    es = C.E_TRIPLE * torch.exp(17.67 * (t_pre - C.T_FREEZE) / (t_pre - 29.65))
+    qs = torch.clamp(C.EPS_WATER * es / torch.clamp(p_pre - es, min=100.0), min=2.0e-5)
+    hi_mask = p_pre[:, 0] < 44000.0
+    assert int(hi_mask.sum()) >= 3
+    assert float(qs[hi_mask, 0].min()) < 1.0e-4
+
+    qv0 = 0.65 * qs
+    qc0 = torch.zeros((nz, b))
+    qi0 = torch.zeros((nz, b))
+    qp0 = torch.zeros((nz, b))
+    qp0[4:10] = 2.0e-4  # RWP_in > 20 g/m^2
+    qn0 = qv0 + qc0 + qi0
+    thm0 = (t_pre / ex) * (1.0 + C.RV_OVER_RD * qv0)
+    u0 = torch.zeros((nz, b))
+    v0 = torch.zeros((nz, b))
+    tsfc = torch.full((b,), 299.0)
+    z1 = torch.zeros((b,))
+
+    # Build a synthetic prediction dict whose ONLY error is -2% RH/step aloft (raw dqn < 1e-6 kg/kg at top)
+    qn_dry = qn0.clone()
+    qn_dry[hi_mask] = torch.clamp(qn0[hi_mask] - 0.02 * qs[hi_mask], min=1.0e-6)
+    raw_dqn_hi = float((qn0[hi_mask] - qn_dry[hi_mask]).min())
+    assert raw_dqn_hi < 1.0e-6
+
+    _, _, tgt_p, tgt_s = pack_teacher_context_and_targets(
+        rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1,
+        thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, torch.zeros((nz, b)), z1,
+    )
+
+    def _make_pred(qn_val: torch.Tensor) -> dict[str, torch.Tensor]:
+        qv_v = qn_val
+        return {
+            "theta_m": torch.cat([thm0, thm0], dim=1),
+            "q_n": torch.cat([qn_val, qn_val], dim=1),
+            "q_p": torch.cat([qp0, qp0], dim=1),
+            "q_v": torch.cat([qv_v, qv_v], dim=1),
+            "q_c": torch.cat([qc0, qc0], dim=1),
+            "q_i": torch.cat([qi0, qi0], dim=1),
+            "u": torch.cat([u0, u0], dim=1),
+            "v": torch.cat([v0, v0], dim=1),
+            "f_cld": torch.zeros((nz, 2 * b)),
+            "precip_rain": torch.zeros((2 * b,)),
+            "precip_snow": torch.zeros((2 * b,)),
+            "f_prec": torch.zeros((2 * b,)),
+        }
+
+    qn_param = qn_dry.clone().requires_grad_(True)
+    loss_ttl, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, pred_both=_make_pred(qn_param),
+        qsat_in=qs, qp_in=qp0,
+    )
+    loss_no_qs, _, _ = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, ex, dt, dm=dm, pred_both=_make_pred(qn_dry),
+        qsat_in=None, qp_in=qp0,
+    )
+    ttl_gain = float(loss_ttl.detach() - loss_no_qs.detach())
+    assert ttl_gain > 10.0, f"expected strong upper-trop RH mean-bias loss (>10), got {ttl_gain:.3f}"
+    loss_ttl.backward()
+    assert qn_param.grad is not None
+    # Drying bias (qn_dry < qn0) must produce negative gradient (pushing qn upward toward teacher)
+    assert float(qn_param.grad[hi_mask].mean()) < -1.0e5, (
+        f"expected strong restoring gradient aloft, got {float(qn_param.grad[hi_mask].mean()):.3e}"
+    )
