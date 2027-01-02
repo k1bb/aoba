@@ -1725,6 +1725,7 @@ kernel void microphysics_6class_col(
     bool has_inp_bc = (flags & 64u) != 0u;
     bool has_weff = (flags & 128u) != 0u;
     bool want_qprod = (flags & 256u) != 0u;
+    bool want_qevap = (flags & 512u) != 0u;
 
     uint dz_stride = dz_is_2d ? (M / max(sub_per_cell, 1u)) : 1u;
     uint dz_col    = dz_is_2d ? (col / max(sub_per_cell, 1u)) : 0u;
@@ -2157,6 +2158,7 @@ kernel void microphysics_6class_col(
         fn_g = rd * vg * ng_new;
 
         // 5b. Flux-aware rain evaporation & snow/graupel sublimation conserving (m_k q + dt F)
+        float dq_evap_k = 0.0f;
         float qr_avail = qr_in_k + dt_mk * fq_r_in;
         if (qr_avail > 0.0f) {
             float t_wb_wk = max(temp_mid, 150.0f);
@@ -2171,6 +2173,7 @@ kernel void microphysics_6class_col(
                 float d_kw_wk = 5.4e5f + 2.55e8f / max(pres * q_sat_wk, 100.0f);
                 float k_evap_k = (sub_frac_wk * c_vent_r * pow(rho_qr_cgs, 0.525f)) / (rho_cgs * d_kw_wk * max(qr_avail, 1.0e-12f));
                 float dq_ev = min((-esm_expm1(-min(k_evap_k * dt, 5.0f))) * qr_avail, dq_wb_wk);
+                dq_evap_k += dq_ev;
                 float f_keep_r = (qr_avail > 1.0e-12f) ? clamp(1.0f - dq_ev / max(qr_avail, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
                 qr_new *= f_keep_r;
                 nr_new *= f_keep_r;
@@ -2197,6 +2200,7 @@ kernel void microphysics_6class_col(
                     float c_vent_s = 1.6f + 124.9f * pow(rho_qs_cgs, 0.2046f);
                     float k_sub_sk = (0.65f * sub_frac_ik * c_vent_s * pow(rho_qs_cgs, 0.525f)) / (rho_cgs * d_kw_ik * max(qs_avail, 1.0e-12f));
                     float dq_ss = min((-esm_expm1(-min(k_sub_sk * dt, 5.0f))) * qs_avail, sub_rem_ik);
+                    dq_evap_k += dq_ss;
                     float f_keep_s = (qs_avail > 1.0e-12f) ? clamp(1.0f - dq_ss / max(qs_avail, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
                     qs_new *= f_keep_s;
                     ns_new *= f_keep_s;
@@ -2211,6 +2215,7 @@ kernel void microphysics_6class_col(
                     float c_vent_g = 1.6f + 124.9f * pow(rho_qg_cgs, 0.2046f);
                     float k_sub_gk = (0.45f * sub_frac_ik * c_vent_g * pow(rho_qg_cgs, 0.525f)) / (rho_cgs * d_kw_ik * max(qg_avail, 1.0e-12f));
                     float dq_sg = min((-esm_expm1(-min(k_sub_gk * dt, 5.0f))) * qg_avail, sub_rem_ik);
+                    dq_evap_k += dq_sg;
                     float f_keep_g = (qg_avail > 1.0e-12f) ? clamp(1.0f - dq_sg / max(qg_avail, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
                     qg_new *= f_keep_g;
                     ng_new *= f_keep_g;
@@ -2387,6 +2392,10 @@ kernel void microphysics_6class_col(
         n_g[idx] = ng_new;
         if (want_qprod) {
             pr_out[ulong(2u + k) * ulong(M) + ulong(col)] = dq_prod_k;
+        }
+        if (want_qevap) {
+            uint ev_base = want_qprod ? (2u + nz) : 2u;
+            pr_out[ulong(ev_base + k) * ulong(M) + ulong(col)] = dq_evap_k;
         }
     }
 
@@ -5473,6 +5482,7 @@ def run_microphysics_6class_metal(
     imm_freeze_slope: float = 0.45,
     inplace: bool = False,
     return_q_prod: bool = False,
+    return_q_evap: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Execute single-pass top-down fused 6-class 2-moment microphysics kernel."""
     nz, nc, ny, nx = rho_d.shape
@@ -5551,9 +5561,10 @@ def run_microphysics_6class_metal(
 
     if return_q_prod:
         flags |= 256
-        pr_out = torch.empty((2 + nz, M), dtype=torch.float32, device=dev)
-    else:
-        pr_out = torch.empty((2, M), dtype=torch.float32, device=dev)
+    if return_q_evap:
+        flags |= 512
+    n_pr_rows = 2 + (nz if return_q_prod else 0) + (nz if return_q_evap else 0)
+    pr_out = torch.empty((n_pr_rows, M), dtype=torch.float32, device=dev)
 
     from aoba.autotune import launch_1d_tuned
 
@@ -5591,7 +5602,10 @@ def run_microphysics_6class_metal(
         pr_out[0].reshape(sh3), pr_out[1].reshape(sh3),
     )
     if return_q_prod:
-        return out_mp6 + (pr_out[2:].reshape(sh4).to(dtype=rho_d.dtype),)
+        out_mp6 = out_mp6 + (pr_out[2 : 2 + nz].reshape(sh4).to(dtype=rho_d.dtype),)
+    if return_q_evap:
+        ev_base = (2 + nz) if return_q_prod else 2
+        out_mp6 = out_mp6 + (pr_out[ev_base : ev_base + nz].reshape(sh4).to(dtype=rho_d.dtype),)
     return out_mp6
 
 

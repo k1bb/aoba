@@ -64,7 +64,7 @@ def _total_water_enthalpy_momentum(
 
 def test_closure_v71_cloud_ice_sedimentation_sublimation_melt_and_conservation() -> None:
     """v71 implicit cloud-ice sedimentation via rp[8]: monotonic settling, dry sublimation, warm melting, exact conservation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     assert _N_PROF_OUT == 11
 
     dt = 720.0
@@ -366,7 +366,7 @@ def test_closure_v69_20step_closed_loop_rollout_stability() -> None:
 
 def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
     """Verify v75 10-ch closure: Second-Law down-gradient h_eddy, column-uniform f_sed, exact conservation, and GPU parity."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 6, 2
@@ -472,7 +472,7 @@ def test_closure_v75_second_law_eddy_scalar_fsed_and_10ch_parity() -> None:
 
 def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> None:
     """Verify v76 top-down q_p settling, exact m_sed_p plane 13 budget, GPU parity, and B2 DAgger/low-cloud losses."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     assert _N_PROF_OUT == 11
     dt = 720.0
     nz, nc = 8, 2
@@ -628,7 +628,7 @@ def test_closure_v76_qp_sedimentation_conservation_parity_and_dagger_loss() -> N
 
 def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
     """Verify v78 c_sed_i prevents single-level collapse, scales with dt/dz_c, conserves budgets, and matches GPU."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     nz, nc = 8, 2
     dt_base = 720.0
     rho = torch.linspace(1.15, 0.35, nz).unsqueeze(1).expand(nz, nc).contiguous()
@@ -694,7 +694,7 @@ def test_closure_v78_ice_sedimentation_bounded_and_resolution_aware() -> None:
 
 def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
     """Verify v79 routes melted falling ice into rain (not suspended q_c) and enables k=0 surface ice fallout."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
     dt = 720.0
     nz, nc = 6, 2
@@ -769,7 +769,7 @@ def test_closure_v79_melted_ice_to_rain_and_surface_ice_fallout() -> None:
 
 def test_closure_v80_homogeneous_freezing_no_phantom_supercooled_liquid() -> None:
     """Verify v80 uses 4 K homogeneous-freezing saturation (no phantom supercooled q_c at RH_w<100%) and qs_i for ice sublimation."""
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
     dt = 720.0
     nz, nc = 6, 3
@@ -958,7 +958,7 @@ def test_closure_v81_rp9_rp2_identifiability_and_plume_supervision() -> None:
     """Verify Option A (11-ch Teacher targets) breaks rp[9]/rp[2] weak identifiability under ±3 logit shifts."""
     from aoba.crm_self_distill import _compute_distill_loss, pack_teacher_context_and_targets
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 81
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
     nz, b = 16, 4
     dt = 720.0
     z = torch.linspace(250.0, 14000.0, nz).unsqueeze(1).expand(nz, b)
@@ -1046,3 +1046,214 @@ def test_closure_v81_rp9_rp2_identifiability_and_plume_supervision() -> None:
         plume_mask=None,
     )
     assert torch.isfinite(loss_8)
+
+
+def test_microphysics_6class_q_evap_cpu_gpu_parity() -> None:
+    """Verify 6-class 2M microphysics `return_q_evap=True` exports precip evap/sublimation matching CPU and GPU."""
+    from aoba.microphysics_6class import step_microphysics_six_class_2m
+
+    nz, nc, ny, nx = 16, 2, 2, 2
+    dt = 120.0
+    z = torch.linspace(250.0, 12000.0, nz)
+    dz = torch.full((nz, nc), 750.0)
+    rho = (1.15 * torch.exp(-z / 8000.0)).view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous().clone()
+    temp = torch.clamp(298.0 - 0.0065 * z, min=210.0).view(nz, 1, 1, 1).expand(nz, nc, ny, nx)
+    ex = torch.exp(-z / 28000.0).view(nz, 1, 1, 1).expand(nz, nc, ny, nx)
+    p = C.P_REF * torch.pow(ex, 3.5)
+    es = C.E_TRIPLE * torch.exp(17.67 * (temp - C.T_FREEZE) / (temp - 29.65))
+    qs_w = C.EPS_WATER * es / torch.clamp(p - es, min=100.0)
+    qv = torch.clamp(0.50 * qs_w, min=1.0e-5)  # dry sub-cloud environment
+    qc = torch.zeros((nz, nc, ny, nx))
+    qc[7:10] = 6.0e-4
+    qi = torch.zeros((nz, nc, ny, nx))
+    qr = torch.zeros((nz, nc, ny, nx))
+    qr[1:8] = 3.0e-4  # rain falling through dry lower layers
+    qs = torch.zeros((nz, nc, ny, nx))
+    qs[7:12] = 2.0e-4  # snow sublimating aloft
+    qg = torch.zeros((nz, nc, ny, nx))
+    nc_t = torch.where(qc > 0, torch.full_like(qc, 8.0e7), torch.zeros_like(qc))
+    ni_t = torch.zeros_like(qi)
+    nr_t = torch.where(qr > 0, torch.full_like(qr, 1.0e3), torch.zeros_like(qr))
+    ns_t = torch.where(qs > 0, torch.full_like(qs, 1.0e3), torch.zeros_like(qs))
+    ng_t = torch.zeros_like(qg)
+    thm = (temp / ex) * (1.0 + C.RV_OVER_RD * qv)
+
+    base_kw = dict(
+        dz_c=dz, dt=dt,
+        is_ocean_sub=torch.ones((nc, ny, nx)),
+        u_sfc_sub=torch.full((nc, ny, nx), 5.0),
+        w_eff=torch.full((nz, nc, ny, nx), 1.5),
+        dx_m=2000.0,
+    )
+    out16 = step_microphysics_six_class_2m(
+        rho.clone(), thm.clone(), qv.clone(), qc.clone(), qi.clone(),
+        qr.clone(), qs.clone(), qg.clone(), nc_t.clone(), ni_t.clone(),
+        nr_t.clone(), ns_t.clone(), ng_t.clone(), **base_kw,
+        return_q_prod=True, return_q_evap=True,
+    )
+    assert len(out16) == 16
+    q_prod_cpu, q_evap_cpu = out16[14], out16[15]
+    assert q_evap_cpu.shape == rho.shape
+    assert torch.isfinite(q_evap_cpu).all()
+    assert float(q_evap_cpu.min()) >= 0.0
+    assert float(q_evap_cpu[:6].sum()) > 1.0e-4, "expected positive rain evaporation in dry sub-cloud layer"
+
+    out15_ev = step_microphysics_six_class_2m(
+        rho.clone(), thm.clone(), qv.clone(), qc.clone(), qi.clone(),
+        qr.clone(), qs.clone(), qg.clone(), nc_t.clone(), ni_t.clone(),
+        nr_t.clone(), ns_t.clone(), ng_t.clone(), **base_kw,
+        return_q_prod=False, return_q_evap=True,
+    )
+    assert len(out15_ev) == 15
+    assert torch.allclose(out15_ev[14], q_evap_cpu, rtol=1.0e-5, atol=1.0e-8)
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if dev.type != "cpu":
+        out16_g = step_microphysics_six_class_2m(
+            rho.to(dev), thm.to(dev), qv.to(dev), qc.to(dev), qi.to(dev),
+            qr.to(dev), qs.to(dev), qg.to(dev), nc_t.to(dev), ni_t.to(dev),
+            nr_t.to(dev), ns_t.to(dev), ng_t.to(dev),
+            dz_c=dz.to(dev), dt=dt,
+            is_ocean_sub=base_kw["is_ocean_sub"].to(dev),
+            u_sfc_sub=base_kw["u_sfc_sub"].to(dev),
+            w_eff=base_kw["w_eff"].to(dev),
+            dx_m=2000.0,
+            return_q_prod=True, return_q_evap=True,
+        )
+        assert len(out16_g) == 16
+        assert torch.allclose(out16_g[14].cpu(), q_prod_cpu, rtol=1.0e-2, atol=1.0e-6)
+        assert torch.allclose(out16_g[15].cpu(), q_evap_cpu, rtol=1.0e-2, atol=1.0e-6), (
+            f"q_evap GPU mismatch: max diff={(out16_g[15].cpu() - q_evap_cpu).abs().max():.3e}"
+        )
+
+
+def test_crm_teacher_q_precip_net_diag_signed_subcycle() -> None:
+    """Verify `step_crm_physics_and_dynamics(..., return_updraft_diag=True)` returns signed `q_precip_net_diag`."""
+    from aoba.crm import build_discrete_hydrostatic_rcemip_crm, step_crm_physics_and_dynamics
+    from aoba.vertical_grid import build_vertical_grid
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    nz = 16
+    vg = build_vertical_grid(nz=nz, z_top=16000.0, device=dev)
+    crm = build_discrete_hydrostatic_rcemip_crm(
+        vg, n_col=2, ny=2, nx=4, dx=2000.0, dy=2000.0, microphysics_scheme="six_class_2m",
+    )
+    # Dry lower layer with falling rain -> strictly negative layer-net source; moist cloud aloft -> positive
+    crm.q_v[:5] *= 0.45
+    crm.q_n[:5] = crm.q_v[:5] + crm.q_c[:5] + crm.q_i[:5]
+    crm.q_r[1:6] = 4.0e-4
+    crm.q_p = crm.q_r.clone()
+    crm.q_c[6:10, :, :, 0] = 1.0e-3
+    crm.w[5:11, :, :, 0] = 2.5
+    crm.theta_m[5:11, :, :, 0] += 1.2
+    sp = step_crm_physics_and_dynamics(
+        crm=crm, vgrid=vg, dt_crm=720.0, n_dyn_substeps=4,
+        microphysics_scheme="six_class_2m", return_updraft_diag=True,
+    )
+    assert sp.q_precip_net_diag is not None and sp.q_out_tot_diag is not None
+    assert sp.q_precip_net_diag.shape == (nz, 2)
+    assert torch.isfinite(sp.q_precip_net_diag).all()
+    assert (sp.q_precip_net_diag <= sp.q_out_tot_diag + 1.0e-7).all()
+    assert float(sp.q_precip_net_diag[:4].min()) < -1.0e-5, "expected negative layer-net source in dry rain layer"
+
+
+def test_closure_v82_layer_net_evap_supervision_and_replay_compat() -> None:
+    """Verify 12-ch v82 loss lifts collapsed eta_evap to match sub-cloud evaporation and keeps 8/11-ch replay compat."""
+    from aoba.crm_self_distill import GPUReplayBuffer, _compute_distill_loss, pack_teacher_context_and_targets
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 82
+    nz, b = 16, 4
+    dt = 720.0
+    z = torch.linspace(250.0, 14000.0, nz).unsqueeze(1).expand(nz, b)
+    rho = 1.15 * torch.exp(-z / 8000.0)
+    dz = torch.full((nz, b), 850.0)
+    dm = rho * dz
+    ex = torch.exp(-z / 28000.0)
+    t_pre = torch.clamp(298.0 - 0.0065 * z, min=205.0)
+    p_pre = C.P_REF * torch.pow(ex, 3.5)
+    es = C.E_TRIPLE * torch.exp(17.67 * (t_pre - C.T_FREEZE) / (t_pre - 29.65))
+    qs = C.EPS_WATER * es / torch.clamp(p_pre - es, min=100.0)
+    qv0 = torch.clamp(0.45 * qs, min=1.0e-5)  # dry sub-cloud layer (below 50% subgrid threshold)
+    qv0[5:11] = torch.clamp(0.99 * qs[5:11], min=1.0e-5)
+    qc0 = torch.zeros((nz, b))
+    qc0[5:11] = 8.0e-4
+    qi0 = torch.zeros((nz, b))
+    qp0 = torch.zeros((nz, b))
+    qp0[4:10] = 4.0e-4
+    qn0 = qv0 + qc0 + qi0
+    thm0 = (t_pre / ex) * (1.0 + C.RV_OVER_RD * qv0)
+    u0 = torch.zeros((nz, b))
+    v0 = torch.zeros((nz, b))
+    tsfc = torch.full((b,), 299.0)
+    z1 = torch.zeros((b,))
+
+    def _run_closure(rp_in: torch.Tensor, rs_in: torch.Tensor) -> dict[str, torch.Tensor]:
+        return apply_exact_conservation_closure(
+            raw_prof=rp_in, raw_scal=rs_in,
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+
+    # Target produced with healthy evaporation efficiency eta_evap = sigmoid(0.5) ~ 0.62
+    rp_tgt = torch.zeros((b, 11, nz))
+    rp_tgt[:, 0, nz - 1] = 0.5
+    rp_tgt[:, 1, :] = -2.0     # modest plume so dry sub-cloud stays net-evaporating
+    rp_tgt[:, 2, :] = -0.5
+    rp_tgt[:, 3, :] = 0.0
+    rp_tgt[:, 9, :] = 0.0
+    rs_tgt = torch.zeros((b, 3))
+    rs_tgt[:, 0] = 2.0         # realistic rain fall speed (~5 m/s)
+    with torch.no_grad():
+        pred_t = _run_closure(rp_tgt, rs_tgt)
+    assert "dq_evap" in pred_t
+    s_net_t = (pred_t["q_out_plume"] + pred_t["q_out_strat"]) - pred_t["dq_evap"]
+    assert float(s_net_t[:4].min()) < -1.0e-5, "expected negative sub-cloud s_net target"
+
+    ctx_p, ctx_s, tgt_p12, tgt_s = pack_teacher_context_and_targets(
+        rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1,
+        pred_t["theta_m"].detach(), pred_t["q_n"].detach(), pred_t["q_p"].detach(),
+        pred_t["q_c"].detach(), pred_t["q_i"].detach(), pred_t["u"].detach(), pred_t["v"].detach(),
+        pred_t["precip_rain"].detach(), pred_t["precip_snow"].detach(),
+        pred_t["f_cld"].detach(), pred_t["f_prec"].detach(),
+        q_out_plume_tgt=pred_t["q_out_plume"].detach(),
+        q_out_tot_tgt=(pred_t["q_out_plume"] + pred_t["q_out_strat"]).detach(),
+        m_up_tgt=pred_t["m_up"].detach(),
+        q_precip_net_tgt=s_net_t.detach(),
+    )
+    assert tgt_p12.shape == (b, 12, nz)
+
+    # Start from collapsed eta_evap logit = -2.5 (~0.076) and verify gradient pushes it strictly upward
+    rp_col = rp_tgt.clone()
+    rp_col[:, 0, nz - 1] = -2.5
+    rp_col.requires_grad_(True)
+    opt = torch.optim.Adam([rp_col], lr=0.25)
+    eta_init = float(torch.sigmoid(rp_col[:, 0, nz - 1].detach()).mean())
+    for step_i in range(60):
+        opt.zero_grad()
+        p_both = torch.cat([rp_col, rp_col], dim=0)
+        s_both = torch.cat([rs_tgt, rs_tgt], dim=0)
+        pred_both = _run_closure(p_both, s_both)
+        loss, _, _ = _compute_distill_loss(
+            None, None, tgt_p12, tgt_s, ex, dt, dm=dm, pred_both=pred_both,
+            plume_mask=torch.ones((b,), dtype=torch.bool),
+            net_evap_mask=torch.ones((b,), dtype=torch.bool),
+        )
+        loss.backward()
+        if step_i == 0:
+            assert rp_col.grad is not None and float(rp_col.grad[:, 0, nz - 1].mean()) < -1.0e-3
+        opt.step()
+    eta_final = float(torch.sigmoid(rp_col[:, 0, nz - 1].detach()).mean())
+    assert eta_final > eta_init + 0.25, f"expected v82 loss to lift collapsed eta_evap ({eta_init:.3f} -> {eta_final:.3f})"
+
+    # Replay buffer compatibility for 8-ch, 11-ch, and signed 12-ch targets
+    rb = GPUReplayBuffer(capacity=1024, nz=nz, device=torch.device("cpu"))
+    x_dum = torch.zeros((b, 17 * nz + 23))
+    rb.push(x_dum, ctx_p, ctx_s, tgt_p12[:, :8, :].contiguous(), tgt_s)
+    rb.push(x_dum, ctx_p, ctx_s, tgt_p12[:, :11, :].contiguous(), tgt_s)
+    rb.push(x_dum, ctx_p, ctx_s, tgt_p12, tgt_s)
+    assert int(rb.has_plume_tgt[:rb.ring_size].sum()) > 0
+    assert int(rb.has_net_evap_tgt[:rb.ring_size].sum()) > 0
+    samp = rb.sample(16, return_strat=True, return_plume_mask=True, return_net_evap_mask=True)
+    assert len(samp) == 11
+    assert samp[3].shape == (16, 12, nz)

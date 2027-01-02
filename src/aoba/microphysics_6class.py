@@ -282,11 +282,13 @@ def step_microphysics_six_class_2m(
     dx_m: float = 4000.0,
     inplace: bool = False,
     return_q_prod: bool = False,
+    return_q_evap: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Advance 6-class 2-moment bulk microphysics by `dt` [s].
 
     Returns `(theta_m, q_v, q_c, q_i, q_r, q_s, q_g, n_c, n_i, n_r, n_s, n_g, precip_rain, precip_snow)`
-    and, when `return_q_prod=True`, appends cloud-to-precip conversion `q_prod` `[nz, nc, ny, nx]` [kg kg^-1].
+    and optionally appends cloud-to-precip conversion `q_prod` (`return_q_prod=True`) and
+    precipitation evaporation/sublimation `q_evap` (`return_q_evap=True`), each `[nz, nc, ny, nx]` [kg kg^-1].
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
     accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
@@ -331,6 +333,7 @@ def step_microphysics_six_class_2m(
             imm_freeze_slope=IMM_FREEZE_SLOPE,
             inplace=inplace,
             return_q_prod=return_q_prod,
+            return_q_evap=return_q_evap,
         )
 
     nz, nc, ny, nx = rho_d.shape
@@ -658,6 +661,8 @@ def step_microphysics_six_class_2m(
     fq_g = torch.zeros_like(qg[0])
     fn_g = torch.zeros_like(ng_cur[0])
 
+    q_evap_out = torch.zeros_like(rho_d) if return_q_evap else None
+
     for k in range(nz - 1, -1, -1):
         rd_k = rho_d[k]
         rd_sk = rho_safe[k]
@@ -835,6 +840,8 @@ def step_microphysics_six_class_2m(
         fn_g = fn_g_star * f_keep_g
         qv_k = qv_k + dq_sg
         t_k = torch.clamp(t_k - (C.L_S0 / C.CP_D) * dq_sg, min=120.0, max=500.0)
+        if q_evap_out is not None:
+            q_evap_out[k] = dq_ev + dq_ss + dq_sg
 
         qv_out[k] = qv_k
         temp_mid[k] = t_k
@@ -1044,5 +1051,8 @@ def step_microphysics_six_class_2m(
     if return_q_prod:
         # AOBA Formulation Eq. (8.14f); Siebesma & Cuijpers (1995): cloud-to-precip conversion only
         q_prod = dq_c2r + dq_i2s + dq_accri + dq_c2g
-        return out_mp + (q_prod,)
+        out_mp = out_mp + (q_prod,)
+    if q_evap_out is not None:
+        # AOBA Formulation Eq. (8.14f): rain evaporation + snow/graupel sublimation
+        out_mp = out_mp + (q_evap_out,)
     return out_mp

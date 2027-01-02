@@ -121,6 +121,7 @@ class SPTendencies:
     q_out_plume_diag: torch.Tensor | None = None  # Buoyant-updraft cloud->precip [Nz, N_col] [kg kg^-1 per host step]
     q_out_tot_diag: torch.Tensor | None = None    # Total cloud->precip [Nz, N_col] [kg kg^-1 per host step]
     m_up_diag: torch.Tensor | None = None         # Buoyant-updraft mass flux [Nz, N_col] [kg m^-2 per host step]
+    q_precip_net_diag: torch.Tensor | None = None # Layer-net precip source (formation - evap) [Nz, N_col] [kg kg^-1 per host step]
 
 
 # ---------------------------------------------------------------------------
@@ -1336,6 +1337,7 @@ def step_crm_physics_and_dynamics(
             q_out_plume_diag=sp_rot.q_out_plume_diag,
             q_out_tot_diag=sp_rot.q_out_tot_diag,
             m_up_diag=sp_rot.m_up_diag,
+            q_precip_net_diag=sp_rot.q_precip_net_diag,
         )
     # High-top Superparameterization CRM lid (SP-CAM / SP-E3SM standard): when the host model
     # extends into the upper stratosphere/mesosphere (z_top > 36 km), restrict explicit 2 km CRM
@@ -1547,6 +1549,11 @@ def step_crm_physics_and_dynamics(
                 if sp_low.m_up_diag is not None
                 else None
             ),
+            q_precip_net_diag=(
+                torch.cat([sp_low.q_precip_net_diag, torch.zeros_like(u_up0)], dim=0)
+                if sp_low.q_precip_net_diag is not None
+                else None
+            ),
         )
     m_sub = n_col * ny * nx
     mp_key = str(microphysics_scheme).strip().lower()
@@ -1738,8 +1745,8 @@ def step_crm_physics_and_dynamics(
             ])
             if sp_res.precip_rain_sub is not None and sp_res.precip_snow_sub is not None:
                 out_list.extend([sp_res.precip_rain_sub, sp_res.precip_snow_sub])
-            if return_updraft_diag and sp_res.q_out_plume_diag is not None and sp_res.q_out_tot_diag is not None and sp_res.m_up_diag is not None:
-                out_list.extend([sp_res.q_out_plume_diag, sp_res.q_out_tot_diag, sp_res.m_up_diag])
+            if return_updraft_diag and sp_res.q_out_plume_diag is not None and sp_res.q_out_tot_diag is not None and sp_res.m_up_diag is not None and sp_res.q_precip_net_diag is not None:
+                out_list.extend([sp_res.q_out_plume_diag, sp_res.q_out_tot_diag, sp_res.m_up_diag, sp_res.q_precip_net_diag])
             return out_list
 
         outs = run_cuda_graph_cached(key, live_in, _crm_body, warmup_calls=0, clone_outputs=True)
@@ -1752,8 +1759,8 @@ def step_crm_physics_and_dynamics(
                 setattr(crm, k, outs[pos])
                 pos += 1
         n_extra = len(outs) - pos - 7
-        has_sub_pr = n_extra in (2, 5)
-        has_up_diag = bool(return_updraft_diag) and (n_extra in (3, 5))
+        has_sub_pr = n_extra in (2, 6)
+        has_up_diag = bool(return_updraft_diag) and (n_extra in (4, 6))
         up_off = pos + (9 if has_sub_pr else 7)
         return SPTendencies(
             dtheta_m_dt=outs[pos],
@@ -1768,6 +1775,7 @@ def step_crm_physics_and_dynamics(
             q_out_plume_diag=(outs[up_off] if has_up_diag else None),
             q_out_tot_diag=(outs[up_off + 1] if has_up_diag else None),
             m_up_diag=(outs[up_off + 2] if has_up_diag else None),
+            q_precip_net_diag=(outs[up_off + 3] if has_up_diag else None),
         )
 
     return _step_crm_physics_and_dynamics_impl(
@@ -1861,6 +1869,7 @@ def _step_crm_physics_and_dynamics_impl(
         qpl_acc = None
         qtot_acc = None
         mup_acc = None
+        qpnet_acc = None
         for m_i in range(_n_moist):
             u_t_i = u_host_target
             v_t_i = v_host_target
@@ -1911,6 +1920,9 @@ def _step_crm_physics_and_dynamics_impl(
                 qtot_acc = sp_i.q_out_tot_diag if qtot_acc is None else (qtot_acc + sp_i.q_out_tot_diag)
             if sp_i.m_up_diag is not None:
                 mup_acc = sp_i.m_up_diag if mup_acc is None else (mup_acc + sp_i.m_up_diag)
+            if sp_i.q_precip_net_diag is not None:
+                # Signed sum across moist subcycles so 2x360 s nets identically to 720 s
+                qpnet_acc = sp_i.q_precip_net_diag if qpnet_acc is None else (qpnet_acc + sp_i.q_precip_net_diag)
 
         thm_ls = dtheta_m_ls_dt if dtheta_m_ls_dt is not None else torch.zeros_like(thm_mean_0)
         qn_ls = dq_n_ls_dt if dq_n_ls_dt is not None else torch.zeros_like(qn_mean_0)
@@ -1929,6 +1941,7 @@ def _step_crm_physics_and_dynamics_impl(
             q_out_plume_diag=qpl_acc,
             q_out_tot_diag=qtot_acc,
             m_up_diag=mup_acc,
+            q_precip_net_diag=qpnet_acc,
         )
 
     # Record initial horizontal-mean profiles before CRM physics + subgrid transport
@@ -2407,6 +2420,7 @@ def _step_crm_physics_and_dynamics_impl(
     q_out_plume_diag_out: torch.Tensor | None = None
     q_out_tot_diag_out: torch.Tensor | None = None
     m_up_diag_out: torch.Tensor | None = None
+    q_precip_net_diag_out: torch.Tensor | None = None
     if use_6c_mp and crm.q_r is not None and crm.q_s is not None and crm.q_g is not None:
         from aoba.microphysics_6class import step_microphysics_six_class_2m
 
@@ -2435,7 +2449,7 @@ def _step_crm_physics_and_dynamics_impl(
                 crm.theta_m, crm.q_v, crm.q_c, crm.q_i,
                 crm.q_r, crm.q_s, crm.q_g,
                 crm.n_c, crm.n_i, crm.n_r, crm.n_s, crm.n_g,
-                rain_sub, snow_sub, _q_prod_4d,
+                rain_sub, snow_sub, _q_prod_4d, _q_evap_4d,
             ) = step_microphysics_six_class_2m(
                 rho_d=crm.rho_d,
                 theta_m=crm.theta_m,
@@ -2461,10 +2475,12 @@ def _step_crm_physics_and_dynamics_impl(
                 dx_m=float(crm.dx),
                 inplace=True,
                 return_q_prod=True,
+                return_q_evap=True,
             )
             _rho_mean_d = torch.clamp(mean_2d(_rho_pre_d), min=1.0e-8)
             q_out_tot_diag_out = mean_2d(_rho_pre_d * _q_prod_4d) / _rho_mean_d
             q_out_plume_diag_out = mean_2d(_rho_pre_d * _q_prod_4d * _up_mask_d) / _rho_mean_d
+            q_precip_net_diag_out = mean_2d(_rho_pre_d * (_q_prod_4d - _q_evap_4d)) / _rho_mean_d
         else:
             (
                 crm.theta_m, crm.q_v, crm.q_c, crm.q_i,
@@ -2582,6 +2598,7 @@ def _step_crm_physics_and_dynamics_impl(
         q_out_plume_diag=q_out_plume_diag_out,
         q_out_tot_diag=q_out_tot_diag_out,
         m_up_diag=m_up_diag_out,
+        q_precip_net_diag=q_precip_net_diag_out,
     )
 
 

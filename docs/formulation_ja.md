@@ -2822,13 +2822,21 @@ $$
 $$
 \begin{aligned}
 Q_{\mathrm{prod},k} &= \Delta q_{c\to r,k} + \Delta q_{i\to s,k} + \Delta q_{\mathrm{accr},i,k} + \Delta q_{c\to g,k}, \\
+Q_{\mathrm{evap},k} &= \Delta q_{\mathrm{ev},k} + \Delta q_{\mathrm{ss},k} + \Delta q_{\mathrm{sg},k}, \\
 \mathcal{U}_k &= \mathbf{1}\!\left(\frac{w_k + w_{k+1}}{2} > 0 \;\land\; \theta_{m,k} > \overline{\theta_{m,k}}\right), \\
 q_{\mathrm{out,tot},k}^{\mathrm{T}} &= \frac{\overline{\rho_{d,k}\,Q_{\mathrm{prod},k}}}{\max(\overline{\rho_{d,k}},\ 10^{-8})}, \qquad q_{\mathrm{out,plume},k}^{\mathrm{T}} = \frac{\overline{\rho_{d,k}\,Q_{\mathrm{prod},k}\,\mathcal{U}_k}}{\max(\overline{\rho_{d,k}},\ 10^{-8})}, \\
+s_{\mathrm{net},k}^{\mathrm{T}} &= \sum_{m=1}^{N_{\mathrm{moist}}} \frac{\overline{\rho_{d,k}^{(m)}\big(Q_{\mathrm{prod},k}^{(m)} - Q_{\mathrm{evap},k}^{(m)}\big)}}{\max(\overline{\rho_{d,k}^{(m)}},\ 10^{-8})}, \\
 M_{\mathrm{up},k+1/2}^{\mathrm{T}} &= \Delta t_{\mathrm{CRM}}\,\overline{\rho_{d,k+1/2}\,\max(w_{k+1},\ 0)\,\mathbf{1}(\theta_{m,k+1/2} > \overline{\theta_{m,k+1/2}})}
 \end{aligned} \tag{8.14f}
 $$
 
-ここで上線は CRM 水平平均を表し、層状雲降水生成ターゲットは $q_{\mathrm{out,strat}}^{\mathrm{T}} = \max(q_{\mathrm{out,tot}}^{\mathrm{T}} - q_{\mathrm{out,plume}}^{\mathrm{T}}, 0)$ で与えられる。11 チャンネルの教師ターゲット（旧 8 チャンネル互換のためサンプルごとの論理マスクで管理）が有効なとき、オンライン蒸留損失は $q_{\mathrm{out,plume}}$（層別および気柱積分質量パス）、$q_{\mathrm{out,strat}}$、および $m_{\max} = 0.49\,\min(\Delta m_k, \Delta m_{k+1})$ で無次元化した $M_{\mathrm{up}}$ を直接監督し、2 格子間隔の鉛直チェッカーボードを抑制するため $\sigma(r_{9,k})$（重み $1.0$）にも $\sigma(r_{2,k})$（重み $1.0$）および $\sigma(r_{3,k})$（重み $1.5$）と並ぶ鉛直 2 階差分曲率平滑化罰則を課す。オンライン蒸留損失では、成熟した不偏な層別抽出サンプル（$\mathrm{age} \ge 4$, `is_strat=True`）上で高凝縮レジーム（$\mathrm{IWP}_{\mathrm{in}} \ge 100$、$\mathrm{RWP}_{\mathrm{in}} \ge 20$、$\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$）および層別質量積分条件付きバイアス、温暖下層雲レジーム（$\mathrm{LWP}_{\mathrm{in}} \ge 10$、$\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$）、全体平均閉合項を強化する。交代直後の層別スロット（$\mathrm{age} < 4$）および OOD 外れ値サンプル（`is_strat=False`）は直近リングのみに投入し（`strat_mask=False`）、長期リザーバおよび平均バイアス項を汚さずに点別・高凝縮修正の教師信号を与える。
+ここで上線は CRM 水平平均、$Q_{\mathrm{evap},k}$ は雨滴蒸発（$\Delta q_{\mathrm{ev},k}$）と雪・あられ昇華（$\Delta q_{\mathrm{ss},k}$、$\Delta q_{\mathrm{sg},k}$）の和であり、$s_{\mathrm{net},k}^{\mathrm{T}}$ は正負部へ分解する前にホスト 1 ステップ内の $N_{\mathrm{moist}}$ 回の湿潤サブサイクルにわたり符号付きのまま加算する。層状雲降水生成ターゲットは $q_{\mathrm{out,strat}}^{\mathrm{T}} = \max(q_{\mathrm{out,tot}}^{\mathrm{T}} - q_{\mathrm{out,plume}}^{\mathrm{T}}, 0)$ で与えられる。12 チャンネルの教師ターゲット（旧 8・11 チャンネル互換のためサンプルごとの論理マスクで管理）が有効なとき、オンライン蒸留損失は $q_{\mathrm{out,plume}}$（層別および気柱積分質量パス）、$q_{\mathrm{out,strat}}$、$m_{\max} = 0.49\,\min(\Delta m_k, \Delta m_{k+1})$ で無次元化した $M_{\mathrm{up}}$ に加え、層正味降水生成 $s_{\mathrm{net}} = (q_{\mathrm{out,plume}} + q_{\mathrm{out,strat}}) - \Delta q_{\mathrm{evap}}$ の正成分と負成分を直接監督する：
+
+$$
+s_{\mathrm{form},k} = \max(s_{\mathrm{net},k},\ 0), \qquad s_{\mathrm{evap},k} = \max(-s_{\mathrm{net},k},\ 0) \tag{8.14g}
+$$
+
+層別の $s_{\mathrm{form},k}$・$s_{\mathrm{evap},k}$ とともに、気柱積分および下部対流圏（$p \ge 680\ \mathrm{hPa}$）積分の質量重み付き強度（$\mathrm{mm\ d^{-1}}$）を厳密プロパー MSE で監督することで、雲底降水蒸発効率 $\eta_{\mathrm{evap}}$ を拘束し、層状雲降水生成と蒸発がともに過小化する相殺バイアスを抑止する。2 格子間隔の鉛直チェッカーボードを抑制するため、$\sigma(r_{9,k})$（重み $1.0$）にも $\sigma(r_{2,k})$（重み $1.0$）および $\sigma(r_{3,k})$（重み $1.5$）と並ぶ鉛直 2 階差分曲率平滑化罰則を課す。オンライン蒸留損失では、成熟した不偏な層別抽出サンプル（$\mathrm{age} \ge 4$, `is_strat=True`）上で高凝縮レジーム（$\mathrm{IWP}_{\mathrm{in}} \ge 100$、$\mathrm{RWP}_{\mathrm{in}} \ge 20$、$\mathrm{LWP}_{\mathrm{in}} \ge 100\ \mathrm{g\ m^{-2}}$）および層別質量積分条件付きバイアス、温暖下層雲レジーム（$\mathrm{LWP}_{\mathrm{in}} \ge 10$、$\mathrm{IWP}_{\mathrm{in}} < 10\ \mathrm{g\ m^{-2}}$）、全体平均閉合項を強化する。交代直後の層別スロット（$\mathrm{age} < 4$）および OOD 外れ値サンプル（`is_strat=False`）は直近リングのみに投入し（`strat_mask=False`）、長期リザーバおよび平均バイアス項を汚さずに点別・高凝縮修正の教師信号を与える。
 
 顕熱エンタルピーは真気温空間での上から下へのスキャンにより、雲外での調和湿球雲底降水蒸発 $\Delta m_{\mathrm{evap},k}$（蒸発効率 $\eta_{\mathrm{evap}} = \sigma(r_{0,k_{\mathrm{top,crm}}-1})$）および $T_{\mathrm{freeze}}$ より高温の層顕熱を上限とする Stefan 融解 $\Delta m_{\mathrm{melt},k}$ を適用して閉じる。最下層湿球温度 $T_{w,0} \le T_{\mathrm{freeze}}$ 時は凍結率 $\sigma(s_1)$ で降雪化し、降水面積率は $f_{\mathrm{prec}} = \sigma(s_2)$ とする。CRM リッド以高の全層（$k \ge k_{\mathrm{top,crm}}$）は厳密な剛体蓋恒等写像に従う（`want_flux = true` 時もトレーサ・水同位体比のため `water_flux` 第 `0, 5, 10` 面へ未変更の $(q_n, T, T)$ を格納する）：
 
