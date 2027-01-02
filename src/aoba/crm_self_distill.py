@@ -3387,17 +3387,22 @@ def _compute_distill_loss(
                 + _reg_bias_1d_sq(lwp_diff_reg, m_l_hi, 1.0 / 15.0, allow_dagger_hi=True)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_lo, 1.0 / 0.015)
                 + _reg_bias_1d_sq(pbl_dt_reg, m_l_md, 1.0 / 0.025)
-            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_c"] - qc_t2_reg), m_l_hi, 1.0e3 / 5.0, allow_dagger_hi=True).sum()
+            ) + 0.15 * _reg_bias_2d_sq(dm2_reg * (pb_loc["q_c"] - qc_t2_reg), m_l_hi, 1.0e3 / 5.0, allow_dagger_hi=True).sum() + 0.10 * _reg_bias_2d_sq(dqn_m2, m_l_lo, 1.0).sum()
 
         if lwp_in_b is not None and iwp_in_b is not None and lwp_diff_reg is not None:
             m_lowcld = ((lwp_in_b >= 10.0) & (iwp_in_b < 10.0)).to(tp.dtype)
             l_lowcld = (
                 _reg_bias_1d_sq(p_diff_reg, m_lowcld, 1.0 / 0.4)
                 + _reg_bias_1d_sq(lwp_diff_reg, m_lowcld, 1.0 / 6.0)
+                + _reg_bias_1d_sq(
+                    ((pb_loc["f_cld"] - f_cld_t2) * m_lo_p).sum(dim=0) / torch.clamp(m_lo_p.sum(dim=0), min=1.0),
+                    m_lowcld,
+                    5.0,
+                )
             )
             if rwp_diff_reg is not None:
                 l_lowcld = l_lowcld + _reg_bias_1d_sq(rwp_diff_reg, m_lowcld, 1.0 / 6.0)
-            loss = loss + 2.0 * l_lowcld
+            loss = loss + 2.0 * l_lowcld + 0.10 * _reg_bias_2d_sq(dqn_m2, m_lowcld, 1.0).sum()
 
     # Option A (CRM v81; Siebesma & Cuijpers, 1995): direct supervision of buoyant-updraft
     # precipitation production (rp[9]), layer-cloud fallout (rp[2]), and updraft mass flux (rp[1]).
@@ -3475,7 +3480,11 @@ def _compute_distill_loss(
         m_up_t2 = torch.cat([m_up_t_feas, m_up_t_feas], dim=1)
         m_up_p2 = pb_loc["m_up"][:-1]
         dt_sc = max(float(dt) / 720.0, 1.0e-3)
-        l_mup = 1.5 * _pl_ptmean_2d(((m_up_p2 - m_up_t2) / (20.0 * dt_sc)).square()) + 12.0 * _pl_smean_2d_sq(m_up_p2 - m_up_t2, 1.0 / (5.0 * dt_sc)).mean()
+        # Undiluted closure plume mass flux is bounded above by the resolved entraining CRM buoyant
+        # updraft mass flux (0 <= m_up_undil <= M_up^T); a two-sided equality forces an undiluted
+        # moisture chimney in clear/shallow-eddy columns where M_up^T includes strongly diluted eddies.
+        m_up_excess = torch.clamp(m_up_p2 - m_up_t2, min=0.0)
+        l_mup = 1.5 * _pl_ptmean_2d((m_up_excess / (20.0 * dt_sc)).square()) + 12.0 * _pl_smean_2d_sq(m_up_excess, 1.0 / (5.0 * dt_sc)).mean()
         loss = loss + l_qout_pl + l_qout_st + l_ppl_col + l_pst_col + l_qout_band + l_mup
 
     # Closure v82 (Issue #16): supervise signed layer-net precipitation source s_net = Q_prod - Q_evap

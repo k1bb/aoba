@@ -1414,3 +1414,46 @@ def test_closure_v83_no_fcld_double_count_and_band_supervision() -> None:
     assert e_pl1 < 0.35 * e_pl0, f"plume L1 err did not drop sharply: {e_pl0:.3f} -> {e_pl1:.3f}"
     assert e_st1 < 0.35 * e_st0, f"strat L1 err did not drop sharply: {e_st0:.3f} -> {e_st1:.3f}"
     assert e_mu1 < 0.45 * e_mu0, f"m_up L1 err did not drop sharply: {e_mu0:.3f} -> {e_mu1:.3f}"
+
+    # 4. One-sided upper bound on m_up: when m_up < M_up^T on a column with matching non-plume targets,
+    # l_mup contributes strictly zero upward gradient on rp[:, 1, :] (no forced undiluted moisture chimney).
+    rp_sub = rp_tgt.clone()
+    rp_sub[:, 1, :] = -6.0  # m_up << M_up^T
+    rp_sub.requires_grad_(True)
+    with torch.no_grad():
+        pred_sub = apply_exact_conservation_closure(
+            raw_prof=rp_sub, raw_scal=rs_base,
+            rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+            thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+            u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+        )
+    s_net_sub = (pred_sub["q_out_plume"] + pred_sub["q_out_strat"]) - pred_sub["dq_evap"]
+    m_up_larger = pred_sub["m_up"].detach() + 25.0  # teacher has larger diluted-eddy mass flux
+    _, _, tgt_sub, tgt_s_sub = pack_teacher_context_and_targets(
+        rho, dz, ex, tsfc, thm0, qn0, qp0, qc0, qi0, u0, v0, z1, z1, z1, z1,
+        pred_sub["theta_m"].detach(), pred_sub["q_n"].detach(), pred_sub["q_p"].detach(),
+        pred_sub["q_c"].detach(), pred_sub["q_i"].detach(), pred_sub["u"].detach(), pred_sub["v"].detach(),
+        pred_sub["precip_rain"].detach(), pred_sub["precip_snow"].detach(),
+        pred_sub["f_cld"].detach(), pred_sub["f_prec"].detach(),
+        q_out_plume_tgt=pred_sub["q_out_plume"].detach(),
+        q_out_tot_tgt=(pred_sub["q_out_plume"] + pred_sub["q_out_strat"]).detach(),
+        m_up_tgt=m_up_larger,
+        q_precip_net_tgt=s_net_sub.detach(),
+    )
+    p_sub_both = apply_exact_conservation_closure(
+        raw_prof=torch.cat([rp_sub, rp_sub], dim=0),
+        raw_scal=torch.cat([rs_base, rs_base], dim=0),
+        rho_d=rho, dz_c=dz, exner=ex, temp_sfc=tsfc,
+        thm_post_ls=thm0, qn_post_ls=qn0, qp_pre=qp0, qc_pre=qc0, qi_pre=qi0,
+        u_pre=u0, v_pre=v0, shf=z1, evap=z1, tau_x=z1, tau_y=z1, dt=dt,
+    )
+    loss_sub, _, _ = _compute_distill_loss(
+        None, None, tgt_sub, tgt_s_sub, ex, dt, dm=dm, pred_both=p_sub_both,
+        plume_mask=torch.ones((b,), dtype=torch.bool),
+        net_evap_mask=torch.ones((b,), dtype=torch.bool),
+    )
+    loss_sub.backward()
+    assert rp_sub.grad is not None
+    assert float(rp_sub.grad[:, 1, :].abs().max()) < 1.0e-3, (
+        f"one-sided m_up upper bound pushed upward when m_up < M_up^T: {float(rp_sub.grad[:, 1, :].abs().max()):.3e}"
+    )
